@@ -1,0 +1,45 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environment
+venv/
+env/
+ENV/
+
+# Flask
+instance/
+.webassets-cache
+
+# Environment variables
+.env
+
+# Logs
+logs/
+*.log
+
+# Downloaded videos
+downloads/
+
+# Generated clips
+clips/
+
+# Temporary files
+temp/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# AI Models cache
+models/*.pt
+models/*.onnx
+!models/.gitkeep
+.cache/

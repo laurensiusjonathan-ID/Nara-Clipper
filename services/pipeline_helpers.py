@@ -1,0 +1,191 @@
+"""
+Video processing pipeline helpers
+Extracted from main.py for better organization and testability
+"""
+
+import os
+import threading
+import shutil
+from typing import Dict, List, Tuple
+import cv2
+
+import config
+from utils import logger, save_json
+
+
+def run_parallel_analysis(
+    job_id: str,
+    video_path: str,
+    job_dir: str,
+    transcribe_service,
+    face_detector,
+    speaker_detector,
+    update_status_fn
+) -> Tuple[Dict, Dict, Dict]:
+    """
+    Run transcription, face detection, and speaker detection in parallel.
+
+    Args:
+        job_id: Job identifier
+        video_path: Path to video file
+        job_dir: Job directory for saving results
+        transcribe_service: Transcription service instance
+        face_detector: Face detector instance
+        speaker_detector: Speaker detector instance
+        update_status_fn: Function to update job status
+
+    Returns:
+        Tuple of (transcript_data, face_data, speaker_data)
+    """
+    transcript_data = {}
+    face_data = {}
+    speaker_data = {}
+
+    def transcribe_thread():
+        nonlocal transcript_data
+        update_status_fn(job_id, 'transcribing', 20, 'Transcribing audio...')
+        transcript_data = transcribe_service.transcribe(video_path)
+        save_json(os.path.join(job_dir, 'transcript.json'), transcript_data)
+
+    def face_thread():
+        nonlocal face_data
+        update_status_fn(job_id, 'detecting_faces', 15, 'Detecting faces...')
+        face_data = face_detector.detect_positions(video_path)
+        save_json(os.path.join(job_dir, 'face_positions.json'), face_data)
+
+    def speaker_thread():
+        nonlocal speaker_data
+        update_status_fn(job_id, 'detecting_speakers', 15, 'Detecting speakers...')
+        speaker_data = speaker_detector.detect_speakers(video_path)
+        save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
+
+    threads = [
+        threading.Thread(target=transcribe_thread),
+        threading.Thread(target=face_thread),
+        threading.Thread(target=speaker_thread)
+    ]
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    return transcript_data, face_data, speaker_data
+
+
+def get_video_properties(video_path: str) -> Tuple[float, int, float]:
+    """
+    Get video duration, width, and FPS.
+
+    Args:
+        video_path: Path to video file
+
+    Returns:
+        Tuple of (duration_seconds, width, fps)
+    """
+    cap = cv2.VideoCapture(video_path)
+    duration = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    return duration, width, fps
+
+
+def ensure_video_in_job_dir(video_path: str, job_dir: str) -> str:
+    """
+    Copy video to job directory if not already there.
+
+    Args:
+        video_path: Source video path
+        job_dir: Job directory
+
+    Returns:
+        Path to video in job directory
+    """
+    job_video_path = os.path.join(job_dir, "video.mp4")
+    if not os.path.exists(job_video_path):
+        shutil.copy(video_path, job_video_path)
+    return job_video_path
+
+
+def determine_reframe_mode(
+    speaker_data: Dict,
+    face_data: Dict,
+    video_width: int,
+    video_fps: float
+) -> Tuple[bool, object]:
+    """
+    Determine if speaker-aware centering should be used and set up matcher.
+
+    Args:
+        speaker_data: Speaker diarization data
+        face_data: Face detection data
+        video_width: Video width in pixels
+        video_fps: Video frame rate
+
+    Returns:
+        Tuple of (use_speaker_tracking, speaker_face_matcher or None)
+    """
+    from services.speaker_face_matcher import SpeakerFaceMatcher
+
+    if not config.SPEAKER_AWARE_CENTERING:
+        logger.info("Using static face centering (speaker-aware disabled)")
+        return False, None
+
+    if not speaker_data.get('segments') or not face_data.get('positions'):
+        logger.info("Using static face centering (data unavailable)")
+        return False, None
+
+    logger.info("Using Speaker-Aware Centering mode")
+    matcher = SpeakerFaceMatcher(video_width=video_width)
+    matcher.build_mapping(
+        speaker_data.get('segments', []),
+        face_data.get('positions', []),
+        video_fps
+    )
+    logger.info(f"Speaker positions mapped: {matcher.speaker_positions}")
+    return True, matcher
+
+
+def build_final_clip_metadata(
+    clips: List[Dict],
+    speaker_data: Dict,
+    speaker_detector
+) -> List[Dict]:
+    """
+    Build final clip metadata including speaker information.
+
+    Args:
+        clips: List of clip dictionaries
+        speaker_data: Speaker diarization data
+        speaker_detector: Speaker detector instance
+
+    Returns:
+        List of final clip metadata dictionaries
+    """
+    final_clips = []
+    for clip in clips:
+        clip_speakers = speaker_detector.get_speakers_for_clip(
+            clip['start'],
+            clip['end'],
+            speaker_data.get('segments', [])
+        )
+
+        final_clip = {
+            'clip_id': clip['clip_id'],
+            'start': clip['start'],
+            'end': clip['end'],
+            'duration': clip['duration'],
+            'text': clip['text'],
+            'quality_score': clip['quality_score'],
+            'reason': clip['reason'],
+            'speakers': clip_speakers,
+            'files': clip.get('files', {}),
+            'keyword_score': clip.get('keyword_score', 0),
+            'keyword_matches': clip.get('keyword_matches', {}),
+            'llm_score': clip.get('llm_score', 0),
+            'llm_reason': clip.get('llm_reason', '')
+        }
+        final_clips.append(final_clip)
+
+    return final_clips

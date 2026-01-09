@@ -1,0 +1,131 @@
+# Video Clipper Requirements
+# ============================================================
+# TESTED & VALIDATED DEPENDENCY STACK
+# ============================================================
+# Python: 3.11.x (tested on 3.11.9)
+# Platform: Windows 10/11
+# GPU: NVIDIA RTX 3060 (CUDA 11.8)
+# Last Updated: 2026-01-07
+# Status: ✅ ALL TESTS PASSED
+# ============================================================
+#
+# FRESH INSTALL:
+#   1. python -m venv venv
+#   2. venv\Scripts\activate
+#   3. python.exe -m pip install --upgrade pip
+#   4. pip install -r requirements.txt
+#   5. Verify: python -c "from pyannote.audio import Pipeline; print('OK')"
+#
+# ============================================================
+
+# ====================
+# NUMPY (Install First)
+# ====================
+numpy>=1.22.0,<2.0
+
+# ====================
+# PYTORCH STACK (GPU - CUDA 11.8)
+# ====================
+# Official compatibility: torch 2.2.0 + torchaudio 2.2.0 + torchvision 0.17.0
+# Source: https://pytorch.org/audio/stable/installation.html
+# For CPU-only: change cu118 to cpu
+--extra-index-url https://download.pytorch.org/whl/cu118
+torch==2.2.0
+torchaudio==2.2.0
+torchvision==0.17.0
+
+# ====================
+# PYTORCH LIGHTNING
+# ====================
+# pytorch-lightning 2.1.x requires torch >= 2.0.0
+lightning==2.1.4
+pytorch-lightning==2.1.4
+torchmetrics>=0.11.0,<1.0.0
+
+# ====================
+# PYANNOTE STACK (Speaker Detection)
+# ====================
+# pyannote-audio 3.3.2 requires torchaudio >= 2.2.0
+# Fixed: set_audio_backend deprecation issue
+# Fixed: AudioDecoder error (no torchcodec needed)
+# Source: https://github.com/pyannote/pyannote-audio/releases
+pyannote.audio==3.3.2
+
+# ====================
+# FLASK BACKEND
+# ====================
+flask==3.0.0
+flask-cors==4.0.0
+python-dotenv==1.0.0
+
+# ====================
+# VIDEO PROCESSING
+# ====================
+ffmpeg-python==0.2.0
+opencv-python>=4.8.0,<4.11.0
+scenedetect>=0.6.2,<0.6.5
+
+# ====================
+# WHISPER (Speech Recognition)
+# ====================
+# Source: https://github.com/openai/whisper
+openai-whisper
+
+# ====================
+# FACE DETECTION (YOLO)
+# ====================
+# Source: https://docs.ultralytics.com/
+ultralytics>=8.0.0,<8.2.0
+
+# ====================
+# HUGGINGFACE & TRANSFORMERS
+# ====================
+huggingface-hub>=0.20.0
+transformers>=4.35.0,<4.40.0
+
+# ====================
+# SPEAKER DETECTION DEPENDENCIES
+# ====================
+onnxruntime>=1.16.0
+soundfile>=0.12.1
+audioread
+
+# ====================
+# AUDIO PROCESSING
+# ====================
+asteroid-filterbanks>=0.4.0
+einops>=0.6.0
+speechbrain>=1.0.0
+scipy>=1.10.0
+
+# ====================
+# VIDEO DOWNLOADING
+# ====================
+yt-dlp
+
+# ====================
+# ADDITIONAL UTILS
+# ====================
+requests
+python-multipart
+rich>=12.0.0
+tqdm
+click>=8.0.0,<8.2.0
+
+# ============================================================
+# EXCLUDED PACKAGES (DO NOT INSTALL - WILL CAUSE ERRORS):
+# ============================================================
+# torchcodec    - Causes "AudioDecoder is not defined" on Windows
+# clipsai       - Conflicts with pyannote.audio version requirements
+# pynvml        - Deprecated, use nvidia-ml-py instead (optional)
+# ============================================================
+
+# ============================================================
+# POST-INSTALL VERIFICATION (run these commands):
+# ============================================================
+# python -c "import torch; print('PyTorch:', torch.__version__)"
+# python -c "print('CUDA:', __import__('torch').cuda.is_available())"
+# python -c "from pyannote.audio import Pipeline; print('Pyannote OK!')"
+# python -c "import whisper; print('Whisper OK!')"
+# python -c "from ultralytics import YOLO; print('YOLO OK!')"
+# ============================================================

@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Clipper - Podcast & Interview Clip Generator</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/clips.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/editor.css') }}">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header>
+            <h1>✂️ Video Clipper</h1>
+            <p class="subtitle">Auto-generate viral clips from podcast & interview videos</p>
+        </header>
+
+        <!-- Upload Section -->
+        <section class="upload-section" id="uploadSection">
+            <div class="card">
+                <h2>🎬 Video Input</h2>
+
+                <!-- Tab buttons -->
+                <div class="tab-buttons">
+                    <button class="tab-btn active" onclick="switchTab('file')">📁 Local File</button>
+                    <button class="tab-btn" onclick="switchTab('url')">🔗 URL</button>
+                </div>
+
+                <!-- File upload tab -->
+                <div class="tab-content active" id="fileTab">
+                    <div class="upload-area" id="uploadArea">
+                        <input type="file" id="fileInput" accept="video/*" style="display: none;">
+                        <div class="upload-placeholder" onclick="document.getElementById('fileInput').click()">
+                            <span class="upload-icon">📤</span>
+                            <p>Click to select video file</p>
+                            <p class="upload-hint">or drag & drop here</p>
+                            <p class="upload-formats">Supported: MP4, MOV, AVI, MKV, WebM</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- URL download tab -->
+                <div class="tab-content" id="urlTab">
+                    <div class="url-input-area">
+                        <input type="text" id="urlInput" placeholder="Paste YouTube, Spotify, or podcast URL here..." class="url-input">
+                        <button onclick="downloadFromUrl()" class="btn btn-primary">Download & Process</button>
+                    </div>
+                    <p class="url-hint">Supports: YouTube, Spotify Podcast, TikTok, Dailymotion, and more</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Progress Section -->
+        <section class="progress-section" id="progressSection" style="display: none;">
+            <div class="card">
+                <h2>⚙️ Processing</h2>
+                <div class="progress-info">
+                    <p class="status-text" id="statusText">Initializing...</p>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="progressFill"></div>
+                    </div>
+                    <p class="progress-percent" id="progressPercent">0%</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Transcript Section -->
+        <section class="transcript-section" id="transcriptSection" style="display: none;">
+            <div class="card">
+                <h2>📝 Transcript</h2>
+                <div class="transcript-box" id="transcriptBox">
+                    <p class="loading-text">Transcribing audio...</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Results Section -->
+        <section class="results-section" id="resultsSection" style="display: none;">
+            <div class="card">
+                <h2>✂️ Generated Clips</h2>
+                <p class="clips-count" id="clipsCount">0 clips generated</p>
+                <div class="clips-container" id="clipsContainer">
+                    <!-- Clips will be dynamically inserted here -->
+                </div>
+            </div>
+        </section>
+
+        <!-- Clips Selection Section -->
+        <section class="clips-selection-section" id="clipsSelectionSection" style="display: none;">
+            <div class="card">
+                <h2>🎬 Review & Edit Clips</h2>
+                <p class="section-description">
+                    Select clips to edit captions, then choose which ones to reframe.
+                </p>
+
+                <div class="clips-grid" id="clipsGrid">
+                    <!-- Clip cards will be dynamically inserted here -->
+                </div>
+
+                <div class="selection-actions">
+                    <span id="selectedCount">0 clips selected</span>
+                    <button onclick="showReframeConfig()" class="btn btn-primary" id="proceedToReframeBtn" disabled>
+                        Next: Configure Reframe →
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Clip Edit Section -->
+        <section class="clip-edit-section" id="clipEditSection" style="display: none;">
+            <div class="editor-container">
+                <!-- Back button and header -->
+                <div class="editor-header">
+                    <button onclick="backToClips()" class="btn btn-secondary">← Back to Clips</button>
+                    <h2 id="editorClipTitle">Edit Caption</h2>
+                    <button onclick="saveCaptionChanges()" class="btn btn-primary">💾 Save Changes</button>
+                </div>
+
+                <div class="split-view">
+                    <!-- Left: Video Panel -->
+                    <div class="video-panel">
+                        <video id="editorVideo" controls loop>
+                            Your browser does not support video.
+                        </video>
+
+                        <div class="video-controls">
+                            <div class="control-group">
+                                <label>
+                                    <input type="checkbox" id="loopToggle" checked>
+                                    Loop
+                                </label>
+                            </div>
+
+                            <div class="control-group">
+                                <label for="speedSelect">Speed:</label>
+                                <select id="speedSelect">
+                                    <option value="0.5">0.5x</option>
+                                    <option value="0.75">0.75x</option>
+                                    <option value="1.0" selected>1.0x</option>
+                                    <option value="1.25">1.25x</option>
+                                    <option value="1.5">1.5x</option>
+                                    <option value="2.0">2.0x</option>
+                                </select>
+                            </div>
+
+                            <div class="control-group">
+                                <label>
+                                    <input type="checkbox" id="syncToggle" checked>
+                                    Auto-sync Video
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="video-info">
+                            <span id="currentTime">00:00</span>
+                            <span id="duration">00:00</span>
+                        </div>
+                    </div>
+
+                    <!-- Right: Transcript Panel -->
+                    <div class="transcript-panel">
+                        <div class="panel-header">
+                            <h3>📝 Caption Segments</h3>
+                            <span id="segmentCount">0 segments</span>
+                        </div>
+
+                        <div class="segments-list" id="segmentsList">
+                            <!-- Segments will be dynamically inserted here -->
+                        </div>
+
+                        <div class="panel-footer">
+                            <button onclick="saveCaptionChanges()" class="btn btn-success btn-large">
+                                💾 Save All Changes
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Reframe Config Section -->
+        <section class="reframe-config-section" id="reframeConfigSection" style="display: none;">
+            <div class="card">
+                <div class="config-header">
+                    <button onclick="backToClipsFromConfig()" class="btn btn-secondary">← Back</button>
+                    <h2>⚙️ Configure Reframe</h2>
+                </div>
+
+                <!-- Selected Clips Display -->
+                <div class="config-section">
+                    <h3>Selected Clips (<span id="configSelectedCount">0</span>)</h3>
+                    <div class="selected-clips-list" id="selectedClipsList">
+                        <!-- Selected clips will be shown here -->
+                    </div>
+                </div>
+
+                <!-- Configuration Options -->
+                <div class="config-section">
+                    <h3>Output Settings</h3>
+
+                    <div class="config-options-grid">
+                        <!-- Resolution -->
+                        <div class="config-option">
+                            <label class="config-label">
+                                <input type="checkbox" id="res9x16" checked>
+                                9:16 (TikTok, YouTube Shorts)
+                            </label>
+                            <label class="config-label">
+                                <input type="checkbox" id="res4x5">
+                                4:5 (Instagram Feed)
+                            </label>
+                            <label class="config-label">
+                                <input type="checkbox" id="res1x1">
+                                1:1 (Square)
+                            </label>
+                        </div>
+
+                        <!-- Reframe Mode -->
+                        <div class="config-option">
+                            <label class="config-label">Reframe Mode:</label>
+                            <div class="radio-group">
+                                <label class="radio-label">
+                                    <input type="radio" name="reframeMode" value="scale_to_fit" checked>
+                                    <strong>Scale to Fit</strong> - Video dengan blur background
+                                </label>
+                                <label class="radio-label">
+                                    <input type="radio" name="reframeMode" value="speaker_center">
+                                    <strong>Speaker Center</strong> - Face tracking & centering
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Caption Toggle -->
+                        <div class="config-option">
+                            <label class="config-label">
+                                <input type="checkbox" id="captionEnabled" checked>
+                                Enable Caption
+                            </label>
+                            <p class="config-hint">
+                                Uses edited captions. Some clips may not have captions.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Start Button -->
+                <div class="config-actions">
+                    <div class="summary">
+                        <p>
+                            Will generate <strong id="totalOutputCount">0</strong> videos
+                            (<span id="summaryClipCount">0</span> clips ×
+                            <span id="summaryResCount">1</span> resolutions)
+                        </p>
+                    </div>
+                    <button onclick="startReframeProcess()" class="btn btn-success btn-large">
+                        🚀 Generate Videos
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Reframe Progress Section -->
+        <section class="reframe-progress-section" id="reframeProgressSection" style="display: none;">
+            <div class="card">
+                <h2>🎬 Generating Videos...</h2>
+
+                <div class="progress-info">
+                    <p class="status-text" id="reframeStatusText">Initializing...</p>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="reframeProgressFill"></div>
+                    </div>
+                    <p class="progress-percent" id="reframeProgressPercent">0%</p>
+                </div>
+
+                <div class="progress-details">
+                    <p>Completed: <span id="completedCount">0</span> / <span id="totalCount">0</span> videos</p>
+                </div>
+
+                <div class="progress-actions" style="margin-top: 2rem;">
+                    <button onclick="downloadReframedClips()" class="btn btn-primary" id="downloadBtn" style="display: none;">
+                        📥 Download All Clips
+                    </button>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- JavaScript -->
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+"""
+Video Downloader Service
+Downloads videos from various platforms using yt-dlp
+"""
+
+import yt_dlp
+from typing import Optional
+import os
+import config
+from utils import logger
+
+class VideoDownloader:
+    """Service for downloading videos from URLs using yt-dlp"""
+
+    def __init__(self):
+        """Initialize video downloader service"""
+        logger.info("VideoDownloader initialized")
+
+    def download(
+        self,
+        url: str,
+        output_dir: Optional[str] = None,
+        filename: Optional[str] = None
+    ) -> str:
+        """
+        Download video from URL
+
+        Args:
+            url: Video URL (YouTube, Spotify, TikTok, etc.)
+            output_dir: Output directory (defaults to config.DOWNLOAD_DIR)
+            filename: Custom filename without extension (auto-generated if None)
+
+        Returns:
+            Path to downloaded video file
+
+        Raises:
+            Exception: If download fails
+        """
+        output_dir = output_dir or config.DOWNLOAD_DIR
+        os.makedirs(output_dir, exist_ok=True)
+
+        logger.info(f"Downloading video from: {url}")
+
+        # Setup output template
+        if filename:
+            output_template = os.path.join(output_dir, f"{filename}.%(ext)s")
+        else:
+            output_template = os.path.join(output_dir, "%(title)s.%(ext)s")
+
+        # yt-dlp options
+        ydl_opts = {
+            'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
+            'outtmpl': output_template,
+            'quiet': False,
+            'no_warnings': False,
+            'progress_hooks': [self._progress_hook],
+        }
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                # Extract info
+                info = ydl.extract_info(url, download=True)
+
+                # Get downloaded filename
+                if filename:
+                    downloaded_file = os.path.join(output_dir, f"{filename}.mp4")
+                else:
+                    downloaded_file = ydl.prepare_filename(info)
+
+                logger.info(f"Download complete: {downloaded_file}")
+                return downloaded_file
+
+        except Exception as e:
+            logger.error(f"Download failed: {str(e)}")
+            raise
+
+    def _progress_hook(self, d: dict) -> None:
+        """
+        Progress hook for yt-dlp
+
+        Args:
+            d: Progress dictionary from yt-dlp
+        """
+        if d['status'] == 'downloading':
+            # Calculate progress
+            if 'total_bytes' in d:
+                total = d['total_bytes']
+                downloaded = d['downloaded_bytes']
+                percent = (downloaded / total) * 100
+                logger.info(f"Downloading: {percent:.1f}% ({downloaded}/{total} bytes)")
+            elif '_percent_str' in d:
+                logger.info(f"Downloading: {d['_percent_str']}")
+
+        elif d['status'] == 'finished':
+            logger.info("Download finished, processing...")
+
+    def get_video_info(self, url: str) -> dict:
+        """
+        Get video information without downloading
+
+        Args:
+            url: Video URL
+
+        Returns:
+            Dictionary with video information (title, duration, etc.)
+        """
+        logger.info(f"Fetching video info: {url}")
+
+        ydl_opts = {
+            'quiet': True,
+            'no_warnings': True,
+        }
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+
+                video_info = {
+                    'title': info.get('title', 'Unknown'),
+                    'duration': info.get('duration', 0),
+                    'uploader': info.get('uploader', 'Unknown'),
+                    'thumbnail': info.get('thumbnail', ''),
+                    'description': info.get('description', ''),
+                }
+
+                logger.info(f"Video info retrieved: {video_info['title']}")
+                return video_info
+
+        except Exception as e:
+            logger.error(f"Failed to get video info: {str(e)}")
+            raise
