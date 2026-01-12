@@ -10,11 +10,64 @@ let originalSegmentTexts = new Map();
 let reframeJobId = null;
 let reframeCheckInterval = null;
 
+// Supported video formats and max file size
+const SUPPORTED_FORMATS = ['mp4', 'mov', 'avi', 'mkv', 'webm'];
+const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024; // 5GB
+
 // Initialize on page load
 document.addEventListener('DOMContentLoaded', function() {
     setupFileUpload();
     setupDragAndDrop();
 });
+
+/**
+ * Validate video file format and size (AC1, AC4)
+ * @param {File} file - File to validate
+ * @returns {string|null} - Error message or null if valid
+ */
+function validateVideoFile(file) {
+    // Check format
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (!SUPPORTED_FORMATS.includes(ext)) {
+        return `Unsupported format: .${ext}. Supported formats: ${SUPPORTED_FORMATS.join(', ')}`;
+    }
+
+    // Check size
+    if (file.size > MAX_FILE_SIZE) {
+        const fileSizeGB = (file.size / (1024 * 1024 * 1024)).toFixed(2);
+        const maxSizeGB = (MAX_FILE_SIZE / (1024 * 1024 * 1024)).toFixed(0);
+        return `File size (${fileSizeGB}GB) exceeds maximum allowed (${maxSizeGB}GB)`;
+    }
+
+    return null;
+}
+
+/**
+ * Validate URL format (AC3, AC4)
+ * @param {string} url - URL to validate
+ * @returns {string|null} - Error message or null if valid
+ */
+function validateUrl(url) {
+    if (!url || !url.trim()) {
+        return 'Please enter a URL';
+    }
+
+    url = url.trim();
+
+    // Check URL scheme
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+        return 'URL must start with http:// or https://';
+    }
+
+    // Basic URL pattern check
+    try {
+        new URL(url);
+    } catch (e) {
+        return 'Invalid URL format';
+    }
+
+    return null;
+}
 
 // Tab switching
 function switchTab(tab) {
@@ -75,6 +128,13 @@ function setupDragAndDrop() {
 async function uploadFile(file) {
     console.log('Uploading file:', file.name);
 
+    // Client-side validation (AC1, AC4)
+    const validationError = validateVideoFile(file);
+    if (validationError) {
+        alert('Validation error: ' + validationError);
+        return;
+    }
+
     const formData = new FormData();
     formData.append('video', file);
 
@@ -111,8 +171,10 @@ async function downloadFromUrl() {
     const urlInput = document.getElementById('urlInput');
     const url = urlInput.value.trim();
 
-    if (!url) {
-        alert('Please enter a URL');
+    // Client-side validation (AC3, AC4)
+    const validationError = validateUrl(url);
+    if (validationError) {
+        alert('Validation error: ' + validationError);
         return;
     }
 

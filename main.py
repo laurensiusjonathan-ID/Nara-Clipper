@@ -16,6 +16,8 @@ load_dotenv()
 
 import config
 from utils import logger, save_json, load_json, validate_video_file
+from services.validators import validate_video_format, validate_file_size, validate_url
+from services.job_manager import create_job, get_job_dir, update_job_metadata
 from services.transcribe import TranscribeService
 from services.face_detector import FaceDetector
 from services.speaker_detector import SpeakerDetector
@@ -75,8 +77,20 @@ def upload_video():
         if video_file.filename == '':
             return jsonify({'error': 'No file selected'}), 400
 
-        # Generate job ID
-        job_id = str(uuid.uuid4())
+        # Validate file format BEFORE saving (AC1, AC4)
+        format_error = validate_video_format(video_file.filename, config.SUPPORTED_FORMATS)
+        if format_error:
+            return jsonify({'error': format_error}), 400
+
+        # Validate file size from Content-Length header (AC1, AC4)
+        size_error = validate_file_size(request.content_length, config.MAX_FILE_SIZE)
+        if size_error:
+            return jsonify({'error': size_error}), 400
+
+        # Create job with proper directory structure (AC5)
+        job_metadata = create_job('file', video_file.filename)
+        job_id = job_metadata['job_id']
+        job_dir = get_job_dir(job_id)
 
         # Check if file already exists in downloads (to avoid duplication)
         existing_path = os.path.join(config.DOWNLOAD_DIR, video_file.filename)
@@ -133,17 +147,23 @@ def download_video():
     """
     try:
         data = request.get_json()
-        url = data.get('url')
+        url = data.get('url') if data else None
 
         if not url:
             return jsonify({'error': 'No URL provided'}), 400
 
-        # Generate job ID
-        job_id = str(uuid.uuid4())
+        # Validate URL format (AC3, AC4)
+        url_error = validate_url(url)
+        if url_error:
+            return jsonify({'error': url_error}), 400
+
+        # Create job with proper directory structure (AC5)
+        job_metadata = create_job('url', url)
+        job_id = job_metadata['job_id']
 
         logger.info(f"Starting download: {job_id} - {url}")
 
-        # Create job
+        # Create job in memory tracker
         jobs[job_id] = {
             'status': 'downloading',
             'url': url,

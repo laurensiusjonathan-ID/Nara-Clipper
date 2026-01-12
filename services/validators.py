@@ -51,3 +51,85 @@ def validate_time_range(start: float, end: float) -> Optional[str]:
     if end <= start:
         return "End time must be greater than start time"
     return None
+
+
+def validate_video_format(filename: str, supported_formats: list) -> Optional[str]:
+    """
+    Validate video file format by extension.
+
+    Args:
+        filename: Filename to check
+        supported_formats: List of supported extensions (without dot)
+
+    Returns:
+        Error message if invalid, None if valid
+    """
+    if not filename:
+        return "No filename provided"
+
+    # Extract extension
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+
+    if not ext:
+        return f"No file extension. Supported formats: {', '.join(supported_formats)}"
+
+    if ext not in supported_formats:
+        return f"Unsupported format: .{ext}. Supported formats: {', '.join(supported_formats)}"
+
+    return None
+
+
+def validate_file_size(content_length: Optional[int], max_size: int) -> Optional[str]:
+    """
+    Validate file size from Content-Length header.
+
+    Args:
+        content_length: Content-Length header value (bytes)
+        max_size: Maximum allowed size in bytes
+
+    Returns:
+        Error message if invalid, None if valid
+    """
+    if content_length is None:
+        return None  # Can't validate without Content-Length
+
+    if content_length > max_size:
+        max_gb = max_size / (1024**3)
+        file_gb = content_length / (1024**3)
+        return f"File size ({file_gb:.2f}GB) exceeds maximum allowed ({max_gb:.0f}GB)"
+
+    return None
+
+
+def validate_url(url: str) -> Optional[str]:
+    """
+    Validate URL format for video download.
+
+    Args:
+        url: URL to validate
+
+    Returns:
+        Error message if invalid, None if valid
+    """
+    if not url:
+        return "No URL provided"
+
+    url = url.strip()
+
+    # Check URL scheme
+    if not url.startswith(('http://', 'https://')):
+        return "Invalid URL: must start with http:// or https://"
+
+    # Basic URL pattern check
+    url_pattern = re.compile(
+        r'^https?://'  # http:// or https://
+        r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'  # domain
+        r'localhost|'  # localhost
+        r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'  # or IP
+        r'(?::\d+)?'  # optional port
+        r'(?:/?|[/?]\S+)$', re.IGNORECASE)
+
+    if not url_pattern.match(url):
+        return "Invalid URL format"
+
+    return None
