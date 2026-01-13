@@ -42,9 +42,10 @@ def create_job(source_type: str, source: str) -> Dict:
         'source_type': source_type,
         'source': source,
         'created_at': datetime.now().isoformat(),
-        'status': 'created',
+        'state': 'QUEUED',  # Initial state for Story 1.2
+        'status': 'created',  # Keep for backward compatibility
         'progress': 0,
-        'message': 'Job created'
+        'message': config.STATUS_MESSAGES.get('QUEUED', 'Job created')
     }
 
     # Save metadata.json
@@ -76,3 +77,122 @@ def update_job_metadata(job_id: str, updates: Dict) -> None:
         metadata = load_json(metadata_path)
         metadata.update(updates)
         save_json(metadata_path, metadata)
+
+
+# ============================================================
+# STATE MACHINE HELPERS (Story 1.2)
+# ============================================================
+
+def can_transition(from_state: str, to_state: str) -> bool:
+    """
+    Check if state transition is valid.
+
+    Args:
+        from_state: Current state
+        to_state: Target state
+
+    Returns:
+        True if transition is valid, False otherwise
+    """
+    return to_state in config.VALID_TRANSITIONS.get(from_state, [])
+
+
+def transition_job_state(job_id: str, new_state: str, error: str = None) -> None:
+    """
+    Transition job to new state with validation.
+
+    Args:
+        job_id: Job identifier
+        new_state: Target state
+        error: Optional error message (for FAILED state)
+
+    Raises:
+        ValueError: If transition is invalid
+    """
+    job_dir = get_job_dir(job_id)
+    metadata_path = os.path.join(job_dir, 'metadata.json')
+
+    if not os.path.exists(metadata_path):
+        raise ValueError(f"Job {job_id} not found")
+
+    from utils import load_json
+    metadata = load_json(metadata_path)
+
+    current_state = metadata.get('state', metadata.get('status', 'QUEUED'))
+
+    # Validate transition
+    if not can_transition(current_state, new_state):
+        raise ValueError(
+            f"Invalid state transition: {current_state} -> {new_state}"
+        )
+
+    # Update metadata
+    updates = {
+        'state': new_state,
+        'message': config.STATUS_MESSAGES.get(new_state, ''),
+        'updated_at': datetime.now().isoformat()
+    }
+
+    if error:
+        updates['error'] = error
+
+    update_job_metadata(job_id, updates)
+    logger.info(f"Job {job_id} transitioned: {current_state} -> {new_state}")
+
+
+def calculate_overall_progress(state: str, phase_progress: int) -> int:
+    """
+    Calculate overall progress across all phases.
+
+    Args:
+        state: Current job state
+        phase_progress: Progress within current phase (0-100)
+
+    Returns:
+        Overall progress percentage (0-100)
+    """
+    if state not in config.PHASE_WEIGHTS:
+        # QUEUED, COMPLETED, FAILED states
+        if state == 'COMPLETED':
+            return 100
+        return 0
+
+    # Calculate completed phases weight
+    phase_order = ['TRANSCRIBING', 'ANALYZING', 'CLIPPING', 'COMPOSING']
+    current_index = phase_order.index(state)
+
+    completed_weight = sum([
+        config.PHASE_WEIGHTS[phase]
+        for phase in phase_order[:current_index]
+    ])
+
+    # Add current phase contribution
+    current_weight = config.PHASE_WEIGHTS[state] * (phase_progress / 100.0)
+
+    overall = (completed_weight + current_weight) * 100
+    return int(overall)
+
+
+def calculate_eta(started_at: datetime, overall_progress: int) -> int:
+    """
+    Calculate estimated time to completion.
+
+    Args:
+        started_at: Job start datetime
+        overall_progress: Overall progress percentage (0-100)
+
+    Returns:
+        Estimated remaining seconds, or None if cannot calculate
+    """
+    if overall_progress == 0:
+        return None
+
+    elapsed = datetime.now() - started_at
+    elapsed_seconds = elapsed.total_seconds()
+
+    # Estimate total time based on progress
+    estimated_total_seconds = elapsed_seconds / (overall_progress / 100.0)
+    remaining_seconds = estimated_total_seconds - elapsed_seconds
+
+    return int(remaining_seconds)
+

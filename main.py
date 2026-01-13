@@ -10,6 +10,7 @@ import threading
 import uuid
 import os
 from typing import Dict
+from datetime import datetime
 
 # Load environment variables BEFORE importing config
 load_dotenv()
@@ -18,6 +19,7 @@ import config
 from utils import logger, save_json, load_json, validate_video_file
 from services.validators import validate_video_format, validate_file_size, validate_url
 from services.job_manager import create_job, get_job_dir, update_job_metadata
+from services import job_manager  # Import module for other functions
 from services.transcribe import TranscribeService
 from services.face_detector import FaceDetector
 from services.speaker_detector import SpeakerDetector
@@ -28,6 +30,8 @@ from services.speaker_face_matcher import SpeakerFaceMatcher
 from services.clip_scorer import ClipScorer
 from services.ai_clip_detector import AIClipDetector
 from services.caption_generator import CaptionGenerator
+from services.hook_cover_generator import HookCoverGenerator
+from services.clip_composer import ClipComposer
 from services.pipeline_helpers import (
     run_parallel_analysis,
     get_video_properties,
@@ -51,6 +55,8 @@ clip_generator = ClipGeneratorService()
 clip_scorer = ClipScorer()
 ai_clip_detector = AIClipDetector()
 caption_generator = CaptionGenerator()
+hook_cover_generator = HookCoverGenerator()
+clip_composer = ClipComposer()
 reframer = VideoReframer()
 downloader = VideoDownloader()
 
@@ -186,15 +192,60 @@ def download_video():
 @app.route('/api/status/<job_id>', methods=['GET'])
 def get_status(job_id: str):
     """
-    Get job status
+    Get job status with full progress tracking information.
+    
+    AC6: Returns state, phase_progress, overall_progress, message, eta, created_at, updated_at, error
 
     Returns:
-        JSON with job status
+        JSON with comprehensive job status
     """
+    # Check in-memory jobs first
     if job_id not in jobs:
         return jsonify({'error': 'Job not found'}), 404
-
-    return jsonify(jobs[job_id]), 200
+    
+    # Load metadata.json for full status details
+    job_dir = get_job_dir(job_id)
+    metadata_path = os.path.join(job_dir, 'metadata.json')
+    
+    if os.path.exists(metadata_path):
+        from utils import load_json
+        metadata = load_json(metadata_path)
+        
+        # Merge in-memory job data with metadata
+        status = {
+            'job_id': job_id,
+            'state': metadata.get('state', jobs[job_id].get('state', 'QUEUED')),
+            'phase_progress': metadata.get('phase_progress', 0),
+            'overall_progress': metadata.get('overall_progress', 0),
+            'message': metadata.get('message', ''),
+            'eta': metadata.get('eta'),
+            'created_at': metadata.get('created_at', ''),
+            'updated_at': metadata.get('updated_at', ''),
+            'error': metadata.get('error')
+        }
+        
+        # Add recovery suggestion for FAILED state
+        if status['state'] == 'FAILED' and status['error']:
+            status['recovery_suggestion'] = config.ERROR_RECOVERY_SUGGESTIONS.get('generic_error', '')
+    else:
+        # Fallback to in-memory data only
+        status = {
+            'job_id': job_id,
+            'state': jobs[job_id].get('state', 'QUEUED'),
+            'phase_progress': jobs[job_id].get('phase_progress', 0),
+            'overall_progress': jobs[job_id].get('overall_progress', 0),
+            'message': jobs[job_id].get('message', ''),
+            'eta': jobs[job_id].get('eta'),
+            'created_at': jobs[job_id].get('created_at', ''),
+            'updated_at': jobs[job_id].get('updated_at', ''),
+            'error': jobs[job_id].get('error')
+        }
+        
+        # Add recovery suggestion for FAILED state
+        if status['state'] == 'FAILED' and status['error']:
+            status['recovery_suggestion'] = config.ERROR_RECOVERY_SUGGESTIONS.get('generic_error', '')
+    
+    return jsonify(status), 200
 
 
 @app.route('/api/clips/<job_id>', methods=['GET'])
@@ -489,6 +540,89 @@ def download_reframed_clips(job_id: str):
         return jsonify({'error': str(e)}), 500
 
 
+# ============================================================
+# EXPORT API ENDPOINTS (Story 1.10)
+# ============================================================
+
+@app.route('/api/jobs/<job_id>/export', methods=['POST'])
+def export_clips(job_id: str):
+    """
+    Export selected clips to output folder (Story 1.10).
+
+    Expects JSON:
+    {
+        'clip_ids': ['clip_01', 'clip_02'],  // or ['all']
+        'open_folder': true  // optional, default true
+    }
+
+    Returns:
+    {
+        'export_id': 'exp_abc123',
+        'status': 'completed',
+        'total_clips': 3,
+        'exported_count': 3,
+        'output_folder': 'D:/output/job_xyz/',
+        'files': [...]
+    }
+    """
+    from services.export_manager import export_job_clips
+
+    try:
+        data = request.get_json() or {}
+        clip_ids = data.get('clip_ids', ['all'])
+        open_folder = data.get('open_folder', True)
+
+        if not clip_ids:
+            return jsonify({'error': 'No clips specified'}), 400
+
+        # Validate job exists
+        job_dir = os.path.join(config.TEMP_DIR, job_id)
+        if not os.path.exists(job_dir):
+            return jsonify({'error': 'Job not found'}), 404
+
+        # Execute export
+        result = export_job_clips(job_id, clip_ids, open_folder)
+
+        if result['status'] == 'failed':
+            return jsonify(result), 400
+
+        return jsonify(result)
+
+    except Exception as e:
+        logger.error(f"Error exporting clips: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/exports/<job_id>/<export_id>/status', methods=['GET'])
+def get_export_status(job_id: str, export_id: str):
+    """
+    Get export job status (Story 1.10).
+
+    Returns:
+    {
+        'status': 'completed',
+        'current_clip': 3,
+        'total_clips': 3,
+        'progress_percent': 100,
+        'output_folder': 'D:/output/job_xyz/',
+        'files': [...]
+    }
+    """
+    from services.export_manager import get_export_status as get_status
+
+    try:
+        result = get_status(job_id, export_id)
+
+        if result is None:
+            return jsonify({'error': 'Export not found'}), 404
+
+        return jsonify(result)
+
+    except Exception as e:
+        logger.error(f"Error getting export status: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
 def generate_captions_for_clips(job_id: str, transcript: Dict, clips: list):
     """
     Generate caption files for all detected clips
@@ -603,7 +737,8 @@ def process_clip_cutting(job_dir: str, video_path: str, clips: list, transcript_
                 video_height=target_height,
                 style=config.CAPTION_STYLE,
                 clip_start=clip['start'],
-                clip_end=clip['end']
+                clip_end=clip['end'],
+                reframe_mode=config.REFRAME_MODE
             )
             clip['caption_file'] = caption_path
             logger.info(f"Caption generated for clip {clip['clip_id']}")
@@ -682,8 +817,17 @@ def download_and_process(job_id: str, url: str):
         url: Video URL
     """
     try:
-        # Update status
-        update_job_status(job_id, 'downloading', 10, 'Downloading video...')
+        # Update message while staying in QUEUED state
+        job_manager.update_job_metadata(job_id, {
+            'message': 'Downloading video...',
+            'progress': 5
+        })
+        
+        if job_id in jobs:
+            jobs[job_id].update({
+                'message': 'Downloading video...',
+                'progress': 5
+            })
 
         # Download video
         video_path = downloader.download(url, filename=job_id)
@@ -691,18 +835,27 @@ def download_and_process(job_id: str, url: str):
         # Update job with video path
         jobs[job_id]['video_path'] = video_path
 
-        # Start processing
+        # Start processing (will transition to TRANSCRIBING)
         process_video(job_id, video_path)
 
     except Exception as e:
         logger.error(f"Download and process error: {str(e)}")
-        update_job_status(job_id, 'error', 0, f'Error: {str(e)}')
+        
+        # Transition to FAILED state
+        job_manager.transition_job_state(job_id, 'FAILED', error=str(e))
+        
+        if job_id in jobs:
+            jobs[job_id].update({
+                'state': 'FAILED',
+                'message': f'Error: {str(e)}',
+                'error': str(e)
+            })
 
 
 def process_video(job_id: str, video_path: str):
     """
     Main video processing pipeline.
-    Implements the 5-phase architecture from data-flow-architecture.md
+    Implements the 5-phase architecture with state machine tracking.
 
     Args:
         job_id: Job ID
@@ -713,59 +866,164 @@ def process_video(job_id: str, video_path: str):
         job_dir = os.path.join(config.TEMP_DIR, job_id)
         os.makedirs(job_dir, exist_ok=True)
 
-        # Phase 1: Parallel Data Gathering
-        update_job_status(job_id, 'processing', 10, 'Analyzing video...')
+        # Store start time for ETA calculation
+        from datetime import datetime
+        started_at = datetime.now()
+        job_manager.update_job_metadata(job_id, {'started_at': started_at.isoformat()})
+
+        # Phase 1: TRANSCRIBING (Parallel Data Gathering)
+        job_manager.transition_job_state(job_id, 'TRANSCRIBING')
+        update_progress(job_id, 'TRANSCRIBING', 0, started_at)
 
         transcript_data, face_data, speaker_data = run_parallel_analysis(
             job_id, video_path, job_dir,
             transcribe_service, face_detector, speaker_detector,
-            update_job_status
+            lambda jid, status, prog, msg: update_progress(jid, 'TRANSCRIBING', prog, started_at, msg)
         )
+        
+        update_progress(job_id, 'TRANSCRIBING', 100, started_at)
 
         # Get video properties
         video_duration, video_width, video_fps = get_video_properties(video_path)
 
-        # Phase 2: Clip Detection
-        update_job_status(job_id, 'analyzing', 50, 'Detecting viral moments with AI...')
+        # Phase 2: ANALYZING (Clip Detection)
+        job_manager.transition_job_state(job_id, 'ANALYZING')
+        update_progress(job_id, 'ANALYZING', 0, started_at)
+        
         clips = detect_clips(job_id, job_dir, video_path, transcript_data, speaker_data, video_duration)
+        update_progress(job_id, 'ANALYZING', 100, started_at)
 
-        # Phase 2.5: Generate captions for all clips
-        update_job_status(job_id, 'generating_captions', 55, 'Generating captions for clips...')
+        # Phase 3: CLIPPING (FFmpeg Cutting and caption generation)
+        job_manager.transition_job_state(job_id, 'CLIPPING')
+        update_progress(job_id, 'CLIPPING', 0, started_at)
+        
         ensure_video_in_job_dir(video_path, job_dir)
         generate_captions_for_clips(job_id, transcript_data, clips)
-
-        # Phase 3: FFmpeg Cutting and caption generation
-        update_job_status(job_id, 'generating', 60, 'Generating clips...')
+        update_progress(job_id, 'CLIPPING', 50, started_at, 'Generating captions for clips...')
+        
         process_clip_cutting(job_dir, video_path, clips, transcript_data)
+        update_progress(job_id, 'CLIPPING', 100, started_at)
 
-        # Phase 4: Video Reframing
-        update_job_status(job_id, 'reframing', 70, 'Reframing clips...')
+        # Phase 4: COMPOSING (Video Reframing + Hook Covers + Final Composition)
+        job_manager.transition_job_state(job_id, 'COMPOSING')
+        update_progress(job_id, 'COMPOSING', 0, started_at)
+
+        # Generate hook covers with TTS
+        update_progress(job_id, 'COMPOSING', 10, started_at, 'Generating hook covers with TTS...')
+        covers_dir = os.path.join(job_dir, "covers")
+        clips = hook_cover_generator.generate_covers_batch(
+            video_path=video_path,
+            clips=clips,
+            output_dir=covers_dir,
+            job_id=job_id
+        )
+
+        update_progress(job_id, 'COMPOSING', 30, started_at, 'Reframing clips...')
         process_clip_reframing(clips, job_dir, speaker_data, face_data, video_width, video_fps)
+        update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')
+
+        # Compose final clips (hook cover + main clip with captions)
+        final_dir = os.path.join(job_dir, "final")
+        os.makedirs(final_dir, exist_ok=True)
+
+        for clip in clips:
+            clip_id = clip.get('clip_id', 1)
+            # Get the reframed clip path (9:16 format)
+            reframed_path = clip.get('files', {}).get('9:16')
+            if not reframed_path:
+                # Try to find the clip file
+                reframed_path = os.path.join(job_dir, f"clip_{clip_id:03d}_9x16.mp4")
+
+            if reframed_path and os.path.exists(reframed_path):
+                # Get caption file
+                caption_path = clip.get('caption_file')
+                # Get hook cover path
+                hook_cover_path = clip.get('cover_path')
+
+                # Compose final clip
+                result = clip_composer.compose_clip(
+                    job_id=job_id,
+                    clip_id=clip_id,
+                    main_clip_path=reframed_path,
+                    caption_path=caption_path,
+                    hook_cover_path=hook_cover_path,
+                    output_dir=final_dir
+                )
+
+                if result['success']:
+                    clip['final_path'] = result['output_path']
+                    logger.info(f"Composed final clip {clip_id}: {result['output_path']}")
+                else:
+                    logger.warning(f"Composition failed for clip {clip_id}: {result['issues']}")
+
+        update_progress(job_id, 'COMPOSING', 90, started_at, 'Finalizing clips...')
 
         # Phase 5: Metadata Assembly
-        update_job_status(job_id, 'finalizing', 90, 'Finalizing clips...')
         final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
         save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
+        update_progress(job_id, 'COMPOSING', 100, started_at, 'Finalizing clips...')
 
-        update_job_status(job_id, 'complete', 100, f'Complete! Generated {len(final_clips)} clips')
+        # Transition to COMPLETED
+        job_manager.transition_job_state(job_id, 'COMPLETED')
+        update_progress(job_id, 'COMPLETED', 100, started_at, f'Selesai! Generated {len(final_clips)} clips')
         logger.info(f"Processing complete for job: {job_id}")
 
     except Exception as e:
         logger.error(f"Processing error for job {job_id}: {str(e)}")
         import traceback
         traceback.print_exc()
-        update_job_status(job_id, 'error', 0, f'Error: {str(e)}')
+        
+        # Transition to FAILED state with error
+        job_manager.transition_job_state(job_id, 'FAILED', error=str(e))
+        update_progress(job_id, 'FAILED', 0, datetime.now(), f'Error: {str(e)}')
 
 
-def update_job_status(job_id: str, status: str, progress: int, message: str):
-    """Update job status"""
+def update_progress(job_id: str, state: str, phase_progress: int, started_at, message: str = None):
+    """
+    Update job progress with state machine and ETA calculation.
+    
+    Args:
+        job_id: Job ID
+        state: Current job state
+        phase_progress: Progress within current phase (0-100)
+        started_at: Job start datetime
+        message: Optional custom message (uses STATUS_MESSAGES if not provided)
+    """
+    # Calculate overall progress
+    overall_progress = job_manager.calculate_overall_progress(state, phase_progress)
+    
+    # Calculate ETA
+    eta = job_manager.calculate_eta(started_at, overall_progress)
+    
+    # Get status message
+    if message is None:
+        message = config.STATUS_MESSAGES.get(state, '')
+    
+    # Update metadata.json
+    updates = {
+        'phase_progress': phase_progress,
+        'overall_progress': overall_progress,
+        'message': message,
+        'updated_at': datetime.now().isoformat()
+    }
+    
+    if eta is not None:
+        updates['eta'] = eta
+    
+    job_manager.update_job_metadata(job_id, updates)
+    
+    # Update in-memory jobs dict
     if job_id in jobs:
         jobs[job_id].update({
-            'status': status,
-            'progress': progress,
-            'message': message
+            'state': state,
+            'phase_progress': phase_progress,
+            'overall_progress': overall_progress,
+            'progress': overall_progress,  # For backward compatibility
+            'message': message,
+            'eta': eta
         })
-        logger.info(f"Job {job_id}: {status} - {message} ({progress}%)")
+    
+    logger.info(f"Job {job_id}: {state} - {message} (Overall: {overall_progress}%, Phase: {phase_progress}%, ETA: {eta}s)")
 
 
 def process_reframe_job(
@@ -875,7 +1133,8 @@ def process_reframe_job(
                             video_height=1920 if resolution == "9:16" else 1080,
                             style=config.CAPTION_STYLE,
                             clip_start=clip_start,
-                            clip_end=clip_end
+                            clip_end=clip_end,
+                            reframe_mode=config.REFRAME_MODE
                         )
                     else:
                         caption_file = None

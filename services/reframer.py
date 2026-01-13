@@ -71,31 +71,38 @@ class VideoReframer:
         # 2. Scale original to fit within target (maintaining aspect ratio)
         # 3. Overlay centered original on blurred background
         # 4. Optionally burn in captions
+        # Build filter with PTS reset to fix A/V sync issues
+        # setpts=PTS-STARTPTS ensures video starts at 0
         if caption_file and os.path.exists(caption_file):
             # Escape path for FFmpeg (Windows paths need special handling)
             escaped_caption = caption_file.replace("\\", "/").replace(":", "\\:")
             filter_complex = (
-                f"[0:v]scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
                 f"crop={target_width}:{target_height},boxblur=20:5[bg];"
-                f"[0:v]scale={target_width}:{target_height}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{escaped_caption}'"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=decrease[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{escaped_caption}'[outv];"
+                f"[0:a]asetpts=PTS-STARTPTS[outa]"
             )
         else:
             filter_complex = (
-                f"[0:v]scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
                 f"crop={target_width}:{target_height},boxblur=20:5[bg];"
-                f"[0:v]scale={target_width}:{target_height}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=(W-w)/2:(H-h)/2"
+                f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=decrease[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2[outv];"
+                f"[0:a]asetpts=PTS-STARTPTS[outa]"
             )
 
         cmd = [
             "ffmpeg",
             "-i", input_path,
             "-filter_complex", filter_complex,
+            "-map", "[outv]",
+            "-map", "[outa]",
             "-c:v", "libx264",
             "-preset", "fast",
             "-crf", "23",
-            "-c:a", "copy",  # Copy audio stream - no re-encoding to prevent desync
+            "-c:a", "aac",  # Re-encode audio to ensure proper sync
+            "-b:a", "192k",
             "-y",
             output_path
         ]

@@ -159,13 +159,16 @@ class AIClipDetector:
             if response:
                 clips = self._parse_response(response)
 
-                # Filter by minimum score (use llm_score which is 1-10 scale)
-                clips = [c for c in clips if c.get('llm_score', 0) >= config.AI_CLIP_MIN_SCORE]
+                # Filter by minimum viral score (0-100 scale)
+                clips = [c for c in clips if c.get('viral_score', 0) >= config.VIRAL_SCORE_THRESHOLD]
 
                 # Validate and fix timestamps
                 clips = self._validate_clips(clips, video_duration_seconds)
 
-                logger.info(f"AI detected {len(clips)} clips (score >= {config.AI_CLIP_MIN_SCORE})")
+                # Sort by viral score descending
+                clips.sort(key=lambda x: x.get('viral_score', 0), reverse=True)
+
+                logger.info(f"AI detected {len(clips)} clips (viral_score >= {config.VIRAL_SCORE_THRESHOLD})")
 
                 # Log token usage
                 logger.info(f"Total tokens used: {self.total_tokens_used:,}")
@@ -259,17 +262,20 @@ class AIClipDetector:
 
                     all_clips.extend(clips)
 
-            # Filter, validate, and deduplicate
-            all_clips = [c for c in all_clips if c.get('llm_score', 0) >= config.AI_CLIP_MIN_SCORE]
+            # Filter, validate, and deduplicate using viral_score (0-100 scale)
+            all_clips = [c for c in all_clips if c.get('viral_score', 0) >= config.VIRAL_SCORE_THRESHOLD]
             all_clips = self._validate_clips(all_clips, video_duration_seconds)
             all_clips = self._deduplicate_clips(all_clips)
+
+            # Sort by viral score descending
+            all_clips.sort(key=lambda x: x.get('viral_score', 0), reverse=True)
 
             # Log token usage summary
             logger.info("=" * 60)
             logger.info("TWO-STAGE TOKEN USAGE SUMMARY")
             logger.info("=" * 60)
             logger.info(f"Total tokens used: {self.total_tokens_used:,}")
-            logger.info(f"Clips detected: {len(all_clips)}")
+            logger.info(f"Clips detected: {len(all_clips)} (viral_score >= {config.VIRAL_SCORE_THRESHOLD})")
             logger.info(f"Tokens per clip: {self.total_tokens_used // len(all_clips) if all_clips else 0:,}")
 
             # Estimate single-stage tokens for comparison
@@ -290,7 +296,7 @@ class AIClipDetector:
             return self._detect_clips_single_stage(transcript, video_duration_seconds, target_count)
 
     def _build_system_prompt(self) -> str:
-        """Build system prompt for clip detection"""
+        """Build system prompt for clip detection with multi-dimensional viral scoring"""
         keywords_hint = ", ".join(self.keywords[:20]) if self.keywords else "rahasia, ternyata, tips, kenapa, bagaimana"
 
         return f"""Kamu adalah expert content strategist untuk short-form content (TikTok, Reels, Shorts).
@@ -309,11 +315,26 @@ KRITERIA CLIP BAGUS:
 4. ADA PAYOFF - Ada insight, punchline, atau momen "wow" di akhir
 5. DURASI WAJIB - Minimal {config.AI_CLIP_MIN_DURATION} detik, Maksimal {config.AI_CLIP_MAX_DURATION} detik
 
-KRITERIA SCORING (1-10):
-- 9-10: Hook kuat + emosional + sangat shareable, pasti viral
-- 7-8: Menarik, valuable, kemungkinan viral tinggi
-- 5-6: Cukup bagus tapi tidak standout
-- 1-4: Kurang menarik, skip
+MULTI-DIMENSIONAL VIRAL SCORING (WAJIB 0-100 SCALE):
+Setiap clip HARUS dinilai dengan 3 dimensi:
+
+1. hook_strength (0-100): Seberapa kuat opening 3 detik pertama?
+   - 90-100: Sangat shocking/menarik, pasti bikin orang stop scroll
+   - 70-89: Cukup menarik, kemungkinan besar stop scroll
+   - 50-69: Biasa saja
+   - 0-49: Lemah, skip
+
+2. emotional_intensity (0-100): Seberapa kuat emotional response?
+   - 90-100: Sangat emosional (humor, inspirasi, shock, relatable)
+   - 70-89: Emosional, bikin orang feel something
+   - 50-69: Ada sedikit emosi
+   - 0-49: Datar
+
+3. shareability (0-100): Seberapa besar kemungkinan di-share?
+   - 90-100: Quotable, taggable, debate-worthy
+   - 70-89: Orang kemungkinan share ke teman
+   - 50-69: Mungkin save tapi tidak share
+   - 0-49: Tidak shareable
 
 KATA KUNCI HIGH-VALUE (prioritaskan clip yang mengandung):
 {keywords_hint}
@@ -330,7 +351,6 @@ ATURAN WAKTU (PENTING!):
 - Contoh: 125.5 = 2 menit 5.5 detik, 178.3 = 2 menit 58.3 detik
 - Durasi clip = end - start, HARUS antara {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} detik
 - Satu clip biasanya mencakup 10-20 baris transkrip, BUKAN 1-2 baris saja
-- Jika pilih timestamp [00:03] sampai [00:05], itu berarti start=180, end=300 (durasi 120 detik)
 
 CONTOH CLIP YANG BENAR:
 - start: 180.0, end: 285.0 → durasi 105 detik (1 menit 45 detik) ✓
@@ -343,7 +363,7 @@ CONTOH CLIP YANG SALAH (JANGAN BUAT GINI!):
 ATURAN UMUM:
 - JANGAN potong di tengah kalimat
 - SELALU mulai dari awal pertanyaan/topik, bukan dari tengah
-- Hanya return clip dengan score >= 7
+- Hanya return clip dengan rata-rata score >= 75
 - Pastikan durasi antara {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} detik
 
 PENTING: Response HARUS dalam format JSON valid, tidak ada text lain."""
@@ -354,13 +374,13 @@ PENTING: Response HARUS dalam format JSON valid, tidak ada text lain."""
         duration_minutes: int,
         target_count: int
     ) -> str:
-        """Build user prompt with transcript"""
+        """Build user prompt with transcript and multi-dimensional scoring format"""
         # Format transcript with speaker labels if available
         formatted_transcript = self._format_transcript(transcript, getattr(self, '_speaker_data', None))
 
         return f"""Berikut transkrip podcast berdurasi {duration_minutes} menit.
 Identifikasi maksimal {target_count} momen terbaik untuk dijadikan clip short-form.
-Hanya return clip dengan score >= 7.
+Hanya return clip dengan rata-rata score >= {config.VIRAL_SCORE_THRESHOLD}.
 
 PERHATIAN: Timestamp dalam DETIK (bukan menit:detik).
 - start: 180.0 = 3 menit (180 detik)
@@ -373,9 +393,12 @@ FORMAT OUTPUT (JSON ONLY, tidak ada text lain):
     {{
       "start": 180.0,
       "end": 285.0,
-      "score": 9,
+      "hook_strength": 85,
+      "emotional_intensity": 70,
+      "shareability": 90,
       "hook": "Pertanyaan menarik tentang perbedaan cara kerja di Korea vs Indonesia",
-      "reason": "Culture shock insight dengan Q&A lengkap"
+      "reason": "Culture shock insight dengan Q&A lengkap",
+      "hook_type": "question"
     }}
   ]
 }}
@@ -525,7 +548,7 @@ TRANSKRIP:
             return None, 0
 
     def _parse_response(self, response: str) -> List[Dict]:
-        """Parse LLM response into clip list"""
+        """Parse LLM response into clip list with multi-dimensional viral scoring"""
         try:
             # Extract JSON from response
             json_match = re.search(r'\{[\s\S]*\}', response)
@@ -542,35 +565,64 @@ TRANSKRIP:
             if clips:
                 logger.info(f"DEBUG: First clip from LLM: {clips[0]}")
 
-            # Convert to standard format
+            # Convert to standard format with multi-dimensional scores
             result = []
             for i, clip in enumerate(clips):
-                # Ensure score is an integer
-                score = clip.get('score', 5)
-                if isinstance(score, str):
-                    try:
-                        score = int(score)
-                    except ValueError:
-                        score = 5
+                # Extract multi-dimensional scores (0-100 scale)
+                hook_strength = self._safe_int(clip.get('hook_strength', 0), 0, 100)
+                emotional_intensity = self._safe_int(clip.get('emotional_intensity', 0), 0, 100)
+                shareability = self._safe_int(clip.get('shareability', 0), 0, 100)
+
+                # Fallback: if new format not present, convert from old score (1-10)
+                if hook_strength == 0 and emotional_intensity == 0 and shareability == 0:
+                    old_score = self._safe_int(clip.get('score', 5), 1, 10)
+                    # Convert 1-10 to 0-100 and distribute across dimensions
+                    base_score = old_score * 10
+                    hook_strength = base_score
+                    emotional_intensity = base_score
+                    shareability = base_score
+
+                # Calculate platform-specific scores
+                platform_scores = self._calculate_platform_scores(
+                    hook_strength, emotional_intensity, shareability
+                )
+
+                # Find best platform
+                best_platform = max(platform_scores, key=platform_scores.get)
+
+                # Average score for filtering
+                avg_score = (hook_strength + emotional_intensity + shareability) / 3
 
                 parsed_clip = {
                     "clip_id": i + 1,
                     "start": float(clip.get('start', 0)),
                     "end": float(clip.get('end', 0)),
                     "duration": float(clip.get('end', 0)) - float(clip.get('start', 0)),
-                    "quality_score": score / 10.0,  # Normalize to 0-1
+                    # Multi-dimensional scores
+                    "hook_strength": hook_strength,
+                    "emotional_intensity": emotional_intensity,
+                    "shareability": shareability,
+                    # Platform-specific scores
+                    "platform_scores": platform_scores,
+                    "best_platform": best_platform,
+                    # Aggregate scores
+                    "viral_score": avg_score,  # 0-100 scale
+                    "quality_score": avg_score / 100.0,  # Normalize to 0-1 for compatibility
+                    # Metadata
                     "text": clip.get('hook', ''),
                     "reason": clip.get('reason', 'AI detected'),
-                    "llm_score": score,
+                    "hook_type": clip.get('hook_type', ''),
+                    # Legacy fields for backward compatibility
+                    "llm_score": int(avg_score / 10),  # Convert to 1-10 scale
                     "llm_reason": clip.get('reason', '')
                 }
                 result.append(parsed_clip)
-                logger.debug(f"Parsed clip {i+1}: score={score}, start={parsed_clip['start']}, end={parsed_clip['end']}")
+                logger.debug(f"Parsed clip {i+1}: viral_score={avg_score:.1f}, best={best_platform}, start={parsed_clip['start']}")
 
             logger.info(f"Parsed {len(result)} clips from LLM response")
             if result:
-                scores = [c['llm_score'] for c in result]
-                logger.info(f"DEBUG: Clip scores: {scores}")
+                scores = [c['viral_score'] for c in result]
+                logger.info(f"DEBUG: Viral scores: {scores}")
 
             return result
 
@@ -578,6 +630,46 @@ TRANSKRIP:
             logger.error(f"Failed to parse LLM JSON: {e}")
             logger.debug(f"Raw response: {response[:500]}")
             return []
+
+    def _safe_int(self, value, min_val: int, max_val: int) -> int:
+        """Safely convert value to int within range"""
+        try:
+            if isinstance(value, str):
+                value = int(value)
+            value = int(value)
+            return max(min_val, min(max_val, value))
+        except (ValueError, TypeError):
+            return min_val
+
+    def _calculate_platform_scores(
+        self,
+        hook_strength: int,
+        emotional_intensity: int,
+        shareability: int
+    ) -> Dict[str, float]:
+        """
+        Calculate platform-specific viral scores using weighted dimensions.
+
+        Returns:
+            Dict with scores for each platform (tiktok, shorts, reels)
+        """
+        platform_scores = {}
+
+        for platform in config.VIRAL_PLATFORMS:
+            # Get weights from config
+            hook_weight = config.VIRAL_DIMENSIONS['hook_strength'].get(f'weight_{platform}', 0.33)
+            emotion_weight = config.VIRAL_DIMENSIONS['emotional_intensity'].get(f'weight_{platform}', 0.33)
+            share_weight = config.VIRAL_DIMENSIONS['shareability'].get(f'weight_{platform}', 0.34)
+
+            # Calculate weighted score
+            score = (
+                hook_strength * hook_weight +
+                emotional_intensity * emotion_weight +
+                shareability * share_weight
+            )
+            platform_scores[platform] = round(score, 1)
+
+        return platform_scores
 
     def _validate_clips(
         self,

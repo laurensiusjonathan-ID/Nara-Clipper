@@ -25,5 +25,20 @@
     "alignment": 2,
     "words_per_group": 4,
     "fade_duration": 150
+  },
+
+  "hormozi": {
+    "font": "Bebas Neue",
+    "font_size": 110,
+    "primary_color": "&HFFFFFF&",
+    "number_color": "&H00FFFF&",
+    "outline_color": "&H000000&",
+    "outline_width": 7,
+    "shadow": 0,
+    "margin_v": 50,
+    "alignment": 5,
+    "position_y": 800,
+    "uppercase": true,
+    "words_per_chunk": 2
   }
 }

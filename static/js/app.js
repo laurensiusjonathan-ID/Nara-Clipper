@@ -10,6 +10,11 @@ let originalSegmentTexts = new Map();
 let reframeJobId = null;
 let reframeCheckInterval = null;
 
+// Smart Review UI State (Story 1.9)
+let isReviewGridExpanded = false;
+const AUTO_SELECT_COUNT = 5;
+let hoverPreviewTimer = null;
+
 // Supported video formats and max file size
 const SUPPORTED_FORMATS = ['mp4', 'mov', 'avi', 'mkv', 'webm'];
 const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024; // 5GB
@@ -218,8 +223,8 @@ function startProgressMonitoring() {
         clearInterval(statusCheckInterval);
     }
 
-    // Check status every 1 second
-    statusCheckInterval = setInterval(checkStatus, 1000);
+    // Check status every 2 seconds (AC6)
+    statusCheckInterval = setInterval(checkStatus, 2000);
     checkStatus(); // Check immediately
 }
 
@@ -233,33 +238,56 @@ async function checkStatus() {
 
         console.log('Status:', data);
 
-        // Update UI based on status
-        updateProgress(data.progress, data.message);
+        // Update UI with progress and ETA
+        updateProgress(data.overall_progress || data.progress || 0, data.message, data.eta);
 
         // Handle different states
-        if (data.status === 'complete') {
+        if (data.state === 'COMPLETED') {
             clearInterval(statusCheckInterval);
             loadClips();
-        } else if (data.status === 'error') {
+        } else if (data.state === 'FAILED') {
             clearInterval(statusCheckInterval);
-            alert('Error: ' + data.message);
+            showError(data.error, data.recovery_suggestion);
             resetUI();
         }
+        // For other states (QUEUED, TRANSCRIBING, ANALYZING, CLIPPING, COMPOSING), keep polling
 
     } catch (error) {
         console.error('Status check error:', error);
     }
 }
 
-// Update progress bar
-function updateProgress(percent, message) {
+// Update progress bar with ETA display
+function updateProgress(percent, message, eta) {
     const progressFill = document.getElementById('progressFill');
     const progressPercent = document.getElementById('progressPercent');
     const statusText = document.getElementById('statusText');
 
     progressFill.style.width = percent + '%';
     progressPercent.textContent = percent + '%';
-    statusText.textContent = message;
+    
+    // Format message with ETA if available
+    let displayMessage = message;
+    if (eta && eta > 0) {
+        const minutes = Math.floor(eta / 60);
+        const seconds = eta % 60;
+        if (minutes > 0) {
+            displayMessage += ` (${minutes} menit ${seconds} detik tersisa)`;
+        } else {
+            displayMessage += ` (${seconds} detik tersisa)`;
+        }
+    }
+    
+    statusText.textContent = displayMessage;
+}
+
+// Show error with recovery suggestion
+function showError(errorMsg, recoverySuggestion) {
+    let message = 'Error: ' + errorMsg;
+    if (recoverySuggestion) {
+        message += '\n\n' + recoverySuggestion;
+    }
+    alert(message);
 }
 
 // Load generated clips
@@ -274,11 +302,16 @@ async function loadClips() {
 
         if (data.clips) {
             allClips = data.clips;
-            displayClipsGrid(allClips);
 
-            // Show clips selection section
-            document.getElementById('clipsSelectionSection').style.display = 'block';
-            document.getElementById('clipsSelectionSection').scrollIntoView({ behavior: 'smooth' });
+            // Sort clips by score (highest first) for smart review
+            allClips.sort((a, b) => {
+                const scoreA = a.quality_score || a.viral_score || 0;
+                const scoreB = b.quality_score || b.viral_score || 0;
+                return scoreB - scoreA;
+            });
+
+            // Show Smart Review UI instead of legacy clips selection
+            showSmartReviewUI(allClips);
         } else {
             displayClips(data);
         }
@@ -287,6 +320,429 @@ async function loadClips() {
         console.error('Load clips error:', error);
         alert('Failed to load clips: ' + error.message);
     }
+}
+
+// ============================================
+// SMART REVIEW UI FUNCTIONS (Story 1.9)
+// ============================================
+
+/**
+ * Show the Smart Review UI with auto-selected top clips
+ */
+function showSmartReviewUI(clips) {
+    // Update total count
+    document.getElementById('totalClipsGenerated').textContent = clips.length;
+    document.getElementById('exportAllCount').textContent = clips.length;
+
+    // Auto-select top 5 (or all if less than 5)
+    const autoSelectCount = Math.min(AUTO_SELECT_COUNT, clips.length);
+    selectedClipIds.clear();
+
+    for (let i = 0; i < autoSelectCount; i++) {
+        const clipId = clips[i].clip_id || clips[i].id;
+        selectedClipIds.add(clipId);
+    }
+
+    // Update primary CTA button text
+    const exportTopBtn = document.getElementById('exportTopBtn');
+    exportTopBtn.textContent = `⭐ Export Top ${autoSelectCount}`;
+
+    // Display the smart grid (hidden by default)
+    displaySmartClipsGrid(clips);
+
+    // Update selection counts
+    updateSmartSelectionUI();
+
+    // Hide progress section and show smart review
+    document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('smartReviewSection').style.display = 'block';
+    document.getElementById('smartReviewSection').scrollIntoView({ behavior: 'smooth' });
+}
+
+/**
+ * Display clips grid with score badges and preview support
+ */
+function displaySmartClipsGrid(clips) {
+    const grid = document.getElementById('smartClipsGrid');
+
+    grid.innerHTML = clips.map((clip, index) => {
+        const clipId = clip.clip_id || clip.id;
+        const score = clip.quality_score ? Math.round(clip.quality_score * 10) :
+                      clip.viral_score ? Math.round(clip.viral_score) : 'N/A';
+        const duration = clip.duration ? formatDuration(clip.duration) :
+                        formatDuration(clip.end - clip.start);
+        const isTopClip = index < AUTO_SELECT_COUNT;
+        const isSelected = selectedClipIds.has(clipId);
+        const videoUrl = clip.video_url || `/api/clips/${currentJobId}/${clipId}/video`;
+
+        return `
+        <div class="clip-card ${isTopClip ? 'top-5' : ''} ${isSelected ? 'selected' : ''}"
+             data-clip-id="${clipId}"
+             data-video-url="${videoUrl}"
+             data-score="${score}"
+             onclick="toggleSmartClipSelection(${clipId})"
+             onmouseenter="startHoverPreview(this)"
+             onmouseleave="stopHoverPreview()">
+
+            ${isTopClip ? `<span class="rank-indicator">#${index + 1}</span>` : ''}
+            <span class="score-badge">${score}</span>
+
+            <div class="clip-preview-container">
+                <video class="clip-thumbnail" muted loop preload="metadata">
+                    <source src="${videoUrl}" type="video/mp4">
+                </video>
+                <div class="play-overlay">▶</div>
+            </div>
+
+            <div class="clip-card-header">
+                <h3 class="clip-title">${clip.title || `Clip #${clipId}`}</h3>
+            </div>
+
+            <div class="clip-info">
+                <span class="clip-duration">⏱️ ${duration}</span>
+                <span class="clip-time">🕐 ${formatDuration(clip.start)} - ${formatDuration(clip.end)}</span>
+            </div>
+
+            <div class="clip-actions">
+                <button class="btn btn-secondary" onclick="event.stopPropagation(); openClipEdit(${clipId})">
+                    📝 Edit Caption
+                </button>
+            </div>
+        </div>
+        `;
+    }).join('');
+}
+
+/**
+ * Toggle clip selection in smart grid
+ */
+function toggleSmartClipSelection(clipId) {
+    const card = document.querySelector(`.smart-grid .clip-card[data-clip-id="${clipId}"]`);
+
+    if (selectedClipIds.has(clipId)) {
+        selectedClipIds.delete(clipId);
+        card.classList.remove('selected');
+    } else {
+        selectedClipIds.add(clipId);
+        card.classList.add('selected');
+    }
+
+    updateSmartSelectionUI();
+}
+
+/**
+ * Update selection count displays
+ */
+function updateSmartSelectionUI() {
+    const count = selectedClipIds.size;
+    const total = allClips.length;
+
+    document.getElementById('selectedCountDisplay').textContent =
+        `${count} of ${total} clips selected`;
+    document.getElementById('exportSelectedCount').textContent = count;
+
+    // Update primary CTA if selection differs from top 5
+    const topCount = Math.min(AUTO_SELECT_COUNT, total);
+    const exportTopBtn = document.getElementById('exportTopBtn');
+
+    if (count !== topCount || !areTopClipsSelected()) {
+        exportTopBtn.textContent = `⭐ Export Selected (${count})`;
+    } else {
+        exportTopBtn.textContent = `⭐ Export Top ${topCount}`;
+    }
+}
+
+/**
+ * Check if top N clips are selected
+ */
+function areTopClipsSelected() {
+    const topCount = Math.min(AUTO_SELECT_COUNT, allClips.length);
+
+    for (let i = 0; i < topCount; i++) {
+        const clipId = allClips[i].clip_id || allClips[i].id;
+        if (!selectedClipIds.has(clipId)) {
+            return false;
+        }
+    }
+
+    return selectedClipIds.size === topCount;
+}
+
+/**
+ * Toggle review grid visibility
+ */
+function toggleReviewGrid() {
+    const container = document.getElementById('reviewGridContainer');
+    const btn = document.getElementById('customizeBtn');
+
+    isReviewGridExpanded = !isReviewGridExpanded;
+
+    if (isReviewGridExpanded) {
+        container.style.display = 'block';
+        btn.textContent = '▲ Hide Selection';
+    } else {
+        container.style.display = 'none';
+        btn.textContent = '▼ Customize Selection';
+    }
+}
+
+/**
+ * Export top clips (primary CTA)
+ */
+async function exportTopClips() {
+    if (selectedClipIds.size === 0) {
+        showNotification('No clips selected', 'warning');
+        return;
+    }
+
+    await startExport(Array.from(selectedClipIds));
+}
+
+/**
+ * Export all clips
+ */
+async function exportAllClips() {
+    const allClipIds = allClips.map(c => c.clip_id || c.id);
+    await startExport(allClipIds);
+}
+
+/**
+ * Export selected clips
+ */
+async function exportSelectedClips() {
+    if (selectedClipIds.size === 0) {
+        showNotification('No clips selected', 'warning');
+        return;
+    }
+
+    await startExport(Array.from(selectedClipIds));
+}
+
+/**
+ * Start export process
+ */
+async function startExport(clipIds) {
+    try {
+        // Show export overlay
+        showExportOverlay();
+        updateExportProgress(0, 'Preparing export...');
+
+        // Call export API (Story 1.10)
+        const response = await fetch(`/api/jobs/${currentJobId}/export`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                clip_ids: clipIds,
+                open_folder: true
+            })
+        });
+
+        const data = await response.json();
+
+        if (data.error) {
+            hideExportOverlay();
+            showNotification(data.error, 'error');
+            return;
+        }
+
+        // Export completed (synchronous export)
+        if (data.status === 'completed') {
+            updateExportProgress(100, `Export complete! ${data.exported_count} clips exported.`);
+
+            // Show completion notification with actions
+            setTimeout(() => {
+                hideExportOverlay();
+                showExportCompleteModal(data);
+            }, 1000);
+        } else {
+            // If async, poll for status
+            pollExportStatus(data.export_id);
+        }
+
+    } catch (error) {
+        console.error('Error starting export:', error);
+        hideExportOverlay();
+        showNotification('Failed to start export process', 'error');
+    }
+}
+
+/**
+ * Show export progress overlay
+ */
+function showExportOverlay() {
+    let overlay = document.getElementById('exportOverlay');
+    if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'exportOverlay';
+        overlay.className = 'export-overlay';
+        overlay.innerHTML = `
+            <h3 id="exportTitle">Exporting Clips...</h3>
+            <div class="export-progress-bar">
+                <div class="export-progress-fill" id="exportProgressFill" style="width: 0%"></div>
+            </div>
+            <p class="export-status" id="exportStatus">Preparing...</p>
+        `;
+        document.body.appendChild(overlay);
+    }
+    overlay.style.display = 'flex';
+}
+
+/**
+ * Hide export overlay
+ */
+function hideExportOverlay() {
+    const overlay = document.getElementById('exportOverlay');
+    if (overlay) {
+        overlay.style.display = 'none';
+    }
+}
+
+/**
+ * Update export progress display
+ */
+function updateExportProgress(percent, statusText) {
+    const fill = document.getElementById('exportProgressFill');
+    const status = document.getElementById('exportStatus');
+
+    if (fill) fill.style.width = `${percent}%`;
+    if (status) status.textContent = statusText;
+}
+
+/**
+ * Poll export status for async exports
+ */
+async function pollExportStatus(exportId) {
+    try {
+        const response = await fetch(`/api/exports/${currentJobId}/${exportId}/status`);
+        const data = await response.json();
+
+        if (data.status === 'completed') {
+            updateExportProgress(100, `Export complete! ${data.exported_count} clips exported.`);
+            setTimeout(() => {
+                hideExportOverlay();
+                showExportCompleteModal(data);
+            }, 1000);
+        } else if (data.status === 'in_progress') {
+            updateExportProgress(
+                data.progress_percent,
+                `Exporting clip ${data.current_clip} of ${data.total_clips}...`
+            );
+            setTimeout(() => pollExportStatus(exportId), 500);
+        } else if (data.status === 'failed') {
+            hideExportOverlay();
+            showNotification('Export failed: ' + (data.errors?.join(', ') || 'Unknown error'), 'error');
+        }
+    } catch (error) {
+        hideExportOverlay();
+        showNotification('Failed to check export status', 'error');
+    }
+}
+
+/**
+ * Show export complete modal with actions
+ */
+function showExportCompleteModal(data) {
+    const exportedCount = data.exported_count || 0;
+    const outputFolder = data.output_folder || '';
+    const files = data.files || [];
+
+    // Create file list HTML
+    let fileListHtml = '';
+    if (files.length > 0) {
+        fileListHtml = '<ul class="exported-files-list">';
+        files.forEach(file => {
+            fileListHtml += `<li>${file.name} (${file.size_mb} MB)</li>`;
+        });
+        fileListHtml += '</ul>';
+    }
+
+    // Show modal
+    const modalHtml = `
+        <div class="modal-overlay" id="exportCompleteModal">
+            <div class="modal-content">
+                <h2>Export Complete!</h2>
+                <p>${exportedCount} clips exported successfully.</p>
+                ${fileListHtml}
+                <p class="folder-path">Location: ${outputFolder}</p>
+                <div class="modal-actions">
+                    <button onclick="processAnotherVideo()" class="btn btn-secondary">
+                        Process Another Video
+                    </button>
+                    <button onclick="closeExportCompleteModal()" class="btn btn-primary">
+                        Done
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+
+    document.body.insertAdjacentHTML('beforeend', modalHtml);
+}
+
+/**
+ * Close export complete modal
+ */
+function closeExportCompleteModal() {
+    const modal = document.getElementById('exportCompleteModal');
+    if (modal) {
+        modal.remove();
+    }
+}
+
+/**
+ * Reset UI and allow processing another video
+ */
+function processAnotherVideo() {
+    closeExportCompleteModal();
+
+    // Reset state
+    currentJobId = null;
+    clips = [];
+    selectedClipIds = new Set();
+    isReviewGridExpanded = false;
+
+    // Hide all sections except upload
+    document.getElementById('smartReviewSection').style.display = 'none';
+    document.getElementById('reframeProgressSection').style.display = 'none';
+    document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('resultsSection').style.display = 'none';
+
+    // Show upload section
+    document.getElementById('uploadSection').style.display = 'block';
+
+    showNotification('Ready for another video!', 'info');
+}
+
+/**
+ * Start hover preview
+ */
+function startHoverPreview(cardElement) {
+    const delay = 300; // ms
+
+    hoverPreviewTimer = setTimeout(() => {
+        const video = cardElement.querySelector('.clip-thumbnail');
+        if (video) {
+            video.play().catch(e => console.log('Preview play prevented:', e));
+        }
+    }, delay);
+}
+
+/**
+ * Stop hover preview
+ */
+function stopHoverPreview() {
+    if (hoverPreviewTimer) {
+        clearTimeout(hoverPreviewTimer);
+        hoverPreviewTimer = null;
+    }
+
+    // Stop all video previews
+    document.querySelectorAll('.clip-thumbnail').forEach(video => {
+        video.pause();
+        video.currentTime = 0;
+    });
 }
 
 // Display clips as grid of cards (new editor UI)
@@ -306,7 +762,7 @@ function displayClipsGrid(clips) {
 
             <div class="clip-info">
                 <span class="clip-duration">⏱️ ${duration}</span>
-                <span class="clip-time">🕐 ${formatTime(clip.start)} - ${formatTime(clip.end)}</span>
+                <span class="clip-time">🕐 ${formatDuration(clip.start)} - ${formatDuration(clip.end)}</span>
             </div>
 
             <span class="clip-status ${clip.edited ? 'edited' : 'not-edited'}">
@@ -343,11 +799,6 @@ function updateSelectionUI() {
     const count = selectedClipIds.size;
     document.getElementById('selectedCount').textContent = `${count} clip${count !== 1 ? 's' : ''} selected`;
     document.getElementById('proceedToReframeBtn').disabled = count === 0;
-}
-
-// Format time in seconds to MM:SS
-function formatTime(seconds) {
-    return formatDuration(seconds);
 }
 
 // Show reframe config section
@@ -630,7 +1081,7 @@ function displaySegments(segments) {
 
         segmentEl.innerHTML = `
             <div class="segment-time">
-                [${formatTime(seg.start)} - ${formatTime(seg.end)}]
+                [${formatDuration(seg.start)} - ${formatDuration(seg.end)}]
             </div>
             <textarea
                 class="segment-text"
@@ -685,7 +1136,7 @@ function setupVideoListeners() {
     // Update time display
     video.addEventListener('timeupdate', () => {
         document.getElementById('currentTime').textContent =
-            formatTime(video.currentTime);
+            formatDuration(video.currentTime);
 
         // Auto-highlight active segment
         if (syncToggle.checked) {
@@ -696,7 +1147,7 @@ function setupVideoListeners() {
     // Update duration display
     video.addEventListener('loadedmetadata', () => {
         document.getElementById('duration').textContent =
-            formatTime(video.duration);
+            formatDuration(video.duration);
     });
 }
 

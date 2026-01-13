@@ -1,12 +1,13 @@
 """
 Caption Generator Service
 Generates ASS subtitle files from Whisper transcripts for video captions
-Supports multiple styles: simple and capcut (word-by-word highlight)
+Supports multiple styles: simple, capcut, and hormozi (Alex Hormozi viral style)
 """
 
 import os
+import re
 import json
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import config
 from utils import logger
 
@@ -15,9 +16,10 @@ class CaptionGenerator:
     """
     Generates ASS (Advanced SubStation Alpha) subtitle files from transcripts.
 
-    Supports two styles:
+    Supports three styles:
     - simple: Plain white text, no animation
     - capcut: Word-by-word highlight with yellow active word
+    - hormozi: Alex Hormozi style (1-2 words, uppercase, hard cut, center position)
     """
 
     def __init__(self):
@@ -63,6 +65,20 @@ class CaptionGenerator:
                 "alignment": 2,
                 "words_per_group": 4,
                 "fade_duration": 150  # ms
+            },
+            "hormozi": {
+                "font": config.HORMOZI_CAPTION_STYLE.get("font_family", "Bebas Neue"),
+                "font_size": config.HORMOZI_CAPTION_STYLE.get("font_size", 110),
+                "primary_color": config.HORMOZI_CAPTION_STYLE.get("primary_color", "&HFFFFFF&"),
+                "number_color": config.HORMOZI_CAPTION_STYLE.get("number_color", "&H00FFFF&"),
+                "outline_color": config.HORMOZI_CAPTION_STYLE.get("outline_color", "&H000000&"),
+                "outline_width": config.HORMOZI_CAPTION_STYLE.get("outline_width", 7),
+                "shadow": config.HORMOZI_CAPTION_STYLE.get("shadow_depth", 0),
+                "margin_v": config.HORMOZI_CAPTION_STYLE.get("margin_v", 50),
+                "alignment": config.HORMOZI_CAPTION_STYLE.get("alignment", 5),  # Center-center
+                "position_y": config.HORMOZI_CAPTION_STYLE.get("position_y", 800),
+                "uppercase": config.HORMOZI_CAPTION_STYLE.get("uppercase", True),
+                "words_per_chunk": config.HORMOZI_ANIMATION_CONFIG.get("words_per_chunk", 2),
             }
         }
 
@@ -74,7 +90,8 @@ class CaptionGenerator:
         video_height: int = 1920,
         style: str = None,
         clip_start: float = 0,
-        clip_end: float = None
+        clip_end: float = None,
+        reframe_mode: str = None
     ) -> str:
         """
         Generate ASS subtitle file from transcript.
@@ -87,11 +104,13 @@ class CaptionGenerator:
             style: Caption style ("simple" or "capcut"), defaults to config
             clip_start: Start time of clip (for filtering words)
             clip_end: End time of clip
+            reframe_mode: Reframe mode ("scale_to_fit" or "crop") for position adjustment
 
         Returns:
             Path to generated ASS file
         """
         style = style or getattr(config, 'CAPTION_STYLE', 'capcut')
+        self._reframe_mode = reframe_mode or getattr(config, 'REFRAME_MODE', 'scale_to_fit')
 
         if style not in self.styles:
             logger.warning(f"Unknown style '{style}', falling back to 'simple'")
@@ -113,6 +132,8 @@ class CaptionGenerator:
         # Generate dialogue events based on style
         if style == "capcut":
             events = self._generate_capcut_events(words)
+        elif style == "hormozi":
+            events = self._generate_hormozi_events(words)
         else:
             events = self._generate_simple_events(words)
 
@@ -275,6 +296,169 @@ class CaptionGenerator:
 
         return events
 
+    def _generate_hormozi_events(self, words: List[Dict]) -> List[Dict]:
+        """
+        Generate Hormozi-style events: 1-2 words per frame, hard cut, uppercase.
+
+        Key characteristics:
+        - 1-2 words maximum per frame
+        - UPPERCASE text
+        - Hard cut (no fade/animation)
+        - Numbers highlighted in yellow
+        - Center-center position
+        - Silence handling with fade out
+        """
+        events = []
+        style_config = self.styles.get('hormozi', {})
+        words_per_chunk = style_config.get('words_per_chunk', 2)
+        uppercase = style_config.get('uppercase', True)
+
+        # Long word handling config
+        max_word_length = config.HORMOZI_LONG_WORD_CONFIG.get('max_word_length', 12)
+
+        # Silence detection config
+        silence_threshold_sec = config.HORMOZI_SILENCE_CONFIG.get('detection_threshold_ms', 800) / 1000.0
+
+        # Group words into 1-2 word chunks
+        chunks = self._group_words_hormozi(words, words_per_chunk, max_word_length)
+
+        for i, chunk in enumerate(chunks):
+            if not chunk:
+                continue
+
+            # Calculate timing
+            chunk_start = chunk[0]['start']
+            chunk_end = chunk[-1]['end']
+
+            # Check for silence gap after this chunk (before next chunk)
+            if i < len(chunks) - 1:
+                next_chunk_start = chunks[i + 1][0]['start']
+                gap = next_chunk_start - chunk_end
+
+                # If there's a silence gap > threshold, don't extend
+                if gap > silence_threshold_sec:
+                    # Just use natural end time
+                    pass
+                else:
+                    # Extend slightly for natural reading
+                    chunk_end = min(chunk_end + 0.05, next_chunk_start)
+
+            # Build text
+            text_parts = []
+            for word_data in chunk:
+                word = word_data['word'].strip()
+
+                # Uppercase transformation
+                if uppercase:
+                    word = word.upper()
+
+                # Number highlighting (yellow color)
+                if self._contains_number(word):
+                    # Use yellow color for numbers
+                    text_parts.append(f"{{\\c&H00FFFF&}}{word}{{\\c&HFFFFFF&}}")
+                else:
+                    text_parts.append(word)
+
+            # Join words
+            display_text = ' '.join(text_parts)
+
+            # Handle long words - scale down font
+            total_chars = sum(len(w['word']) for w in chunk)
+            font_scale = self._calculate_font_scale(total_chars, max_word_length)
+
+            if font_scale < 100:
+                # Apply font scale using ASS override
+                display_text = f"{{\\fscx{font_scale}\\fscy{font_scale}}}" + display_text
+
+            events.append({
+                'layer': 0,
+                'start': chunk_start,
+                'end': chunk_end,
+                'style': 'Hormozi',
+                'text': display_text
+            })
+
+        logger.info(f"Generated {len(events)} Hormozi caption events")
+        return events
+
+    def _group_words_hormozi(
+        self,
+        words: List[Dict],
+        words_per_chunk: int,
+        max_word_length: int
+    ) -> List[List[Dict]]:
+        """
+        Group words for Hormozi style: 1-2 words per chunk.
+
+        Special handling:
+        - Very long words get their own chunk
+        - Short words can be grouped (1-2)
+        - Sentence endings create natural breaks
+        """
+        chunks = []
+        current_chunk = []
+
+        for word_data in words:
+            word = word_data['word'].strip()
+
+            # Very long word gets its own chunk
+            if len(word) > max_word_length:
+                # Save current chunk if exists
+                if current_chunk:
+                    chunks.append(current_chunk)
+                    current_chunk = []
+                # Long word as single chunk
+                chunks.append([word_data])
+                continue
+
+            current_chunk.append(word_data)
+
+            # Check if we should end this chunk
+            should_break = False
+
+            # Reached word limit
+            if len(current_chunk) >= words_per_chunk:
+                should_break = True
+
+            # Sentence ending punctuation
+            if word.rstrip().endswith(('.', '!', '?')):
+                should_break = True
+
+            if should_break and current_chunk:
+                chunks.append(current_chunk)
+                current_chunk = []
+
+        # Add remaining
+        if current_chunk:
+            chunks.append(current_chunk)
+
+        return chunks
+
+    def _contains_number(self, text: str) -> bool:
+        """Check if text contains any digits"""
+        return bool(re.search(r'\d', text))
+
+    def _calculate_font_scale(self, total_chars: int, max_length: int) -> int:
+        """
+        Calculate font scale percentage for long text.
+
+        Returns:
+            Scale percentage (100 = normal, lower = smaller)
+        """
+        scale_threshold = config.HORMOZI_LONG_WORD_CONFIG.get('scale_down_threshold', 10)
+        min_font_size = config.HORMOZI_LONG_WORD_CONFIG.get('min_font_size', 80)
+        base_font_size = config.HORMOZI_CAPTION_STYLE.get('font_size', 110)
+
+        if total_chars <= scale_threshold:
+            return 100
+
+        # Calculate scale ratio
+        # Scale down proportionally, but not below min_font_size
+        scale_ratio = scale_threshold / total_chars
+        min_scale = int((min_font_size / base_font_size) * 100)
+
+        return max(int(scale_ratio * 100), min_scale)
+
     def _group_words(self, words: List[Dict], words_per_group: int) -> List[List[Dict]]:
         """Group words into chunks for display"""
         groups = []
@@ -307,7 +491,7 @@ class CaptionGenerator:
         video_height: int,
         style: str
     ) -> None:
-        """Write ASS subtitle file"""
+        """Write ASS subtitle file with mode-specific positioning"""
         style_config = self.styles.get(style, self.styles.get('simple', {}))
 
         # Scale font size based on video height
@@ -318,8 +502,25 @@ class CaptionGenerator:
         primary_color = style_config.get('primary_color', '&H00FFFFFF')
         outline_color = style_config.get('outline_color', '&H00000000')
         outline_width = style_config.get('outline_width', 2)
-        margin_v = int(style_config.get('margin_v', 80) * (video_height / 1920))
-        alignment = style_config.get('alignment', 2)
+
+        # Get positioning based on reframe mode (for hormozi style)
+        reframe_mode = getattr(self, '_reframe_mode', 'default')
+        position_config = config.CAPTION_POSITION_BY_MODE.get(
+            reframe_mode,
+            config.CAPTION_POSITION_BY_MODE.get('default', {})
+        )
+
+        # Use mode-specific positioning for hormozi, otherwise use style config
+        if style == "hormozi" and position_config:
+            alignment = position_config.get('alignment', style_config.get('alignment', 2))
+            base_margin_v = position_config.get('margin_v', style_config.get('margin_v', 280))
+        else:
+            alignment = style_config.get('alignment', 2)
+            base_margin_v = style_config.get('margin_v', 80)
+
+        margin_v = int(base_margin_v * (video_height / 1920))
+
+        logger.info(f"Caption positioning: mode={reframe_mode}, alignment={alignment}, margin_v={margin_v}")
 
         # Ensure output directory exists
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -344,6 +545,10 @@ class CaptionGenerator:
             if style == "capcut":
                 highlight_color = style_config.get('highlight_color', '&H0000FFFF')
                 f.write(f"Style: Highlight,{font},{font_size},{highlight_color},{highlight_color},{outline_color},&H00000000,1,0,0,0,100,100,0,0,1,{outline_width},0,{alignment},10,10,{margin_v},1\n")
+
+            # Hormozi style (center-center, bold, large)
+            elif style == "hormozi":
+                f.write(f"Style: Hormozi,{font},{font_size},{primary_color},{primary_color},{outline_color},&H00000000,1,0,0,0,100,100,0,0,1,{outline_width},0,{alignment},10,10,{margin_v},1\n")
 
             f.write("\n")
 
