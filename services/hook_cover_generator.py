@@ -7,7 +7,8 @@ Generates eye-catching cover videos with hook text, Ken Burns effect, and TTS VO
 import os
 import subprocess
 import asyncio
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+from PIL import Image, ImageDraw, ImageFont
 from utils import logger
 import config
 
@@ -180,7 +181,7 @@ class HookCoverGenerator:
             style: Style configuration
 
         Returns:
-            Formatted text with emoji, wrapper, and line breaks
+            Formatted text with wrapper and line breaks (no emoji - not supported by fonts)
         """
         # Limit word count
         words = text.split()
@@ -188,16 +189,12 @@ class HookCoverGenerator:
             words = words[:self.config['max_words']]
             text = ' '.join(words)
 
-        # Apply text wrapper
+        # Apply text wrapper (without emoji since fonts don't support it)
         wrapper = style.get('text_wrapper', '{text}')
         formatted = wrapper.replace('{text}', text)
 
-        # Add emoji
-        emoji = style.get('emoji', '')
-        formatted = f"{emoji} {formatted}"
-
-        # Wrap text to prevent cutoff (max ~20 chars per line for 1080px width)
-        formatted = self._wrap_text(formatted, max_chars_per_line=20)
+        # Wrap text to prevent cutoff (max ~18 chars per line for 1080px width with large font)
+        formatted = self._wrap_text(formatted, max_chars_per_line=18)
 
         return formatted
 
@@ -233,9 +230,164 @@ class HookCoverGenerator:
 
         return '\n'.join(lines)
 
+    def _render_text_to_image(
+        self,
+        text: str,
+        style: Dict,
+        width: int = 1080,
+        height: int = 1920
+    ) -> str:
+        """
+        Render hook text to a PNG image using PIL.
+        More stable than FFmpeg drawtext for multiline and Unicode.
+
+        Args:
+            text: Hook text to render
+            style: Style configuration
+            width: Image width
+            height: Image height
+
+        Returns:
+            Path to generated PNG image
+        """
+        import tempfile
+        import re
+
+        # Remove emojis - fonts don't support them
+        emoji_pattern = re.compile(
+            "["
+            "\U0001F600-\U0001F64F"
+            "\U0001F300-\U0001F5FF"
+            "\U0001F680-\U0001F6FF"
+            "\U0001F1E0-\U0001F1FF"
+            "\U00002702-\U000027B0"
+            "\U000024C2-\U0001F251"
+            "]+",
+            flags=re.UNICODE
+        )
+        text = emoji_pattern.sub('', text).strip()
+
+        # Create transparent image
+        img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+
+        # Font paths to try (prioritize stylish fonts)
+        font_paths = [
+            "C:/Windows/Fonts/impact.ttf",      # Bold, impactful
+            "C:/Windows/Fonts/arialbd.ttf",     # Arial Bold
+            "C:/Windows/Fonts/BebasNeue-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+
+        font_size = self.config.get('font_size', 90)
+        font = None
+
+        for font_path in font_paths:
+            if os.path.exists(font_path):
+                try:
+                    font = ImageFont.truetype(font_path, font_size)
+                    break
+                except Exception:
+                    continue
+
+        if font is None:
+            font = ImageFont.load_default()
+
+        # Get text color from style (convert hex to RGB)
+        text_color_hex = style.get('color', '#FFFFFF')
+        text_color = self._hex_to_rgb(text_color_hex)
+
+        # Word wrap the text
+        wrapped_lines = self._wrap_text_for_pil(text, font, width - 100, draw)
+
+        # Calculate total text height
+        line_spacing = 15
+        line_heights = []
+        for line in wrapped_lines:
+            bbox = draw.textbbox((0, 0), line, font=font)
+            line_heights.append(bbox[3] - bbox[1])
+
+        total_height = sum(line_heights) + line_spacing * (len(wrapped_lines) - 1)
+
+        # Start Y position (center vertically)
+        y = (height - total_height) // 2
+
+        # Draw each line with outline (centered)
+        outline_color = (0, 0, 0)  # Black outline
+        outline_width = 5
+
+        for i, line in enumerate(wrapped_lines):
+            # Get line width for centering
+            bbox = draw.textbbox((0, 0), line, font=font)
+            line_width = bbox[2] - bbox[0]
+            x = (width - line_width) // 2
+
+            # Draw outline (by drawing text multiple times offset)
+            for dx in range(-outline_width, outline_width + 1):
+                for dy in range(-outline_width, outline_width + 1):
+                    if dx != 0 or dy != 0:
+                        draw.text((x + dx, y + dy), line, font=font, fill=outline_color)
+
+            # Draw main text
+            draw.text((x, y), line, font=font, fill=text_color)
+
+            y += line_heights[i] + line_spacing
+
+        # Save to temp file
+        temp_path = tempfile.mktemp(suffix='.png')
+        img.save(temp_path, 'PNG')
+
+        return temp_path
+
+    def _hex_to_rgb(self, hex_color: str) -> Tuple[int, int, int]:
+        """Convert hex color to RGB tuple."""
+        hex_color = hex_color.lstrip('#')
+        return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
+
+    def _wrap_text_for_pil(
+        self,
+        text: str,
+        font: ImageFont.FreeTypeFont,
+        max_width: int,
+        draw: ImageDraw.Draw
+    ) -> List[str]:
+        """
+        Wrap text to fit within max_width using PIL font metrics.
+
+        Args:
+            text: Text to wrap
+            font: PIL font object
+            max_width: Maximum line width in pixels
+            draw: PIL Draw object for measuring
+
+        Returns:
+            List of wrapped lines
+        """
+        words = text.split()
+        lines = []
+        current_line = []
+
+        for word in words:
+            test_line = ' '.join(current_line + [word])
+            bbox = draw.textbbox((0, 0), test_line, font=font)
+            line_width = bbox[2] - bbox[0]
+
+            if line_width <= max_width:
+                current_line.append(word)
+            else:
+                if current_line:
+                    lines.append(' '.join(current_line))
+                current_line = [word]
+
+        if current_line:
+            lines.append(' '.join(current_line))
+
+        return lines if lines else [text]
+
     def _get_text_style_filter(self, style: Dict) -> str:
         """
         Get FFmpeg drawtext filter parameters based on text style.
+        DEPRECATED: Use _render_text_to_image instead.
 
         Args:
             style: Style configuration
@@ -304,7 +456,8 @@ class HookCoverGenerator:
         tts_audio_path: Optional[str] = None
     ) -> bool:
         """
-        Generate the cover video using FFmpeg.
+        Generate the cover video using FFmpeg with PIL text overlay.
+        Uses PNG overlay approach for stable text rendering.
 
         Args:
             video_path: Source video path
@@ -319,33 +472,26 @@ class HookCoverGenerator:
         Returns:
             True if successful, False otherwise
         """
+        text_overlay_path = None
         try:
+            # Render text to PNG image using PIL (stable multiline/Unicode support)
+            text_overlay_path = self._render_text_to_image(text, style)
+
             # Get background filter
             bg_filter = self._get_background_filter(style, duration)
 
-            # Escape text for FFmpeg
-            escaped_text = self._escape_text_for_ffmpeg(text)
-
-            # Get text color
-            text_color = style.get('color', '#FFFFFF')
-
-            # Build FFmpeg command based on whether we have TTS audio
+            # Build FFmpeg command with PNG overlay instead of drawtext
             if tts_audio_path and os.path.exists(tts_audio_path):
-                # Use TTS audio
+                # Use TTS audio with PNG text overlay
+                # Note: -loop 1 on image input makes it last for the duration
                 filter_complex = (
                     f"[0:v]trim=start={start_time}:duration={duration},setpts=PTS-STARTPTS,"
                     f"{bg_filter},"
                     f"scale=1080:1920:force_original_aspect_ratio=decrease,"
                     f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
-                    f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25,"
-                    f"drawtext=text='{escaped_text}':"
-                    f"fontfile='C\\:/Windows/Fonts/BebasNeue-Regular.ttf':"
-                    f"fontsize={self.config['font_size']}:"
-                    f"fontcolor={text_color}:"
-                    f"x=(w-text_w)/2:y=(h-text_h)/2:"
-                    f"line_spacing=10:"
-                    f"alpha='if(lt(t,0.5),t/0.5,1)':"
-                    f"borderw=4:bordercolor=black[v];"
+                    f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
+                    f"[2:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
+                    f"[bg][txt]overlay=0:0:format=auto[v];"
                     f"[1:a]afade=t=out:st={duration-0.1}:d=0.1[a]"
                 )
 
@@ -353,6 +499,7 @@ class HookCoverGenerator:
                     'ffmpeg', '-y',
                     '-i', video_path,
                     '-i', tts_audio_path,
+                    '-loop', '1', '-t', str(duration), '-i', text_overlay_path,
                     '-filter_complex', filter_complex,
                     '-map', '[v]',
                     '-map', '[a]',
@@ -365,21 +512,15 @@ class HookCoverGenerator:
                     output_path
                 ]
             else:
-                # Fallback: use clip audio with echo effect
+                # Fallback: use clip audio with echo effect and PNG overlay
                 filter_complex = (
                     f"[0:v]trim=start={start_time}:duration={duration},setpts=PTS-STARTPTS,"
                     f"{bg_filter},"
                     f"scale=1080:1920:force_original_aspect_ratio=decrease,"
                     f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
-                    f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25,"
-                    f"drawtext=text='{escaped_text}':"
-                    f"fontfile='C\\:/Windows/Fonts/BebasNeue-Regular.ttf':"
-                    f"fontsize={self.config['font_size']}:"
-                    f"fontcolor={text_color}:"
-                    f"x=(w-text_w)/2:y=(h-text_h)/2:"
-                    f"line_spacing=10:"
-                    f"alpha='if(lt(t,0.5),t/0.5,1)':"
-                    f"borderw=4:bordercolor=black[v];"
+                    f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
+                    f"[1:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
+                    f"[bg][txt]overlay=0:0:format=auto[v];"
                     f"[0:a]atrim=start={start_time}:duration={duration},asetpts=PTS-STARTPTS,"
                     f"aecho=0.8:0.9:50:0.3[a]"
                 )
@@ -387,6 +528,7 @@ class HookCoverGenerator:
                 cmd = [
                     'ffmpeg', '-y',
                     '-i', video_path,
+                    '-loop', '1', '-t', str(duration), '-i', text_overlay_path,
                     '-filter_complex', filter_complex,
                     '-map', '[v]',
                     '-map', '[a]',
@@ -403,7 +545,7 @@ class HookCoverGenerator:
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=180  # Increased timeout for longer videos
+                timeout=180
             )
 
             if result.returncode != 0:
@@ -418,6 +560,13 @@ class HookCoverGenerator:
         except Exception as e:
             logger.error(f"Error in _generate_cover_video: {e}")
             return False
+        finally:
+            # Clean up temp text overlay PNG
+            if text_overlay_path and os.path.exists(text_overlay_path):
+                try:
+                    os.remove(text_overlay_path)
+                except Exception:
+                    pass
 
     def _escape_text_for_ffmpeg(self, text: str) -> str:
         """
@@ -429,11 +578,35 @@ class HookCoverGenerator:
         Returns:
             Escaped text safe for FFmpeg
         """
+        # Remove emojis - fonts like Bebas Neue don't support them
+        import re
+        emoji_pattern = re.compile(
+            "["
+            "\U0001F600-\U0001F64F"  # emoticons
+            "\U0001F300-\U0001F5FF"  # symbols & pictographs
+            "\U0001F680-\U0001F6FF"  # transport & map symbols
+            "\U0001F1E0-\U0001F1FF"  # flags
+            "\U00002702-\U000027B0"  # dingbats
+            "\U000024C2-\U0001F251"  # enclosed characters
+            "]+",
+            flags=re.UNICODE
+        )
+        text = emoji_pattern.sub('', text)
+
+        # Strip leading/trailing whitespace after emoji removal
+        text = text.strip()
+
         # Escape special characters for FFmpeg
         text = text.replace("\\", "\\\\")
         text = text.replace("'", "\\'")
         text = text.replace(":", "\\:")
         text = text.replace("%", "\\%")
+
+        # Convert newlines to FFmpeg line break format
+        # FFmpeg drawtext uses the actual newline but needs proper escaping
+        # For filter_complex, we need to escape newlines
+        text = text.replace("\n", "\\n")
+
         return text
 
     def generate_covers_batch(
