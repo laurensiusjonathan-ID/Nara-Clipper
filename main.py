@@ -940,12 +940,11 @@ def process_video(job_id: str, video_path: str):
                 # Get hook cover path
                 hook_cover_path = clip.get('cover_path')
 
-                # Compose final clip
+                # Compose final clip (caption already burned during reframe)
                 result = clip_composer.compose_clip(
                     job_id=job_id,
                     clip_id=clip_id,
                     main_clip_path=reframed_path,
-                    caption_path=caption_path,
                     hook_cover_path=hook_cover_path,
                     output_dir=final_dir
                 )

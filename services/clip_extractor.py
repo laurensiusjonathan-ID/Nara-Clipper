@@ -189,7 +189,9 @@ class ClipExtractor:
             '-c:v', self.extract_config.get('video_codec', 'libx264'),
             '-preset', self.extract_config.get('video_preset', 'fast'),
             '-crf', str(self.extract_config.get('video_crf', 23)),
-            '-c:a', self.extract_config.get('audio_codec', 'copy'),
+            '-c:a', 'aac',
+            '-b:a', '192k',
+            '-af', 'aresample=async=1:first_pts=0',
             '-avoid_negative_ts', 'make_zero',
             output_path
         ]

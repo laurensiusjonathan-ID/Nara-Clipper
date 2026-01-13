@@ -38,18 +38,19 @@ class ClipComposer:
         job_id: str,
         clip_id: int,
         main_clip_path: str,
-        caption_path: Optional[str] = None,
         hook_cover_path: Optional[str] = None,
         output_dir: Optional[str] = None
     ) -> Dict:
         """
-        Compose a final clip from all elements.
+        Compose a final clip by concatenating hook cover with main clip.
+
+        Note: Caption should already be burned into main_clip during reframe step.
+        This method only handles concatenation and audio normalization.
 
         Args:
             job_id: Job identifier
             clip_id: Clip number
-            main_clip_path: Path to extracted main clip
-            caption_path: Path to ASS caption file (optional)
+            main_clip_path: Path to reframed clip (should already have captions)
             hook_cover_path: Path to hook cover video (optional)
             output_dir: Output directory (default: temp/{job_id})
 
@@ -73,17 +74,8 @@ class ClipComposer:
         issues = []
 
         try:
-            # Step 1: Burn captions into main clip (if captions provided)
-            if caption_path and os.path.exists(caption_path):
-                main_with_captions = self._burn_captions(
-                    main_clip_path, caption_path, output_dir, clip_id
-                )
-                if main_with_captions is None:
-                    issues.append("Caption burn-in failed, using main clip without captions")
-                    main_with_captions = main_clip_path
-            else:
-                main_with_captions = main_clip_path
-                logger.info("No captions to burn, using main clip as-is")
+            # Main clip should already have captions burned in from reframe step
+            main_with_captions = main_clip_path
 
             # Step 2: Concatenate hook + main (if hook provided)
             if hook_cover_path and os.path.exists(hook_cover_path):
@@ -492,8 +484,7 @@ class ClipComposer:
             job_id: Job identifier
             clips_data: List of {
                 'clip_id': int,
-                'main_clip_path': str,
-                'caption_path': str (optional),
+                'main_clip_path': str (should already have captions),
                 'hook_cover_path': str (optional)
             }
             progress_callback: Function(clip_id, progress, message)
@@ -515,7 +506,6 @@ class ClipComposer:
                 job_id=job_id,
                 clip_id=clip_id,
                 main_clip_path=clip_data['main_clip_path'],
-                caption_path=clip_data.get('caption_path'),
                 hook_cover_path=clip_data.get('hook_cover_path')
             )
 
