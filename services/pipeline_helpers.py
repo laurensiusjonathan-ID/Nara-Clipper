@@ -128,22 +128,46 @@ def determine_reframe_mode(
     """
     from services.speaker_face_matcher import SpeakerFaceMatcher
 
-    if not config.SPEAKER_AWARE_CENTERING:
+    # Always try speaker-aware centering when REFRAME_MODE is "crop"
+    # to prevent blank screens when both speakers are visible
+    use_speaker_aware = config.SPEAKER_AWARE_CENTERING or config.REFRAME_MODE == "crop"
+
+    if not use_speaker_aware:
         logger.info("Using static face centering (speaker-aware disabled)")
         return False, None
 
-    if not speaker_data.get('segments') or not face_data.get('positions'):
-        logger.info("Using static face centering (data unavailable)")
+    # Check if we have the data needed for speaker tracking
+    has_speaker_segments = bool(speaker_data.get('segments'))
+    has_face_positions = bool(face_data.get('positions'))
+
+    if not has_face_positions:
+        logger.info("Using static face centering (no face positions available)")
         return False, None
 
+    # Create matcher - it will handle missing speaker data gracefully
     logger.info("Using Speaker-Aware Centering mode")
     matcher = SpeakerFaceMatcher(video_width=video_width)
-    matcher.build_mapping(
-        speaker_data.get('segments', []),
-        face_data.get('positions', []),
-        video_fps
-    )
-    logger.info(f"Speaker positions mapped: {matcher.speaker_positions}")
+
+    if has_speaker_segments:
+        matcher.build_mapping(
+            speaker_data.get('segments', []),
+            face_data.get('positions', []),
+            video_fps
+        )
+        logger.info(f"Speaker positions mapped: {matcher.speaker_positions}")
+    else:
+        # No speaker segments but have face positions - use face clusters directly
+        logger.warning("No speaker segments available, using face clusters for positioning")
+        face_positions = face_data.get('positions', [])
+        clusters = matcher._cluster_face_positions(face_positions)
+        if clusters:
+            matcher.face_cluster_centers = clusters
+            # Map all to "default" with first face cluster position
+            matcher.speaker_positions = {
+                "default": {"region": "center", "avg_x": float(clusters[0])}
+            }
+            logger.info(f"Face clusters found: {[f'{x:.0f}' for x in clusters]}")
+
     return True, matcher
 
 

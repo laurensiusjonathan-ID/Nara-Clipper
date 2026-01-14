@@ -36,7 +36,9 @@ class HookCoverGenerator:
         video_path: str,
         clip_metadata: Dict,
         output_dir: str,
-        job_id: str
+        job_id: str,
+        crop_x: Optional[float] = None,
+        video_width: int = 1920
     ) -> Optional[str]:
         """
         Generate a hook cover video for a clip.
@@ -46,6 +48,8 @@ class HookCoverGenerator:
             clip_metadata: Clip metadata with hook, hook_type, start, end
             output_dir: Directory to save the cover
             job_id: Job identifier
+            crop_x: X position for crop mode (center of crop area). If None, uses scale mode.
+            video_width: Source video width (for calculating crop position)
 
         Returns:
             Path to generated cover video, or None if failed
@@ -90,7 +94,9 @@ class HookCoverGenerator:
                 text=formatted_text,
                 style=style,
                 hook_type=hook_type,
-                tts_audio_path=tts_output
+                tts_audio_path=tts_output,
+                crop_x=crop_x,
+                video_width=video_width
             )
 
             if success:
@@ -453,7 +459,9 @@ class HookCoverGenerator:
         text: str,
         style: Dict,
         hook_type: str,
-        tts_audio_path: Optional[str] = None
+        tts_audio_path: Optional[str] = None,
+        crop_x: Optional[float] = None,
+        video_width: int = 1920
     ) -> bool:
         """
         Generate the cover video using FFmpeg with PIL text overlay.
@@ -468,6 +476,8 @@ class HookCoverGenerator:
             style: Style configuration
             hook_type: Type of hook
             tts_audio_path: Path to TTS audio file (optional)
+            crop_x: X position for crop mode (center of crop). If None, uses scale mode.
+            video_width: Source video width
 
         Returns:
             True if successful, False otherwise
@@ -480,12 +490,38 @@ class HookCoverGenerator:
             # Get background filter
             bg_filter = self._get_background_filter(style, duration)
 
+            # Build crop filter if crop mode
+            # For 9:16 output (1080x1920), we need to crop from 16:9 source
+            # crop_x is the CENTER of the crop area
+            crop_filter = ""
+            if crop_x is not None:
+                # Calculate crop dimensions for 9:16 from source
+                # Source is 16:9 (e.g., 1920x1080), output is 9:16 (1080x1920)
+                # We crop a vertical strip: width=source_height*9/16, height=source_height
+                # For 1080p source: crop_w = 1080 * 9 / 16 = 607.5 -> 608
+                # But we want to fill 1080x1920, so we crop then scale
+                # Actually: crop width that maintains 9:16 ratio from source height
+                # crop_w = source_height * 9 / 16, crop_h = source_height
+                # For 1920x1080: crop_w = 1080 * 9/16 = 607, crop_h = 1080
+
+                # Calculate crop_x offset (crop_x is center, need left edge)
+                # crop_w for 9:16 from 1080p height = 607
+                crop_w = int(1080 * 9 / 16)  # 607 for 1080p source
+                crop_h = 1080  # source height
+                crop_left = int(crop_x - crop_w / 2)
+
+                # Clamp to valid range
+                crop_left = max(0, min(crop_left, video_width - crop_w))
+
+                crop_filter = f"crop={crop_w}:{crop_h}:{crop_left}:0,"
+                logger.info(f"Cover crop mode: x={crop_x:.0f} -> crop={crop_w}x{crop_h}+{crop_left}")
+
             # Build FFmpeg command with PNG overlay instead of drawtext
             if tts_audio_path and os.path.exists(tts_audio_path):
                 # Use TTS audio with PNG text overlay
-                # Note: -loop 1 on image input makes it last for the duration
                 filter_complex = (
                     f"[0:v]trim=start={start_time}:duration={duration},setpts=PTS-STARTPTS,"
+                    f"{crop_filter}"
                     f"{bg_filter},"
                     f"scale=1080:1920:force_original_aspect_ratio=decrease,"
                     f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
@@ -515,6 +551,7 @@ class HookCoverGenerator:
                 # Fallback: use clip audio with echo effect and PNG overlay
                 filter_complex = (
                     f"[0:v]trim=start={start_time}:duration={duration},setpts=PTS-STARTPTS,"
+                    f"{crop_filter}"
                     f"{bg_filter},"
                     f"scale=1080:1920:force_original_aspect_ratio=decrease,"
                     f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"

@@ -104,6 +104,11 @@ scipy>=1.10.0
 yt-dlp
 
 # ====================
+# TEXT-TO-SPEECH (Hook Cover VO)
+# ====================
+edge-tts>=6.1.0
+
+# ====================
 # ADDITIONAL UTILS
 # ====================
 requests

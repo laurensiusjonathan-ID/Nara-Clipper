@@ -212,7 +212,31 @@ class VideoReframer:
 
         # Get face center position with validation
         if config.FACE_CENTERING:
-            face_center_x = face_positions.get("average_center_x", source_width / 2)
+            face_clusters = face_positions.get("face_clusters", [])
+            is_mostly_wide_shot = face_positions.get("is_mostly_wide_shot", False)
+            wide_shot_ratio = face_positions.get("wide_shot_ratio", 0)
+
+            if face_clusters and is_mostly_wide_shot:
+                # Majority of frames have 2+ faces = multi-speaker setup
+                # Pick one of the OUTER clusters to avoid blank center
+                center = source_width / 2
+                left_cluster = min(face_clusters)
+                right_cluster = max(face_clusters)
+
+                left_dist = abs(center - left_cluster)
+                right_dist = abs(center - right_cluster)
+
+                face_center_x = left_cluster if left_dist < right_dist else right_cluster
+                logger.info(f"Multi-speaker detected ({wide_shot_ratio*100:.0f}% wide-shot frames)")
+                logger.info(f"Clusters: {[f'{x:.0f}' for x in face_clusters]}")
+                logger.info(f"Using outer cluster x={face_center_x:.0f} (avoiding blank center)")
+            else:
+                # Majority of frames have 1 face = close-up / single speaker
+                # Use video center (no zoom/pan needed)
+                face_center_x = source_width / 2
+                logger.info(f"Close-up/single speaker detected ({(1-wide_shot_ratio)*100:.0f}% close-up frames)")
+                logger.info(f"Using video center (no zoom)")
+
             face_center_y = face_positions.get("average_center_y", source_height / 2)
 
             # Validate face position is within bounds
@@ -575,15 +599,8 @@ class VideoReframer:
             if prev_kf["time"] == next_kf["time"]:
                 target_x = prev_kf["x"]
             else:
-                # Calculate interpolation factor
-                t = (frame_time - prev_kf["time"]) / (next_kf["time"] - prev_kf["time"])
-                t = max(0, min(1, t))
-
-                # Apply ease-in-out for smooth panning
-                eased_t = self._ease_in_out(t)
-
-                # Interpolate X position
-                target_x = prev_kf["x"] + (next_kf["x"] - prev_kf["x"]) * eased_t
+                # No interpolation - use previous keyframe position (instant switch)
+                target_x = prev_kf["x"]
 
             # Convert center X to crop_left
             crop_left = int(max(0, min(target_x - crop_width / 2, source_width - crop_width)))

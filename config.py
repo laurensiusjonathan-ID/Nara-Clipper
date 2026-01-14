@@ -33,14 +33,14 @@ IMPORTANCE_THRESHOLD = 0.6  # 0-1 scale
 # Video Reframing settings
 REFRAMING_ENABLED = True
 TARGET_FORMATS = ["9:16", "4:5", "1:1"]  # Multi-format output
-REFRAME_MODE = "scale_to_fit"  # Options: "crop", "scale_to_fit"
+REFRAME_MODE = "crop"  # Options: "crop", "scale_to_fit"
 # crop: Traditional crop and zoom (may cut off content)
 # scale_to_fit: Fit video with blur background (recommended for pre-zoomed videos)
 FACE_DETECTION_MODEL = "yolov8n-face.pt"  # Face-specific YOLOv8 model (compatible with ultralytics <8.2)
 FACE_CENTERING = True  # Smart face centering with outlier filtering
 
 # Speaker-Aware Centering (requires both face detection and speaker diarization)
-SPEAKER_AWARE_CENTERING = False  # Follow active speaker instead of average position
+SPEAKER_AWARE_CENTERING = True  # Follow active speaker instead of average position
 MIN_SPEAK_DURATION = 1.5  # Seconds before switching to new speaker (prevents ping-pong)
 PAN_DURATION = 0.3  # Seconds for smooth pan transition between speakers
 FALLBACK_TO_CENTER = True  # Use center position if detection fails

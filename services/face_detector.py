@@ -101,6 +101,8 @@ class FaceDetector:
 
         face_positions = []
         frame_count = 0
+        wide_shot_frames = 0  # Frames with 2+ faces visible
+        close_up_frames = 0   # Frames with 1 face visible
 
         try:
             while True:
@@ -115,8 +117,14 @@ class FaceDetector:
 
                     if results and len(results) > 0 and results[0].boxes is not None:
                         boxes = results[0].boxes
+                        num_faces = len(boxes)
 
-                        if len(boxes) > 0:
+                        if num_faces >= 2:
+                            wide_shot_frames += 1
+                        elif num_faces == 1:
+                            close_up_frames += 1
+
+                        if num_faces > 0:
                             # Get the face with highest confidence
                             confidences = boxes.conf.cpu().numpy()
                             best_idx = np.argmax(confidences)
@@ -136,7 +144,8 @@ class FaceDetector:
                                 "height": float(height),
                                 "center_x": float(center_x),
                                 "center_y": float(center_y),
-                                "confidence": float(confidences[best_idx])
+                                "confidence": float(confidences[best_idx]),
+                                "num_faces_in_frame": num_faces
                             })
 
                 frame_count += 1
@@ -175,6 +184,9 @@ class FaceDetector:
                 logger.warning("All faces filtered as outliers, using median position")
                 avg_center_x = median_x
                 avg_center_y = median_y
+
+            # Cluster face X positions to identify distinct speaker locations
+            face_clusters = self._cluster_face_x_positions(centers_x)
         else:
             # Default to video center if no faces detected
             cap = cv2.VideoCapture(video_path)
@@ -183,15 +195,255 @@ class FaceDetector:
             cap.release()
             avg_center_x = width / 2
             avg_center_y = height / 2
+            face_clusters = []
+            wide_shot_frames = 0
+            close_up_frames = 0
             logger.warning("No faces detected, using video center as fallback")
+
+        # Determine dominant frame type
+        total_analyzed = wide_shot_frames + close_up_frames
+        if total_analyzed > 0:
+            wide_shot_ratio = wide_shot_frames / total_analyzed
+        else:
+            wide_shot_ratio = 0.0
+
+        # Majority rule: if >50% frames are wide shots, treat as multi-speaker
+        is_mostly_wide_shot = wide_shot_ratio > 0.5
 
         result = {
             "positions": face_positions,
             "average_center_x": float(avg_center_x),
-            "average_center_y": float(avg_center_y)
+            "average_center_y": float(avg_center_y),
+            "face_clusters": face_clusters,
+            "wide_shot_frames": wide_shot_frames,
+            "close_up_frames": close_up_frames,
+            "wide_shot_ratio": round(wide_shot_ratio, 2),
+            "is_mostly_wide_shot": is_mostly_wide_shot
         }
 
         logger.info(f"Face detection complete. Detected {len(face_positions)} face instances")
+        logger.info(f"Frame types: {wide_shot_frames} wide-shot, {close_up_frames} close-up ({wide_shot_ratio*100:.0f}% wide)")
         logger.info(f"Average face center: ({avg_center_x:.1f}, {avg_center_y:.1f})")
+        if face_clusters:
+            logger.info(f"Face clusters detected: {[f'{x:.0f}' for x in face_clusters]}")
 
         return result
+
+    def _cluster_face_x_positions(
+        self,
+        x_positions: List[float],
+        cluster_threshold: float = 200.0
+    ) -> List[float]:
+        """
+        Cluster face X positions to find distinct speaker locations.
+
+        For podcast/interview videos with 2 speakers on left/right sides,
+        this identifies the distinct face positions to avoid cropping to blank center.
+
+        Args:
+            x_positions: List of face center X coordinates
+            cluster_threshold: Minimum X distance between clusters
+
+        Returns:
+            List of cluster center X positions, sorted left to right
+        """
+        if not x_positions:
+            return []
+
+        # Simple clustering: sort positions and group nearby ones
+        sorted_x = sorted(x_positions)
+        clusters = []
+        current_cluster = [sorted_x[0]]
+
+        for x in sorted_x[1:]:
+            if x - current_cluster[-1] < cluster_threshold:
+                # Same cluster
+                current_cluster.append(x)
+            else:
+                # New cluster
+                clusters.append(float(np.median(current_cluster)))
+                current_cluster = [x]
+
+        # Add last cluster
+        if current_cluster:
+            clusters.append(float(np.median(current_cluster)))
+
+        return clusters
+
+    def detect_scene_cuts(self, video_path: str, threshold: float = 3.0) -> List[Dict]:
+        """
+        Detect scene cuts in video using PySceneDetect for frame-accurate transitions.
+
+        Uses AdaptiveDetector which is better at handling fast motion and
+        provides more accurate cut detection than simple threshold-based methods.
+
+        Args:
+            video_path: Path to video file
+            threshold: Scene change detection threshold (lower = more sensitive)
+                      Default 3.0 works well for hard cuts
+
+        Returns:
+            List of scene dictionaries:
+            [
+                {
+                    "scene_num": 1,
+                    "start_frame": 0,
+                    "end_frame": 74,
+                    "start_time": 0.0,
+                    "end_time": 2.96,
+                    "duration": 2.96
+                },
+                ...
+            ]
+        """
+        if not os.path.exists(video_path):
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+
+        try:
+            from scenedetect import detect, AdaptiveDetector, open_video
+        except ImportError:
+            logger.error("PySceneDetect not installed. Run: pip install scenedetect[opencv]")
+            raise
+
+        logger.info(f"Detecting scene cuts in: {video_path}")
+        logger.info(f"Using AdaptiveDetector with threshold={threshold}")
+
+        # Get video info
+        video = open_video(video_path)
+        fps = video.frame_rate
+
+        # Detect scenes using AdaptiveDetector (best for hard cuts)
+        scene_list = detect(video_path, AdaptiveDetector(
+            adaptive_threshold=threshold,
+            min_scene_len=15  # Minimum 15 frames (~0.5s at 30fps)
+        ))
+
+        scenes = []
+        for i, (start, end) in enumerate(scene_list):
+            scenes.append({
+                "scene_num": i + 1,
+                "start_frame": start.get_frames(),
+                "end_frame": end.get_frames() - 1,
+                "start_time": start.get_seconds(),
+                "end_time": end.get_seconds(),
+                "duration": end.get_seconds() - start.get_seconds()
+            })
+
+        logger.info(f"Detected {len(scenes)} scenes")
+        for s in scenes[:10]:  # Log first 10
+            logger.info(f"  Scene {s['scene_num']}: {s['start_time']:.2f}s - {s['end_time']:.2f}s ({s['duration']:.2f}s)")
+
+        if len(scenes) > 10:
+            logger.info(f"  ... and {len(scenes) - 10} more scenes")
+
+        return scenes
+
+    def detect_faces_per_scene(
+        self,
+        video_path: str,
+        scenes: List[Dict],
+        samples_per_scene: int = 3
+    ) -> List[Dict]:
+        """
+        Detect faces within each scene to determine if it's wide-shot or close-up.
+
+        Instead of sampling uniformly across the whole video, this samples
+        within each detected scene for more accurate per-scene classification.
+
+        Args:
+            video_path: Path to video file
+            scenes: List of scene dictionaries from detect_scene_cuts()
+            samples_per_scene: Number of frames to sample per scene
+
+        Returns:
+            Enhanced scene list with face data:
+            [
+                {
+                    ...scene data...,
+                    "is_wide_shot": True/False,
+                    "avg_face_count": 1.5,
+                    "face_x": 529.0  # Primary face X position
+                },
+                ...
+            ]
+        """
+        if not os.path.exists(video_path):
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+
+        self._load_model()
+
+        cap = cv2.VideoCapture(video_path)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        video_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+
+        logger.info(f"Analyzing faces per scene ({samples_per_scene} samples each)")
+
+        enhanced_scenes = []
+
+        for scene in scenes:
+            start_frame = scene["start_frame"]
+            end_frame = scene["end_frame"]
+            scene_frames = end_frame - start_frame + 1
+
+            # Calculate sample positions within this scene
+            if scene_frames <= samples_per_scene:
+                sample_frames = list(range(start_frame, end_frame + 1))
+            else:
+                step = scene_frames // samples_per_scene
+                sample_frames = [start_frame + i * step for i in range(samples_per_scene)]
+
+            face_counts = []
+            face_x_positions = []
+
+            for frame_num in sample_frames:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
+                ret, frame = cap.read()
+                if not ret:
+                    continue
+
+                results = self.model(frame, verbose=False)
+
+                if results and len(results) > 0 and results[0].boxes is not None:
+                    boxes = results[0].boxes
+                    num_faces = len(boxes)
+                    face_counts.append(num_faces)
+
+                    if num_faces > 0:
+                        # Get highest confidence face
+                        confidences = boxes.conf.cpu().numpy()
+                        best_idx = np.argmax(confidences)
+                        best_box = boxes.xyxy[best_idx].cpu().numpy()
+                        center_x = (best_box[0] + best_box[2]) / 2
+                        face_x_positions.append(center_x)
+                else:
+                    face_counts.append(0)
+
+            # Determine scene type
+            avg_face_count = np.mean(face_counts) if face_counts else 0
+            is_wide_shot = avg_face_count >= 1.5  # 1.5+ average = likely 2 faces
+
+            # Determine face X position for this scene
+            if face_x_positions:
+                face_x = float(np.median(face_x_positions))
+            else:
+                face_x = video_width / 2
+
+            enhanced_scene = {
+                **scene,
+                "is_wide_shot": bool(is_wide_shot),
+                "avg_face_count": round(float(avg_face_count), 2),
+                "face_x": float(face_x)
+            }
+            enhanced_scenes.append(enhanced_scene)
+
+            scene_type = "WIDE" if is_wide_shot else "CLOSE"
+            logger.debug(f"  Scene {scene['scene_num']}: {scene_type} (avg {avg_face_count:.1f} faces, x={face_x:.0f})")
+
+        cap.release()
+
+        # Summary
+        wide_count = sum(1 for s in enhanced_scenes if s["is_wide_shot"])
+        close_count = len(enhanced_scenes) - wide_count
+        logger.info(f"Scene analysis complete: {wide_count} wide-shot, {close_count} close-up")
+
+        return enhanced_scenes

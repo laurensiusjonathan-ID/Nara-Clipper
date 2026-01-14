@@ -355,6 +355,15 @@ class SpeakerFaceMatcher:
         duration = clip_end - clip_start
         num_samples = int(duration * sample_rate)
 
+        # If no speaker segments, use face clusters for intelligent positioning
+        if not speaker_segments and self.face_cluster_centers:
+            logger.info(f"No speaker segments - using face cluster positioning")
+            # Use face clusters to determine crop position
+            # For 2-speaker setup, alternate or use dominant cluster
+            return self._generate_face_cluster_timeline(
+                clip_start, clip_end, sample_rate
+            )
+
         last_speaker = None
         # Start at first face cluster or center (not just center)
         last_x = self._get_nearest_cluster_x(self.video_width / 2)
@@ -443,3 +452,318 @@ class SpeakerFaceMatcher:
             return 4 * t * t * t
         else:
             return 1 - pow(-2 * t + 2, 3) / 2
+
+    def _generate_face_cluster_timeline(
+        self,
+        clip_start: float,
+        clip_end: float,
+        sample_rate: float = 10.0,
+        is_mostly_wide_shot: bool = True
+    ) -> List[Dict]:
+        """
+        Generate crop timeline based on face cluster positions when no speaker data available.
+
+        Logic:
+        1. If is_mostly_wide_shot = True → pick outer cluster (avoid blank center)
+        2. If is_mostly_wide_shot = False → use video center (no zoom)
+
+        Args:
+            clip_start: Clip start time in seconds
+            clip_end: Clip end time in seconds
+            sample_rate: How many crop keyframes per second
+            is_mostly_wide_shot: Whether majority of frames have 2+ faces
+
+        Returns:
+            List of {time, x, speaker} keyframes
+        """
+        if not self.face_cluster_centers:
+            center_x = self.video_width / 2
+            return [{"time": 0.0, "x": center_x, "speaker": "unknown"}]
+
+        center = self.video_width / 2
+
+        if is_mostly_wide_shot and len(self.face_cluster_centers) >= 2:
+            # Multi-speaker - pick outer cluster
+            left_cluster = min(self.face_cluster_centers)
+            right_cluster = max(self.face_cluster_centers)
+
+            left_dist = abs(center - left_cluster)
+            right_dist = abs(center - right_cluster)
+
+            target_x = left_cluster if left_dist < right_dist else right_cluster
+            logger.info(f"Multi-speaker timeline - using outer cluster x={target_x:.0f}")
+        else:
+            # Close-up / single speaker - use video center
+            target_x = center
+            logger.info(f"Close-up timeline - using video center (no zoom)")
+
+        # Generate static timeline at this position
+        duration = clip_end - clip_start
+        num_samples = int(duration * sample_rate)
+
+        keyframes = []
+        for i in range(num_samples + 1):
+            relative_time = i / sample_rate
+            keyframes.append({
+                "time": relative_time,
+                "x": target_x,
+                "speaker": "face_cluster"
+            })
+
+        return keyframes
+
+    def generate_dynamic_crop_timeline(
+        self,
+        face_positions: List[Dict],
+        video_fps: float,
+        clip_start: float = 0.0,
+        clip_end: float = None,
+        min_segment_duration: float = 1.0,
+        pan_duration: float = 0.3,
+        transition_offset: float = 0.08
+    ) -> List[Dict]:
+        """
+        Generate dynamic crop timeline based on per-frame face count.
+
+        For each frame/segment:
+        - 2+ faces visible → use outer face cluster (avoid blank center)
+        - 1 face visible → use video center (show as-is)
+
+        This adapts crop position dynamically within the clip based on
+        whether each moment is a wide-shot (2 speakers) or close-up (1 speaker).
+
+        Args:
+            face_positions: List of face detections with num_faces_in_frame
+            video_fps: Video frame rate
+            clip_start: Start time in seconds
+            clip_end: End time in seconds
+            min_segment_duration: Minimum duration before switching positions
+            pan_duration: Duration for smooth pan transitions
+            transition_offset: Seconds to anticipate transitions (avoid 1-frame lag)
+
+        Returns:
+            List of {time, x, speaker} keyframes
+        """
+        if not face_positions:
+            center_x = self.video_width / 2
+            return [{"time": 0.0, "x": center_x, "speaker": "unknown"}]
+
+        # Build frame-indexed lookup
+        frame_to_face = {}
+        for pos in face_positions:
+            frame = pos["frame"]
+            frame_to_face[frame] = pos
+
+        # Get frame range
+        frames = sorted(frame_to_face.keys())
+        if not frames:
+            center_x = self.video_width / 2
+            return [{"time": 0.0, "x": center_x, "speaker": "unknown"}]
+
+        start_frame = frames[0]
+        end_frame = frames[-1]
+
+        # First, find face clusters for wide-shot positioning
+        self.face_cluster_centers = self._cluster_face_positions(face_positions)
+
+        center = self.video_width / 2
+
+        # Determine outer cluster for wide-shot moments
+        if len(self.face_cluster_centers) >= 2:
+            left_cluster = min(self.face_cluster_centers)
+            right_cluster = max(self.face_cluster_centers)
+            left_dist = abs(center - left_cluster)
+            right_dist = abs(center - right_cluster)
+            wide_shot_x = left_cluster if left_dist < right_dist else right_cluster
+        else:
+            wide_shot_x = center
+
+        logger.info(f"Dynamic crop: wide-shot X={wide_shot_x:.0f}, clusters={[f'{x:.0f}' for x in self.face_cluster_centers]}")
+
+        # Generate segments based on face count transitions
+        segments = []
+        current_segment = None
+
+        for frame in frames:
+            pos = frame_to_face[frame]
+            num_faces = pos.get("num_faces_in_frame", 1)
+            face_x = pos["center_x"]
+            timestamp = frame / video_fps
+
+            is_wide_shot = num_faces >= 2
+
+            if current_segment is None:
+                # Start first segment
+                current_segment = {
+                    "start_time": timestamp,
+                    "is_wide_shot": is_wide_shot,
+                    "face_x": face_x
+                }
+            elif current_segment["is_wide_shot"] != is_wide_shot:
+                # Transition detected
+                current_segment["end_time"] = timestamp
+                segments.append(current_segment)
+                current_segment = {
+                    "start_time": timestamp,
+                    "is_wide_shot": is_wide_shot,
+                    "face_x": face_x
+                }
+            else:
+                # Update face_x for close-up segments (use latest face position)
+                if not is_wide_shot:
+                    current_segment["face_x"] = face_x
+
+        # Close final segment
+        if current_segment:
+            current_segment["end_time"] = end_frame / video_fps
+            segments.append(current_segment)
+
+        # Merge short segments (less than min_segment_duration)
+        merged_segments = []
+        for seg in segments:
+            duration = seg["end_time"] - seg["start_time"]
+            if merged_segments and duration < min_segment_duration:
+                # Merge with previous segment
+                merged_segments[-1]["end_time"] = seg["end_time"]
+            else:
+                merged_segments.append(seg)
+
+        logger.info(f"Dynamic crop: {len(merged_segments)} segments (merged from {len(segments)})")
+
+        # Generate keyframes from segments
+        keyframes = []
+
+        for seg in merged_segments:
+            if seg["is_wide_shot"]:
+                # Wide shot: use outer cluster to avoid blank center
+                target_x = wide_shot_x
+                speaker = "wide_shot"
+            else:
+                # Close-up: source is already centered on speaker
+                # Use video center = no additional crop offset (show as-is)
+                target_x = center
+                speaker = "close_up"
+
+            # Add keyframe at segment start (with offset to anticipate transition)
+            keyframe_time = seg["start_time"] - (clip_start if clip_start else 0)
+            # Apply offset for non-first keyframes to avoid 1-frame lag
+            if keyframes:  # Not the first keyframe
+                keyframe_time = max(0, keyframe_time - transition_offset)
+
+            keyframes.append({
+                "time": keyframe_time,
+                "x": target_x,
+                "speaker": speaker
+            })
+
+            logger.debug(f"Segment {seg['start_time']:.1f}s-{seg['end_time']:.1f}s: {speaker} x={target_x:.0f}")
+
+        # Add final keyframe
+        if merged_segments:
+            last_seg = merged_segments[-1]
+            keyframes.append({
+                "time": last_seg["end_time"] - (clip_start if clip_start else 0),
+                "x": keyframes[-1]["x"] if keyframes else center,
+                "speaker": keyframes[-1]["speaker"] if keyframes else "unknown"
+            })
+
+        # Log raw keyframes before smoothing
+        for kf in keyframes:
+            logger.info(f"Raw keyframe: {kf['time']:.1f}s x={kf['x']:.0f} ({kf['speaker']})")
+
+        # Return keyframes directly - smoothing is done in interpolation
+        return keyframes
+
+    def generate_scene_based_crop_timeline(
+        self,
+        scenes: List[Dict],
+        video_width: int = 1920
+    ) -> List[Dict]:
+        """
+        Generate crop timeline based on PySceneDetect scene boundaries.
+
+        This provides frame-accurate transitions by using actual scene cuts
+        detected in the video rather than sparse face sampling.
+
+        For each scene:
+        - Wide-shot (2+ faces) → crop to the detected face position (outer speaker)
+        - Close-up (1 face) → use video center (no crop offset)
+
+        Args:
+            scenes: Enhanced scene list from detect_faces_per_scene()
+                   Each scene has: start_time, end_time, is_wide_shot, face_x
+            video_width: Video width in pixels
+
+        Returns:
+            List of {time, x, speaker} keyframes with frame-accurate timing
+        """
+        if not scenes:
+            center_x = video_width / 2
+            return [{"time": 0.0, "x": center_x, "speaker": "unknown"}]
+
+        center = video_width / 2
+
+        # Find distinct speaker clusters from wide-shot scenes
+        wide_shot_face_x = [s["face_x"] for s in scenes if s["is_wide_shot"]]
+
+        if wide_shot_face_x:
+            # Cluster the positions to find left/right speakers
+            sorted_x = sorted(wide_shot_face_x)
+
+            # Find left and right clusters (positions far from center)
+            left_positions = [x for x in sorted_x if x < center - 100]
+            right_positions = [x for x in sorted_x if x > center + 100]
+
+            left_cluster = np.median(left_positions) if left_positions else None
+            right_cluster = np.median(right_positions) if right_positions else None
+
+            logger.info(f"Speaker clusters: left={left_cluster}, right={right_cluster}")
+        else:
+            left_cluster = right_cluster = None
+
+        logger.info(f"Scene-based timeline: center={center:.0f}")
+
+        keyframes = []
+
+        for scene in scenes:
+            if scene["is_wide_shot"]:
+                # Wide-shot: use the face_x from this scene (which speaker is visible)
+                face_x = scene["face_x"]
+
+                # Determine which cluster this face belongs to
+                if left_cluster and right_cluster:
+                    dist_to_left = abs(face_x - left_cluster)
+                    dist_to_right = abs(face_x - right_cluster)
+                    target_x = left_cluster if dist_to_left < dist_to_right else right_cluster
+                elif left_cluster:
+                    target_x = left_cluster
+                elif right_cluster:
+                    target_x = right_cluster
+                else:
+                    target_x = face_x  # Fallback to detected position
+
+                speaker = "wide_shot"
+            else:
+                # Close-up: use video center (show as-is)
+                target_x = center
+                speaker = "close_up"
+
+            # Add keyframe at exact scene start
+            keyframes.append({
+                "time": scene["start_time"],
+                "x": float(target_x),
+                "speaker": speaker
+            })
+
+            logger.info(f"Scene {scene['scene_num']}: {scene['start_time']:.2f}s x={target_x:.0f} ({speaker})")
+
+        # Add final keyframe at last scene end
+        if scenes:
+            last_scene = scenes[-1]
+            keyframes.append({
+                "time": last_scene["end_time"],
+                "x": keyframes[-1]["x"],
+                "speaker": keyframes[-1]["speaker"]
+            })
+
+        return keyframes
