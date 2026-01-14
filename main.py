@@ -9,7 +9,8 @@ from dotenv import load_dotenv
 import threading
 import uuid
 import os
-from typing import Dict
+import cv2
+from typing import Dict, List
 from datetime import datetime
 
 # Load environment variables BEFORE importing config
@@ -24,6 +25,7 @@ from services.transcribe import TranscribeService
 from services.face_detector import FaceDetector
 from services.speaker_detector import SpeakerDetector
 from services.clip_generator import ClipGeneratorService
+from services.clip_extractor import ClipExtractor
 from services.reframer import VideoReframer
 from services.downloader import VideoDownloader
 from services.speaker_face_matcher import SpeakerFaceMatcher
@@ -44,6 +46,10 @@ from services.pipeline_helpers import (
 app = Flask(__name__)
 CORS(app)
 
+# Load user settings on startup
+from services.settings_manager import load_settings_on_startup
+load_settings_on_startup()
+
 # Job status tracking
 jobs: Dict[str, Dict] = {}
 
@@ -52,6 +58,7 @@ transcribe_service = TranscribeService()
 face_detector = FaceDetector()
 speaker_detector = SpeakerDetector()
 clip_generator = ClipGeneratorService()
+clip_extractor = ClipExtractor()
 clip_scorer = ClipScorer()
 ai_clip_detector = AIClipDetector()
 caption_generator = CaptionGenerator()
@@ -65,6 +72,51 @@ downloader = VideoDownloader()
 def index():
     """Serve main UI"""
     return render_template('index.html')
+
+
+@app.route('/settings')
+def settings_page():
+    return render_template('settings.html')
+
+
+@app.route('/api/settings', methods=['GET'])
+def get_settings():
+    from services.settings_manager import get_current_settings
+    try:
+        settings = get_current_settings()
+        return jsonify({'settings': settings})
+    except Exception as e:
+        logger.error(f"Error getting settings: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/settings', methods=['POST'])
+def save_settings():
+    from services.settings_manager import save_user_settings
+    try:
+        data = request.get_json()
+        settings = data.get('settings', {})
+
+        result = save_user_settings(settings)
+
+        if result['success']:
+            return jsonify({'success': True, 'message': 'Settings saved'})
+        else:
+            return jsonify({'success': False, 'error': result['error']}), 400
+    except Exception as e:
+        logger.error(f"Error saving settings: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/settings/reset', methods=['POST'])
+def reset_settings():
+    from services.settings_manager import reset_to_defaults
+    try:
+        reset_to_defaults()
+        return jsonify({'success': True, 'message': 'Settings reset to defaults'})
+    except Exception as e:
+        logger.error(f"Error resetting settings: {e}")
+        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/api/upload', methods=['POST'])
@@ -746,66 +798,280 @@ def process_clip_cutting(job_dir: str, video_path: str, clips: list, transcript_
             clip['caption_file'] = None
 
 
-def process_clip_reframing(clips: list, job_dir: str, speaker_data: Dict, face_data: Dict, video_width: int, video_fps: float):
+def process_clip_with_dynamic_crop(
+    job_id: str,
+    clip: Dict,
+    video_path: str,
+    transcript_data: Dict,
+    job_dir: str,
+    video_width: int
+) -> Dict:
     """
-    Reframe clips to target formats.
+    Process a single clip with scene-based dynamic crop.
+
+    This is the new flow that uses PySceneDetect for intelligent cropping:
+    1. Extract raw clip (16:9)
+    2. Detect scene cuts
+    3. Analyze faces per scene
+    4. Generate scene-based crop timeline
+    5. Generate caption for 9:16
+    6. Reframe with speaker tracking + burn caption
+    7. Generate hook cover with crop_x
 
     Args:
-        clips: List of clip dictionaries
-        job_dir: Job directory path
-        speaker_data: Speaker diarization data
-        face_data: Face detection data
-        video_width: Original video width
-        video_fps: Video frame rate
+        job_id: Job identifier
+        clip: Clip metadata dict
+        video_path: Path to source video
+        transcript_data: Full transcript data
+        job_dir: Job directory
+        video_width: Source video width
+
+    Returns:
+        Updated clip dict with paths
     """
-    use_speaker_tracking, speaker_face_matcher = determine_reframe_mode(
-        speaker_data, face_data, video_width, video_fps
+    clip_id = clip.get('clip_id', 1)
+    clips_dir = os.path.join(job_dir, "clips")
+    covers_dir = os.path.join(job_dir, "covers")
+    os.makedirs(clips_dir, exist_ok=True)
+    os.makedirs(covers_dir, exist_ok=True)
+
+    logger.info(f"Processing clip {clip_id} with dynamic crop")
+
+    # Step 1: Extract raw clip (16:9)
+    extract_result = clip_extractor.extract_clip(
+        job_id=job_id,
+        clip_id=clip_id,
+        source_video=video_path,
+        start_time=clip['start'],
+        end_time=clip['end']
     )
 
-    for clip in clips:
-        if not config.REFRAMING_ENABLED:
-            clip['files'] = {'16:9': clip['file_16x9']}
-            continue
+    if not extract_result['success']:
+        logger.error(f"Clip {clip_id}: Extraction failed - {extract_result.get('error')}")
+        return clip
 
-        caption_file = clip.get('caption_file')
+    raw_clip_path = extract_result['output_path']
+    clip_duration = extract_result['duration']
+    clip['file_16x9'] = raw_clip_path
 
-        if use_speaker_tracking and speaker_face_matcher:
-            crop_timeline = speaker_face_matcher.generate_crop_timeline(
-                clip['start'],
-                clip['end'],
-                speaker_data.get('segments', []),
-                min_speak_duration=config.MIN_SPEAK_DURATION,
-                pan_duration=config.PAN_DURATION
-            )
+    # Step 2: Detect scene cuts
+    scenes = face_detector.detect_scene_cuts(raw_clip_path, threshold=3.0)
+    logger.info(f"Clip {clip_id}: Detected {len(scenes)} scenes")
 
-            reframed_files = reframer.reframe_all_formats_with_speaker_tracking(
-                clip['file_16x9'],
-                job_dir,
-                clip['clip_id'],
-                crop_timeline,
-                clip['start'],
-                clip['end'] - clip['start'],
-                caption_file=caption_file
-            )
-        elif config.REFRAME_MODE == "scale_to_fit":
-            logger.info(f"Clip {clip['clip_id']}: Using scale-to-fit with blur background")
-            reframed_files = reframer.reframe_all_formats_scale_to_fit(
-                clip['file_16x9'],
-                job_dir,
-                clip['clip_id'],
-                caption_file=caption_file
+    # Step 3: Analyze faces per scene
+    enhanced_scenes = face_detector.detect_faces_per_scene(
+        raw_clip_path,
+        scenes,
+        samples_per_scene=3
+    )
+
+    wide_count = sum(1 for s in enhanced_scenes if s.get("is_wide_shot", False))
+    logger.info(f"Clip {clip_id}: {wide_count} wide-shots, {len(enhanced_scenes) - wide_count} close-ups")
+
+    # Step 4: Generate scene-based crop timeline
+    cap = cv2.VideoCapture(raw_clip_path)
+    if not cap.isOpened():
+        logger.error(f"Clip {clip_id}: Failed to open video for crop timeline")
+        cap.release()
+        return clip
+    try:
+        clip_video_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        if clip_video_width <= 0:
+            logger.error(f"Clip {clip_id}: Invalid video width {clip_video_width}")
+            return clip
+    finally:
+        cap.release()
+
+    matcher = SpeakerFaceMatcher(video_width=clip_video_width)
+    crop_timeline = matcher.generate_scene_based_crop_timeline(
+        scenes=enhanced_scenes,
+        video_width=clip_video_width
+    )
+    logger.info(f"Clip {clip_id}: Generated {len(crop_timeline)} crop keyframes")
+
+    # Store crop_x from first keyframe for hook cover
+    first_crop_x = crop_timeline[0]['x'] if crop_timeline else clip_video_width // 2
+    clip['crop_x'] = first_crop_x
+    clip['crop_timeline'] = crop_timeline
+
+    # Step 5: Generate caption for 9:16
+    target_width, target_height = config.VIDEO_FORMATS["9:16"]
+    caption_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_caption.ass")
+
+    caption_generator.generate_captions(
+        transcript=transcript_data,
+        output_path=caption_path,
+        video_width=target_width,
+        video_height=target_height,
+        style=config.CAPTION_STYLE,
+        clip_start=clip['start'],
+        clip_end=clip['end'],
+        reframe_mode="crop"
+    )
+    clip['caption_file'] = caption_path
+
+    # Step 6: Reframe with speaker tracking + burn caption
+    reframed_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_9x16_crop.mp4")
+
+    reframer.reframe_with_speaker_tracking(
+        input_path=raw_clip_path,
+        output_path=reframed_path,
+        crop_timeline=crop_timeline,
+        target_ratio="9:16",
+        clip_start=0.0,
+        clip_duration=clip_duration,
+        caption_file=caption_path
+    )
+
+    clip['files'] = {'9:16': reframed_path}
+    logger.info(f"Clip {clip_id}: Reframed to 9:16 with captions")
+
+    # Step 7: Generate hook cover with crop_x
+    cover_path = hook_cover_generator.generate_cover(
+        video_path=video_path,
+        clip_metadata=clip,
+        output_dir=covers_dir,
+        job_id=job_id,
+        crop_x=first_crop_x,
+        video_width=video_width
+    )
+    clip['cover_path'] = cover_path
+    logger.info(f"Clip {clip_id}: Generated hook cover with crop_x={first_crop_x}")
+
+    return clip
+
+
+def process_clip_with_scale_to_fit(
+    job_id: str,
+    clip: Dict,
+    video_path: str,
+    transcript_data: Dict,
+    job_dir: str
+) -> Dict:
+    """
+    Process a single clip with scale-to-fit mode (blurred background).
+
+    Args:
+        job_id: Job identifier
+        clip: Clip metadata dict
+        video_path: Path to source video
+        transcript_data: Full transcript data
+        job_dir: Job directory
+
+    Returns:
+        Updated clip dict with paths
+    """
+    clip_id = clip.get('clip_id', 1)
+    clips_dir = os.path.join(job_dir, "clips")
+    covers_dir = os.path.join(job_dir, "covers")
+    os.makedirs(clips_dir, exist_ok=True)
+    os.makedirs(covers_dir, exist_ok=True)
+
+    logger.info(f"Processing clip {clip_id} with scale-to-fit")
+
+    # Extract raw clip
+    extract_result = clip_extractor.extract_clip(
+        job_id=job_id,
+        clip_id=clip_id,
+        source_video=video_path,
+        start_time=clip['start'],
+        end_time=clip['end']
+    )
+
+    if not extract_result['success']:
+        logger.error(f"Clip {clip_id}: Extraction failed")
+        return clip
+
+    raw_clip_path = extract_result['output_path']
+    clip['file_16x9'] = raw_clip_path
+
+    # Generate caption
+    target_width, target_height = config.VIDEO_FORMATS["9:16"]
+    caption_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_caption.ass")
+
+    caption_generator.generate_captions(
+        transcript=transcript_data,
+        output_path=caption_path,
+        video_width=target_width,
+        video_height=target_height,
+        style=config.CAPTION_STYLE,
+        clip_start=clip['start'],
+        clip_end=clip['end'],
+        reframe_mode="scale_to_fit"
+    )
+    clip['caption_file'] = caption_path
+
+    # Reframe with scale-to-fit
+    reframed_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_9x16_scale.mp4")
+    reframer.reframe_scale_to_fit(
+        input_path=raw_clip_path,
+        output_path=reframed_path,
+        target_ratio="9:16",
+        caption_file=caption_path
+    )
+
+    clip['files'] = {'9:16': reframed_path}
+
+    # Generate hook cover (no crop_x for scale mode)
+    cover_path = hook_cover_generator.generate_cover(
+        video_path=video_path,
+        clip_metadata=clip,
+        output_dir=covers_dir,
+        job_id=job_id
+    )
+    clip['cover_path'] = cover_path
+
+    return clip
+
+
+def process_all_clips(
+    job_id: str,
+    clips: List[Dict],
+    video_path: str,
+    transcript_data: Dict,
+    job_dir: str,
+    video_width: int
+) -> List[Dict]:
+    """
+    Process all clips with appropriate reframe mode.
+
+    Args:
+        job_id: Job identifier
+        clips: List of clip metadata
+        video_path: Source video path
+        transcript_data: Full transcript
+        job_dir: Job directory
+        video_width: Source video width
+
+    Returns:
+        List of processed clips with updated paths
+    """
+    processed_clips = []
+
+    for i, clip in enumerate(clips):
+        logger.info(f"Processing clip {i+1}/{len(clips)}")
+
+        if config.REFRAME_MODE == "crop":
+            processed_clip = process_clip_with_dynamic_crop(
+                job_id=job_id,
+                clip=clip,
+                video_path=video_path,
+                transcript_data=transcript_data,
+                job_dir=job_dir,
+                video_width=video_width
             )
         else:
-            logger.info(f"Clip {clip['clip_id']}: Using crop-based reframing")
-            reframed_files = reframer.reframe_all_formats(
-                clip['file_16x9'],
-                job_dir,
-                clip['clip_id'],
-                face_data,
-                caption_file=caption_file
+            processed_clip = process_clip_with_scale_to_fit(
+                job_id=job_id,
+                clip=clip,
+                video_path=video_path,
+                transcript_data=transcript_data,
+                job_dir=job_dir
             )
 
-        clip['files'] = reframed_files
+        processed_clips.append(processed_clip)
+
+    return processed_clips
 
 
 def download_and_process(job_id: str, url: str):
@@ -893,33 +1159,32 @@ def process_video(job_id: str, video_path: str):
         clips = detect_clips(job_id, job_dir, video_path, transcript_data, speaker_data, video_duration)
         update_progress(job_id, 'ANALYZING', 100, started_at)
 
-        # Phase 3: CLIPPING (FFmpeg Cutting and caption generation)
+        # Phase 3: CLIPPING (now handled in process_all_clips)
         job_manager.transition_job_state(job_id, 'CLIPPING')
         update_progress(job_id, 'CLIPPING', 0, started_at)
-        
+
         ensure_video_in_job_dir(video_path, job_dir)
-        generate_captions_for_clips(job_id, transcript_data, clips)
-        update_progress(job_id, 'CLIPPING', 50, started_at, 'Generating captions for clips...')
-        
-        process_clip_cutting(job_dir, video_path, clips, transcript_data)
+        update_progress(job_id, 'CLIPPING', 50, started_at, 'Preparing clips...')
         update_progress(job_id, 'CLIPPING', 100, started_at)
 
-        # Phase 4: COMPOSING (Video Reframing + Hook Covers + Final Composition)
+        # Phase 4: COMPOSING (Scene Detection + Reframe + Cover + Composition)
+        # This uses the new scene-based dynamic crop flow
         job_manager.transition_job_state(job_id, 'COMPOSING')
         update_progress(job_id, 'COMPOSING', 0, started_at)
 
-        # Generate hook covers with TTS
-        update_progress(job_id, 'COMPOSING', 10, started_at, 'Generating hook covers with TTS...')
-        covers_dir = os.path.join(job_dir, "covers")
-        clips = hook_cover_generator.generate_covers_batch(
-            video_path=video_path,
+        # Process all clips with appropriate mode (crop or scale_to_fit)
+        # This handles: extraction, scene detection, crop timeline, caption, reframe, cover
+        update_progress(job_id, 'COMPOSING', 10, started_at, f'Processing {len(clips)} clips with {config.REFRAME_MODE} mode...')
+
+        clips = process_all_clips(
+            job_id=job_id,
             clips=clips,
-            output_dir=covers_dir,
-            job_id=job_id
+            video_path=video_path,
+            transcript_data=transcript_data,
+            job_dir=job_dir,
+            video_width=video_width
         )
 
-        update_progress(job_id, 'COMPOSING', 30, started_at, 'Reframing clips...')
-        process_clip_reframing(clips, job_dir, speaker_data, face_data, video_width, video_fps)
         update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')
 
         # Compose final clips (hook cover + main clip with captions)
@@ -932,12 +1197,10 @@ def process_video(job_id: str, video_path: str):
             reframed_path = clip.get('files', {}).get('9:16')
             if not reframed_path:
                 # Try to find the clip file
-                reframed_path = os.path.join(job_dir, f"clip_{clip_id:03d}_9x16.mp4")
+                reframed_path = os.path.join(job_dir, "clips", f"clip_{clip_id:02d}_9x16_crop.mp4")
 
             if reframed_path and os.path.exists(reframed_path):
-                # Get caption file
-                caption_path = clip.get('caption_file')
-                # Get hook cover path
+                # Get hook cover path (already generated in process_all_clips)
                 hook_cover_path = clip.get('cover_path')
 
                 # Compose final clip (caption already burned during reframe)

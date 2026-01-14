@@ -59,19 +59,29 @@ class HookCoverGenerator:
             hook_type = clip_metadata.get('hook_type', 'quote')
             hook_text = clip_metadata.get('text', clip_metadata.get('hook', ''))
 
-            # Validate hook_type
+            # Keep original hook_type for TTS prosody (before fallback for visual style)
+            tts_hook_type = hook_type
+
+            # Validate hook_type for visual styling only
             if hook_type not in self.styles:
-                hook_type = 'quote'  # Default fallback
+                hook_type = 'quote'  # Default fallback for visual style
 
             # Get style settings
             style = self.styles[hook_type]
 
-            # Prepare hook text for display (with emoji and wrapper)
+            # Truncate hook text to max_words FIRST (for both display AND TTS)
+            words = hook_text.split()
+            if len(words) > self.config['max_words']:
+                hook_text = ' '.join(words[:self.config['max_words']])
+                logger.info(f"Hook text truncated to {self.config['max_words']} words for TTS sync")
+
+            # Prepare hook text for display (with wrapper)
             formatted_text = self._format_hook_text(hook_text, style)
 
-            # Generate TTS audio - duration based on TTS
+            # Generate TTS audio - uses same truncated text as display
+            # Use original tts_hook_type for prosody settings (pitch, rate, volume)
             tts_output = os.path.join(output_dir, f"tts_{clip_id}.mp3")
-            tts_duration = self._generate_tts(hook_text, tts_output)
+            tts_duration = self._generate_tts(hook_text, tts_output, hook_type=tts_hook_type)
 
             if tts_duration is None or tts_duration <= 0:
                 # Fallback to calculated duration if TTS fails
@@ -110,22 +120,58 @@ class HookCoverGenerator:
             logger.error(f"Error generating hook cover: {e}")
             return None
 
-    def _generate_tts(self, text: str, output_path: str) -> Optional[float]:
-        """
-        Generate TTS audio using edge-tts.
-
-        Args:
-            text: Text to convert to speech
-            output_path: Path to save the audio file
-
-        Returns:
-            Duration of the generated audio in seconds, or None if failed
-        """
+    def _generate_tts(self, text: str, output_path: str, hook_type: str = "") -> Optional[float]:
+        """Generate TTS audio using edge-tts with prosody settings based on hook type."""
         try:
             import edge_tts
 
+            # Prosody settings based on hook type for more expressive voice
+            # V2: Conservative settings - rate tidak ekstrem, fokus pitch untuk emosi
+            # Map various hook_type values to prosody categories
+            prosody_mapping = {
+                # Direct matches
+                'shocking': 'shocking',
+                'controversial': 'controversial',
+                'question': 'question',
+                'emotional': 'emotional',
+                'quote': 'quote',
+                'reaction': 'reaction',
+                # LLM variations -> mapped category
+                'shocking statement': 'shocking',
+                'secret/insight': 'shocking',
+                'secret': 'shocking',
+                'insight': 'shocking',
+                'humor': 'reaction',
+                'funny': 'reaction',
+                'educational': 'question',
+                'inspirational': 'emotional',
+                'motivational': 'emotional',
+            }
+
+            # V2 Prosody: lebih konservatif, rate tidak lebih dari ±10%
+            # Shocking/dramatic = lebih LAMBAT (bukan cepat) untuk efek dramatis
+            prosody_settings = {
+                'shocking': {'rate': '-5%', 'pitch': '+8Hz', 'volume': '+5%'},
+                'controversial': {'rate': '-8%', 'pitch': '-3Hz', 'volume': '+8%'},
+                'question': {'rate': '+0%', 'pitch': '+5Hz', 'volume': '+0%'},
+                'emotional': {'rate': '-10%', 'pitch': '+0Hz', 'volume': '-5%'},
+                'quote': {'rate': '+0%', 'pitch': '+3Hz', 'volume': '+0%'},
+                'reaction': {'rate': '-3%', 'pitch': '+5Hz', 'volume': '+5%'},
+            }
+
+            # Normalize hook_type and get prosody
+            normalized_type = prosody_mapping.get(hook_type.lower(), 'quote')
+            prosody = prosody_settings.get(normalized_type, prosody_settings['quote'])
+            logger.info(f"TTS prosody for '{hook_type}': rate={prosody['rate']}, pitch={prosody['pitch']}")
+
             async def _generate():
-                communicate = edge_tts.Communicate(text, self.tts_voice)
+                communicate = edge_tts.Communicate(
+                    text,
+                    self.tts_voice,
+                    rate=prosody['rate'],
+                    pitch=prosody['pitch'],
+                    volume=prosody['volume']
+                )
                 await communicate.save(output_path)
 
             # Run async function

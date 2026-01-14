@@ -27,6 +27,34 @@ header {
     margin-bottom: 40px;
 }
 
+.header-top {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    position: relative;
+}
+
+.header-top h1 {
+    margin: 0;
+}
+
+.settings-link {
+    position: absolute;
+    right: 0;
+    color: white;
+    text-decoration: none;
+    font-size: 1rem;
+    padding: 0.5rem 1rem;
+    border: 1px solid rgba(255,255,255,0.3);
+    border-radius: 8px;
+    transition: all 0.2s;
+}
+
+.settings-link:hover {
+    background: rgba(255,255,255,0.1);
+    border-color: rgba(255,255,255,0.5);
+}
+
 header h1 {
     font-size: 3em;
     margin-bottom: 10px;

@@ -315,6 +315,18 @@ KRITERIA CLIP BAGUS:
 4. ADA PAYOFF - Ada insight, punchline, atau momen "wow" di akhir
 5. DURASI WAJIB - Minimal {config.AI_CLIP_MIN_DURATION} detik, Maksimal {config.AI_CLIP_MAX_DURATION} detik
 
+HOOK TEXT RULES (SANGAT PENTING!):
+- MAKSIMAL {config.HOOK_COVER_CONFIG['max_words']} KATA - hook harus pendek dan punchy!
+- Gunakan salah satu formula hook viral:
+  * Question Hook: "Kok bisa dia jadi host TV?"
+  * Shock Hook: "Ternyata dia tidur di jalan 3 bulan"
+  * Curiosity Hook: "Rahasia dia tembus 1M followers"
+  * Bold Statement: "Kuliah itu tidak penting"
+  * Emotional Hook: "Dia bilang ini ke ibunya..."
+- HINDARI hook panjang/bertele-tele seperti: "Pertanyaan menarik tentang perbedaan cara kerja di Korea vs Indonesia"
+- FOKUS ke inti yang bikin penasaran, bukan deskripsi
+- Hook = yang akan muncul di cover dan dibaca VO, harus catchy!
+
 MULTI-DIMENSIONAL VIRAL SCORING (WAJIB 0-100 SCALE):
 Setiap clip HARUS dinilai dengan 3 dimensi:
 
@@ -338,6 +350,14 @@ Setiap clip HARUS dinilai dengan 3 dimensi:
 
 KATA KUNCI HIGH-VALUE (prioritaskan clip yang mengandung):
 {keywords_hint}
+
+HOOK TYPE (pilih yang paling sesuai):
+- "shocking" = statement mengejutkan/tak terduga
+- "question" = pertanyaan yang bikin penasaran
+- "controversial" = opini kontroversial/debatable
+- "emotional" = cerita yang menyentuh hati
+- "quote" = kutipan kuat dari narasumber
+- "reaction" = momen lucu/kaget
 
 ATURAN Q&A INTERVIEW (WAJIB DIPATUHI):
 - Jika clip dimulai dengan [HOST] pertanyaan, WAJIB include [GUEST] response LENGKAP
@@ -396,12 +416,22 @@ FORMAT OUTPUT (JSON ONLY, tidak ada text lain):
       "hook_strength": 85,
       "emotional_intensity": 70,
       "shareability": 90,
-      "hook": "Pertanyaan menarik tentang perbedaan cara kerja di Korea vs Indonesia",
+      "hook": "Kok bisa jadi host TV di Korea?",
       "reason": "Culture shock insight dengan Q&A lengkap",
       "hook_type": "question"
     }}
   ]
 }}
+
+CONTOH HOOK YANG BENAR (pendek, punchy, max 10 kata):
+✓ "Ternyata dia tidur di jalan 3 bulan"
+✓ "Kok bisa jadi host TV di Korea?"
+✓ "Pendidikan formal itu tidak penting"
+✓ "Dia bilang ini ke ibunya sebelum pergi"
+
+CONTOH HOOK YANG SALAH (terlalu panjang/deskriptif):
+✗ "Pertanyaan menarik tentang perbedaan cara kerja di Korea vs Indonesia"
+✗ "Cerita inspiratif tentang bagaimana dia bisa sukses menjadi content creator"
 
 CONTOH DURASI YANG BENAR:
 - [02:00] sampai [03:30] = start: 120, end: 210 (durasi 90 detik) ✓
@@ -610,6 +640,7 @@ TRANSKRIP:
                     "quality_score": avg_score / 100.0,  # Normalize to 0-1 for compatibility
                     # Metadata
                     "text": clip.get('hook', ''),
+                    "hook_ssml": clip.get('hook_ssml', ''),  # SSML version for expressive TTS
                     "reason": clip.get('reason', 'AI detected'),
                     "hook_type": clip.get('hook_type', ''),
                     # Legacy fields for backward compatibility
