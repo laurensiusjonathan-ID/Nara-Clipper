@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Settings - Video Clipper</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header>
+            <div class="header-nav">
+                <a href="/" class="back-link">← Back to Clipper</a>
+            </div>
+            <h1>⚙️ Settings</h1>
+            <p class="subtitle">Configure Video Clipper options</p>
+        </header>
+
+        <!-- Settings Form -->
+        <form id="settingsForm" onsubmit="saveSettings(event)">
+
+            <!-- API Keys Section -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🔑 API Keys</h2>
+                    <p class="section-hint">Required for AI features. Keys are stored locally.</p>
+
+                    <div class="setting-group">
+                        <label for="llmApiKey">LLM API Key (VibeDev)</label>
+                        <input type="password" id="llmApiKey" name="LLM_API_KEY"
+                               placeholder="Enter your VibeDev API key">
+                        <span class="setting-hint">For AI clip detection and scoring</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="huggingfaceToken">HuggingFace Token</label>
+                        <input type="password" id="huggingfaceToken" name="HUGGINGFACE_TOKEN"
+                               placeholder="Enter your HuggingFace token">
+                        <span class="setting-hint">For speaker diarization (Pyannote)</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- AI/LLM Settings -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🤖 AI & Transcription</h2>
+
+                    <div class="setting-group">
+                        <label for="llmModel">LLM Model</label>
+                        <select id="llmModel" name="LLM_MODEL">
+                            <option value="gemini-3-flash-preview">Gemini 3 Flash (Fast)</option>
+                            <option value="gemini-3-pro-preview">Gemini 3 Pro (Balanced)</option>
+                            <option value="gemini-2.5-flash">Gemini 2.5 Flash (Legacy)</option>
+                            <option value="claude-sonnet-4-5">Claude Sonnet 4.5 (Premium)</option>
+                        </select>
+                        <span class="setting-hint">Model for clip detection and scoring</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="whisperModel">Whisper Model</label>
+                        <select id="whisperModel" name="WHISPER_MODEL">
+                            <option value="tiny">Tiny (Fastest, lowest quality)</option>
+                            <option value="base">Base (Fast, ~70-80% accuracy)</option>
+                            <option value="small">Small (Balanced, ~85-90% accuracy)</option>
+                            <option value="medium">Medium (Best for Indonesian, ~90-95%)</option>
+                            <option value="large">Large (Highest quality, slowest)</option>
+                        </select>
+                        <span class="setting-hint">Larger models = better transcription, slower processing</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="whisperLanguage">Transcription Language</label>
+                        <select id="whisperLanguage" name="WHISPER_LANGUAGE">
+                            <option value="id">Indonesian (id)</option>
+                            <option value="en">English (en)</option>
+                            <option value="auto">Auto Detect</option>
+                            <option value="ms">Malay (ms)</option>
+                            <option value="jv">Javanese (jv)</option>
+                            <option value="su">Sundanese (su)</option>
+                        </select>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Video Processing -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🎬 Video Processing</h2>
+
+                    <div class="setting-group">
+                        <label for="reframeMode">Reframe Mode</label>
+                        <select id="reframeMode" name="REFRAME_MODE">
+                            <option value="crop">Crop (Speaker tracking, may cut content)</option>
+                            <option value="scale_to_fit">Scale to Fit (Blur background, no cut)</option>
+                        </select>
+                        <span class="setting-hint">How to convert 16:9 to vertical format</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="captionStyle">Caption Style</label>
+                        <select id="captionStyle" name="CAPTION_STYLE">
+                            <option value="hormozi">Hormozi (Viral style, 1-2 words)</option>
+                            <option value="capcut">CapCut (Word highlight)</option>
+                            <option value="simple">Simple (Plain white text)</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="hookTextStyle">Hook Text Style</label>
+                        <select id="hookTextStyle" name="HOOK_TEXT_STYLE" onchange="updateHookStylePreview()">
+                            <option value="viral_pop">Viral Pop - TikTok classic, yellow shadow</option>
+                            <option value="neon_energy">Neon Energy - Gaming vibe, cyan glow</option>
+                            <option value="clean_pro">Clean Pro - Professional, double stroke</option>
+                            <option value="cinematic">Cinematic - Premium, 3D shadow</option>
+                        </select>
+                        <span class="setting-hint">Text style for hook cover overlay</span>
+
+                        <!-- Hook Style Preview -->
+                        <div class="hook-style-preview" id="hookStylePreview">
+                            <div class="preview-box" id="previewBox">
+                                <span class="preview-text" id="previewText">SAMPLE HOOK</span>
+                            </div>
+                            <div class="preview-info">
+                                <span id="previewFont">Font: Bangers</span>
+                                <span id="previewEffect">Effect: Pop Shadow</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label>Output Formats</label>
+                        <div class="checkbox-group">
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="TARGET_FORMAT_9_16" value="9:16" checked>
+                                9:16 (TikTok, Shorts)
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="TARGET_FORMAT_4_5" value="4:5">
+                                4:5 (Instagram Feed)
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="TARGET_FORMAT_1_1" value="1:1">
+                                1:1 (Square)
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Feature Toggles -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🎛️ Features</h2>
+
+                    <div class="toggle-grid">
+                        <div class="toggle-item">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="aiClipDetection" name="AI_CLIP_DETECTION_ENABLED">
+                                <span class="toggle-switch"></span>
+                                <span class="toggle-text">AI Clip Detection</span>
+                            </label>
+                            <span class="toggle-hint">Use LLM to find best clips</span>
+                        </div>
+
+                        <div class="toggle-item">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="captionEnabled" name="CAPTION_ENABLED">
+                                <span class="toggle-switch"></span>
+                                <span class="toggle-text">Auto Captions</span>
+                            </label>
+                            <span class="toggle-hint">Burn captions into video</span>
+                        </div>
+
+                        <div class="toggle-item">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="reframingEnabled" name="REFRAMING_ENABLED">
+                                <span class="toggle-switch"></span>
+                                <span class="toggle-text">Video Reframing</span>
+                            </label>
+                            <span class="toggle-hint">Convert to vertical format</span>
+                        </div>
+
+                        <div class="toggle-item">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="faceCentering" name="FACE_CENTERING">
+                                <span class="toggle-switch"></span>
+                                <span class="toggle-text">Face Centering</span>
+                            </label>
+                            <span class="toggle-hint">Smart face detection</span>
+                        </div>
+
+                        <div class="toggle-item">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="speakerAwareCentering" name="SPEAKER_AWARE_CENTERING">
+                                <span class="toggle-switch"></span>
+                                <span class="toggle-text">Speaker Tracking</span>
+                            </label>
+                            <span class="toggle-hint">Follow active speaker</span>
+                        </div>
+
+                        <div class="toggle-item">
+                            <label class="toggle-label">
+                                <input type="checkbox" id="speakerDetection" name="SPEAKER_DETECTION_ENABLED">
+                                <span class="toggle-switch"></span>
+                                <span class="toggle-text">Speaker Diarization</span>
+                            </label>
+                            <span class="toggle-hint">Identify different speakers</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Clip Detection Settings -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>✂️ Clip Detection</h2>
+
+                    <div class="setting-group">
+                        <label for="minClipDuration">Min Clip Duration</label>
+                        <div class="range-container">
+                            <input type="range" id="minClipDuration" name="MIN_CLIP_DURATION"
+                                   min="15" max="60" value="30" step="5"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="minClipDurationValue">30s</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="maxClipDuration">Max Clip Duration</label>
+                        <div class="range-container">
+                            <input type="range" id="maxClipDuration" name="MAX_CLIP_DURATION"
+                                   min="60" max="180" value="120" step="10"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="maxClipDurationValue">120s</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="aiClipMinDuration">AI Clip Min Duration</label>
+                        <div class="range-container">
+                            <input type="range" id="aiClipMinDuration" name="AI_CLIP_MIN_DURATION"
+                                   min="15" max="60" value="30" step="5"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="aiClipMinDurationValue">30s</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="aiClipMaxDuration">AI Clip Max Duration</label>
+                        <div class="range-container">
+                            <input type="range" id="aiClipMaxDuration" name="AI_CLIP_MAX_DURATION"
+                                   min="45" max="120" value="90" step="5"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="aiClipMaxDurationValue">90s</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="aiClipTargetRatio">Clips per X Minutes</label>
+                        <div class="range-container">
+                            <input type="range" id="aiClipTargetRatio" name="AI_CLIP_TARGET_RATIO"
+                                   min="2" max="10" value="4" step="1"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="aiClipTargetRatioValue">1 clip / 4 min</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="aiClipMinCount">Min Clips</label>
+                        <select id="aiClipMinCount" name="AI_CLIP_MIN_COUNT">
+                            <option value="3">3 clips</option>
+                            <option value="5">5 clips</option>
+                            <option value="8">8 clips</option>
+                            <option value="10">10 clips</option>
+                            <option value="15">15 clips</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="aiClipMaxCount">Max Clips</label>
+                        <select id="aiClipMaxCount" name="AI_CLIP_MAX_COUNT">
+                            <option value="10">10 clips</option>
+                            <option value="15">15 clips</option>
+                            <option value="20">20 clips</option>
+                            <option value="25">25 clips</option>
+                            <option value="30">30 clips</option>
+                            <option value="50">50 clips</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="viralScoreThreshold">Viral Score Threshold</label>
+                        <div class="range-container">
+                            <input type="range" id="viralScoreThreshold" name="VIRAL_SCORE_THRESHOLD"
+                                   min="50" max="95" value="75" step="5"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="viralScoreThresholdValue">75</span>
+                        </div>
+                        <span class="setting-hint">Minimum score (0-100) for output</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Speaker Settings -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🎤 Speaker Detection</h2>
+
+                    <div class="setting-group">
+                        <label for="maxSpeakers">Max Speakers</label>
+                        <select id="maxSpeakers" name="MAX_SPEAKERS">
+                            <option value="1">1 (Monologue)</option>
+                            <option value="2">2 (Interview)</option>
+                            <option value="3">3 (Panel)</option>
+                            <option value="4">4 (Group)</option>
+                            <option value="5">5+</option>
+                        </select>
+                        <span class="setting-hint">Expected number of speakers</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="minSpeakDuration">Min Speak Duration</label>
+                        <div class="range-container">
+                            <input type="range" id="minSpeakDuration" name="MIN_SPEAK_DURATION"
+                                   min="0.5" max="3.0" value="1.5" step="0.5"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="minSpeakDurationValue">1.5s</span>
+                        </div>
+                        <span class="setting-hint">Minimum time before switching speaker</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="panDuration">Pan Duration</label>
+                        <div class="range-container">
+                            <input type="range" id="panDuration" name="PAN_DURATION"
+                                   min="0.1" max="1.0" value="0.3" step="0.1"
+                                   oninput="updateRangeValue(this)">
+                            <span class="range-value" id="panDurationValue">0.3s</span>
+                        </div>
+                        <span class="setting-hint">Smooth pan transition duration</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Server Settings -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🖥️ Server</h2>
+
+                    <div class="setting-group">
+                        <label for="serverPort">Port</label>
+                        <select id="serverPort" name="PORT">
+                            <option value="5000">5000 (Default)</option>
+                            <option value="3000">3000</option>
+                            <option value="8000">8000</option>
+                            <option value="8080">8080</option>
+                        </select>
+                        <span class="setting-hint">Requires restart</span>
+                    </div>
+
+                    <div class="toggle-item">
+                        <label class="toggle-label">
+                            <input type="checkbox" id="debugMode" name="DEBUG">
+                            <span class="toggle-switch"></span>
+                            <span class="toggle-text">Debug Mode</span>
+                        </label>
+                        <span class="toggle-hint">Enable for development only</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Save Button -->
+            <div class="save-container">
+                <button type="submit" class="btn btn-primary btn-large">
+                    💾 Save Settings
+                </button>
+                <button type="button" class="btn btn-secondary" onclick="resetToDefaults()">
+                    Reset to Defaults
+                </button>
+            </div>
+
+            <!-- Status Message -->
+            <div id="saveStatus" class="save-status" style="display: none;"></div>
+        </form>
+    </div>
+
+    <script>
+        // Load settings on page load
+        document.addEventListener('DOMContentLoaded', loadSettings);
+
+        async function loadSettings() {
+            try {
+                const response = await fetch('/api/settings');
+                const data = await response.json();
+
+                if (data.error) {
+                    console.error('Failed to load settings:', data.error);
+                    return;
+                }
+
+                // Populate form fields
+                const settings = data.settings;
+
+                // API Keys (password fields)
+                setFieldValue('llmApiKey', settings.LLM_API_KEY || '');
+                setFieldValue('huggingfaceToken', settings.HUGGINGFACE_TOKEN || '');
+
+                // Dropdowns
+                setFieldValue('llmModel', settings.LLM_MODEL);
+                setFieldValue('whisperModel', settings.WHISPER_MODEL);
+                setFieldValue('whisperLanguage', settings.WHISPER_LANGUAGE);
+                setFieldValue('reframeMode', settings.REFRAME_MODE);
+                setFieldValue('captionStyle', settings.CAPTION_STYLE);
+                setFieldValue('hookTextStyle', settings.HOOK_TEXT_STYLE || 'viral_pop');
+                setFieldValue('aiClipMinCount', settings.AI_CLIP_MIN_COUNT);
+                setFieldValue('aiClipMaxCount', settings.AI_CLIP_MAX_COUNT);
+                setFieldValue('maxSpeakers', settings.MAX_SPEAKERS);
+                setFieldValue('serverPort', settings.PORT);
+
+                // Update hook style preview after loading
+                updateHookStylePreview();
+
+                // Checkboxes - Target Formats
+                const targetFormats = settings.TARGET_FORMATS || ['9:16'];
+                document.querySelector('input[name="TARGET_FORMAT_9_16"]').checked = targetFormats.includes('9:16');
+                document.querySelector('input[name="TARGET_FORMAT_4_5"]').checked = targetFormats.includes('4:5');
+                document.querySelector('input[name="TARGET_FORMAT_1_1"]').checked = targetFormats.includes('1:1');
+
+                // Toggles
+                setCheckbox('aiClipDetection', settings.AI_CLIP_DETECTION_ENABLED);
+                setCheckbox('captionEnabled', settings.CAPTION_ENABLED);
+                setCheckbox('reframingEnabled', settings.REFRAMING_ENABLED);
+                setCheckbox('faceCentering', settings.FACE_CENTERING);
+                setCheckbox('speakerAwareCentering', settings.SPEAKER_AWARE_CENTERING);
+                setCheckbox('speakerDetection', settings.SPEAKER_DETECTION_ENABLED);
+                setCheckbox('debugMode', settings.DEBUG);
+
+                // Range sliders
+                setRangeValue('minClipDuration', settings.MIN_CLIP_DURATION);
+                setRangeValue('maxClipDuration', settings.MAX_CLIP_DURATION);
+                setRangeValue('aiClipMinDuration', settings.AI_CLIP_MIN_DURATION);
+                setRangeValue('aiClipMaxDuration', settings.AI_CLIP_MAX_DURATION);
+                setRangeValue('aiClipTargetRatio', settings.AI_CLIP_TARGET_RATIO);
+                setRangeValue('viralScoreThreshold', settings.VIRAL_SCORE_THRESHOLD);
+                setRangeValue('minSpeakDuration', settings.MIN_SPEAK_DURATION);
+                setRangeValue('panDuration', settings.PAN_DURATION);
+
+            } catch (error) {
+                console.error('Error loading settings:', error);
+            }
+        }
+
+        function setFieldValue(id, value) {
+            const field = document.getElementById(id);
+            if (field && value !== undefined) {
+                field.value = value;
+            }
+        }
+
+        function setCheckbox(id, value) {
+            const checkbox = document.getElementById(id);
+            if (checkbox) {
+                checkbox.checked = Boolean(value);
+            }
+        }
+
+        function setRangeValue(id, value) {
+            const range = document.getElementById(id);
+            if (range && value !== undefined) {
+                range.value = value;
+                updateRangeValue(range);
+            }
+        }
+
+        function updateRangeValue(input) {
+            const valueSpan = document.getElementById(input.id + 'Value');
+            if (valueSpan) {
+                let displayValue = input.value;
+
+                // Custom display formats
+                if (input.id === 'aiClipTargetRatio') {
+                    displayValue = '1 clip / ' + input.value + ' min';
+                } else if (input.id.includes('Duration') && !input.id.includes('Speak') && !input.id.includes('Pan')) {
+                    displayValue = input.value + 's';
+                } else if (input.id === 'minSpeakDuration' || input.id === 'panDuration') {
+                    displayValue = input.value + 's';
+                }
+
+                valueSpan.textContent = displayValue;
+            }
+        }
+
+        async function saveSettings(event) {
+            event.preventDefault();
+
+            const form = document.getElementById('settingsForm');
+            const formData = new FormData(form);
+
+            // Build settings object
+            const settings = {};
+
+            // API Keys
+            settings.LLM_API_KEY = formData.get('LLM_API_KEY') || '';
+            settings.HUGGINGFACE_TOKEN = formData.get('HUGGINGFACE_TOKEN') || '';
+
+            // Dropdowns
+            settings.LLM_MODEL = formData.get('LLM_MODEL');
+            settings.WHISPER_MODEL = formData.get('WHISPER_MODEL');
+            settings.WHISPER_LANGUAGE = formData.get('WHISPER_LANGUAGE');
+            settings.REFRAME_MODE = formData.get('REFRAME_MODE');
+            settings.CAPTION_STYLE = formData.get('CAPTION_STYLE');
+            settings.HOOK_TEXT_STYLE = formData.get('HOOK_TEXT_STYLE');
+            settings.AI_CLIP_MIN_COUNT = parseInt(formData.get('AI_CLIP_MIN_COUNT'));
+            settings.AI_CLIP_MAX_COUNT = parseInt(formData.get('AI_CLIP_MAX_COUNT'));
+            settings.MAX_SPEAKERS = parseInt(formData.get('MAX_SPEAKERS'));
+            settings.PORT = parseInt(formData.get('PORT'));
+
+            // Target Formats (checkboxes)
+            const targetFormats = [];
+            if (formData.get('TARGET_FORMAT_9_16')) targetFormats.push('9:16');
+            if (formData.get('TARGET_FORMAT_4_5')) targetFormats.push('4:5');
+            if (formData.get('TARGET_FORMAT_1_1')) targetFormats.push('1:1');
+            settings.TARGET_FORMATS = targetFormats.length > 0 ? targetFormats : ['9:16'];
+
+            // Toggles (checkboxes)
+            settings.AI_CLIP_DETECTION_ENABLED = formData.get('AI_CLIP_DETECTION_ENABLED') === 'on';
+            settings.CAPTION_ENABLED = formData.get('CAPTION_ENABLED') === 'on';
+            settings.REFRAMING_ENABLED = formData.get('REFRAMING_ENABLED') === 'on';
+            settings.FACE_CENTERING = formData.get('FACE_CENTERING') === 'on';
+            settings.SPEAKER_AWARE_CENTERING = formData.get('SPEAKER_AWARE_CENTERING') === 'on';
+            settings.SPEAKER_DETECTION_ENABLED = formData.get('SPEAKER_DETECTION_ENABLED') === 'on';
+            settings.DEBUG = formData.get('DEBUG') === 'on';
+
+            // Range sliders
+            settings.MIN_CLIP_DURATION = parseInt(formData.get('MIN_CLIP_DURATION'));
+            settings.MAX_CLIP_DURATION = parseInt(formData.get('MAX_CLIP_DURATION'));
+            settings.AI_CLIP_MIN_DURATION = parseInt(formData.get('AI_CLIP_MIN_DURATION'));
+            settings.AI_CLIP_MAX_DURATION = parseInt(formData.get('AI_CLIP_MAX_DURATION'));
+            settings.AI_CLIP_TARGET_RATIO = parseInt(formData.get('AI_CLIP_TARGET_RATIO'));
+            settings.VIRAL_SCORE_THRESHOLD = parseInt(formData.get('VIRAL_SCORE_THRESHOLD'));
+            settings.MIN_SPEAK_DURATION = parseFloat(formData.get('MIN_SPEAK_DURATION'));
+            settings.PAN_DURATION = parseFloat(formData.get('PAN_DURATION'));
+
+            try {
+                const response = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ settings })
+                });
+
+                const data = await response.json();
+
+                const statusEl = document.getElementById('saveStatus');
+                if (data.success) {
+                    statusEl.textContent = '✅ Settings saved successfully!';
+                    statusEl.className = 'save-status success';
+                } else {
+                    statusEl.textContent = '❌ Failed to save: ' + data.error;
+                    statusEl.className = 'save-status error';
+                }
+                statusEl.style.display = 'block';
+
+                setTimeout(() => {
+                    statusEl.style.display = 'none';
+                }, 3000);
+
+            } catch (error) {
+                console.error('Error saving settings:', error);
+                const statusEl = document.getElementById('saveStatus');
+                statusEl.textContent = '❌ Error saving settings';
+                statusEl.className = 'save-status error';
+                statusEl.style.display = 'block';
+            }
+        }
+
+        async function resetToDefaults() {
+            if (!confirm('Reset all settings to defaults? This cannot be undone.')) {
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/settings/reset', {
+                    method: 'POST'
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    loadSettings(); // Reload settings
+                    const statusEl = document.getElementById('saveStatus');
+                    statusEl.textContent = '✅ Settings reset to defaults';
+                    statusEl.className = 'save-status success';
+                    statusEl.style.display = 'block';
+                    setTimeout(() => statusEl.style.display = 'none', 3000);
+                }
+            } catch (error) {
+                console.error('Error resetting settings:', error);
+            }
+        }
+
+        // Hook Style Preview Configuration
+        const hookStylePresets = {
+            viral_pop: {
+                name: 'Viral Pop',
+                font: 'Bangers, Impact, sans-serif',
+                effect: 'Pop Shadow',
+                textColor: '#FFFFFF',
+                shadowColor: '#FFE135',
+                shadowOffset: '4px 4px',
+                textStroke: '3px #000000',
+                bgColor: 'rgba(0,0,0,0.3)'
+            },
+            neon_energy: {
+                name: 'Neon Energy',
+                font: '"Fredoka One", Impact, sans-serif',
+                effect: 'Neon Glow',
+                textColor: '#FFFFFF',
+                glowColor: '#00FFFF',
+                textStroke: '2px #000000',
+                bgColor: 'rgba(0,0,0,0.4)'
+            },
+            clean_pro: {
+                name: 'Clean Pro',
+                font: 'Poppins, Arial Black, sans-serif',
+                effect: 'Double Stroke',
+                textColor: '#FFFFFF',
+                textStroke: '4px #000000',
+                bgColor: 'rgba(0,0,0,0.2)'
+            },
+            cinematic: {
+                name: 'Cinematic',
+                font: 'Oswald, Impact, sans-serif',
+                effect: '3D Stack',
+                textColor: '#FFFFFF',
+                shadowLayers: ['2px 2px #333', '4px 4px #555', '6px 6px #777'],
+                textStroke: '2px #000000',
+                bgColor: 'rgba(0,0,0,0.5)'
+            }
+        };
+
+        function updateHookStylePreview() {
+            const select = document.getElementById('hookTextStyle');
+            const styleKey = select.value;
+            const preset = hookStylePresets[styleKey] || hookStylePresets.viral_pop;
+
+            const previewBox = document.getElementById('previewBox');
+            const previewText = document.getElementById('previewText');
+            const previewFont = document.getElementById('previewFont');
+            const previewEffect = document.getElementById('previewEffect');
+
+            // Update preview text style
+            previewText.style.fontFamily = preset.font;
+            previewText.style.color = preset.textColor;
+            previewText.style.webkitTextStroke = preset.textStroke;
+
+            // Apply effect-specific styles
+            if (preset.shadowColor) {
+                previewText.style.textShadow = `${preset.shadowOffset} 0 ${preset.shadowColor}`;
+            } else if (preset.glowColor) {
+                previewText.style.textShadow = `0 0 10px ${preset.glowColor}, 0 0 20px ${preset.glowColor}, 0 0 30px ${preset.glowColor}`;
+            } else if (preset.shadowLayers) {
+                previewText.style.textShadow = preset.shadowLayers.join(', ');
+            } else {
+                previewText.style.textShadow = 'none';
+            }
+
+            previewBox.style.backgroundColor = preset.bgColor;
+
+            // Update info
+            previewFont.textContent = `Font: ${preset.name}`;
+            previewEffect.textContent = `Effect: ${preset.effect}`;
+        }
+    </script>
+</body>
+</html>

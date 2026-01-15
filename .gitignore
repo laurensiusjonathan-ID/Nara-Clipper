@@ -43,3 +43,15 @@ models/*.pt
 models/*.onnx
 !models/.gitkeep
 .cache/
+*.pt
+
+# BMAD workflow
+_bmad/
+_bmad-output/
+
+# AI coding tools
+.claude/
+.opencode/
+
+# User runtime config
+user_config.json
