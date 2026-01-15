@@ -210,10 +210,14 @@ class ClipComposer:
             offset = max(0, first_duration - xfade_duration)
 
             # Build xfade filter for smooth video transition
-            # acrossfade for smooth audio transition
+            # Normalize fps, pixel format, and timebase before xfade to avoid mismatch errors
+            # acrossfade for smooth audio transition with resampled audio
             filter_complex = (
-                f"[0:v][1:v]xfade=transition=fade:duration={xfade_duration}:offset={offset}[outv];"
-                f"[0:a][1:a]acrossfade=d={xfade_duration}:c1=tri:c2=tri[outa]"
+                f"[0:v]fps=30000/1001,format=yuv420p,settb=1/30000[v0];"
+                f"[1:v]fps=30000/1001,format=yuv420p,settb=1/30000[v1];"
+                f"[v0][v1]xfade=transition=fade:duration={xfade_duration}:offset={offset}[outv];"
+                f"[0:a]aresample=44100[a0];[1:a]aresample=44100[a1];"
+                f"[a0][a1]acrossfade=d={xfade_duration}:c1=tri:c2=tri[outa]"
             )
 
             cmd = [

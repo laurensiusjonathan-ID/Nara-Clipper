@@ -6,6 +6,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER_CONFIG_PATH = os.path.join(BASE_DIR, 'user_config.json')
 
 DEFAULT_SETTINGS = {
+    'LLM_API_PROVIDER': 'vibede',
     'LLM_API_KEY': '',
     'HUGGINGFACE_TOKEN': '',
     'LLM_MODEL': 'gemini-3-flash-preview',
@@ -95,6 +96,11 @@ def apply_settings_to_config(settings: Dict[str, Any]) -> None:
     for key, value in settings.items():
         if hasattr(app_config, key):
             setattr(app_config, key, value)
+
+    # If provider changed, update URL and KEY
+    if 'LLM_API_PROVIDER' in settings:
+        setattr(app_config, 'LLM_API_URL', app_config.get_llm_api_url())
+        setattr(app_config, 'LLM_API_KEY', app_config.get_llm_api_key())
 
 
 def reset_to_defaults() -> None:

@@ -310,8 +310,38 @@ LLM_SCORE_THRESHOLD = 5                   # Min LLM score to include (1-10 scale
 
 # LLM API Settings (VibeDev API - OpenAI compatible)
 # Models: gemini-3-flash-preview, gemini-3-pro-preview, gemini-2.5-flash, claude-sonnet-4-5
-LLM_API_URL = "https://api.vibe-dev.web.id/v1/chat/completions"
-LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+LLM_API_PROVIDER = "vibede"  # Options: "vibede", "clipoxy"
+
+# API Provider configurations
+LLM_API_PROVIDERS = {
+    "vibede": {
+        "name": "VibeDev API",
+        "url": "https://api.vibe-dev.web.id/v1/chat/completions",
+        "requires_key": True,
+        "description": "Cloud API (requires API key)",
+    },
+    "clipoxy": {
+        "name": "Clipoxy (Localhost)",
+        "url": "http://localhost:8317/api/provider/anthropic/v1/chat/completions",
+        "requires_key": False,
+        "default_key": "sk-dummy",
+        "description": "Local proxy (no API key needed)",
+    },
+}
+
+# Dynamic URL based on provider
+def get_llm_api_url():
+    provider = LLM_API_PROVIDERS.get(LLM_API_PROVIDER, LLM_API_PROVIDERS["vibede"])
+    return provider["url"]
+
+def get_llm_api_key():
+    provider = LLM_API_PROVIDERS.get(LLM_API_PROVIDER, LLM_API_PROVIDERS["vibede"])
+    if provider.get("requires_key", True):
+        return os.getenv("LLM_API_KEY", "")
+    return provider.get("default_key", "sk-dummy")
+
+LLM_API_URL = get_llm_api_url()
+LLM_API_KEY = get_llm_api_key()
 LLM_MODEL = "gemini-3-flash-preview"  # Gemini 3 Flash via VibeDev
 
 # ============================================================

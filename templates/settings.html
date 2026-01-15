@@ -28,6 +28,15 @@
                     <p class="section-hint">Required for AI features. Keys are stored locally.</p>
 
                     <div class="setting-group">
+                        <label for="llmApiProvider">API Provider</label>
+                        <select id="llmApiProvider" name="LLM_API_PROVIDER" onchange="updateProviderUI()">
+                            <option value="vibede">VibeDev API (Cloud)</option>
+                            <option value="clipoxy">Clipoxy (Localhost)</option>
+                        </select>
+                        <span class="setting-hint" id="providerHint">Cloud API - requires API key</span>
+                    </div>
+
+                    <div class="setting-group" id="apiKeyGroup">
                         <label for="llmApiKey">LLM API Key (VibeDev)</label>
                         <input type="password" id="llmApiKey" name="LLM_API_KEY"
                                placeholder="Enter your VibeDev API key">
@@ -405,8 +414,10 @@
                 const settings = data.settings;
 
                 // API Keys (password fields)
+                setFieldValue('llmApiProvider', settings.LLM_API_PROVIDER || 'vibede');
                 setFieldValue('llmApiKey', settings.LLM_API_KEY || '');
                 setFieldValue('huggingfaceToken', settings.HUGGINGFACE_TOKEN || '');
+                updateProviderUI();
 
                 // Dropdowns
                 setFieldValue('llmModel', settings.LLM_MODEL);
@@ -501,6 +512,9 @@
 
             // Build settings object
             const settings = {};
+
+            // API Provider
+            settings.LLM_API_PROVIDER = formData.get('LLM_API_PROVIDER');
 
             // API Keys
             settings.LLM_API_KEY = formData.get('LLM_API_KEY') || '';
@@ -674,6 +688,20 @@
             // Update info
             previewFont.textContent = `Font: ${preset.name}`;
             previewEffect.textContent = `Effect: ${preset.effect}`;
+        }
+
+        function updateProviderUI() {
+            const provider = document.getElementById('llmApiProvider').value;
+            const apiKeyGroup = document.getElementById('apiKeyGroup');
+            const providerHint = document.getElementById('providerHint');
+
+            if (provider === 'clipoxy') {
+                apiKeyGroup.style.display = 'none';
+                providerHint.textContent = 'Local proxy - no API key needed';
+            } else {
+                apiKeyGroup.style.display = 'block';
+                providerHint.textContent = 'Cloud API - requires API key';
+            }
         }
     </script>
 </body>
