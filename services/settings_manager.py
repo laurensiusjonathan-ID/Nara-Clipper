@@ -13,6 +13,7 @@ DEFAULT_SETTINGS = {
     'WHISPER_LANGUAGE': 'id',
     'REFRAME_MODE': 'crop',
     'CAPTION_STYLE': 'hormozi',
+    'HOOK_TEXT_STYLE': 'viral_pop',
     'TARGET_FORMATS': ['9:16'],
     'AI_CLIP_DETECTION_ENABLED': True,
     'CAPTION_ENABLED': True,

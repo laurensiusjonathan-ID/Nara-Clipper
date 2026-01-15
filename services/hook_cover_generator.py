@@ -13,6 +13,26 @@ from utils import logger
 import config
 
 
+# Voice presets with more expressive prosody settings
+# Edge TTS supports: rate -50% to +100%, pitch -50Hz to +50Hz, volume -50% to +50%
+VOICE_PRESETS = {
+    "ENERGETIC": {"rate": "+20%", "pitch": "+15Hz", "volume": "+10%"},   # Radio DJ pagi - upbeat, curious
+    "DRAMATIC":  {"rate": "-18%", "pitch": "+8Hz",  "volume": "+15%"},   # Breaking news anchor - slow, impactful
+    "WARM":      {"rate": "-5%",  "pitch": "+8Hz",  "volume": "+0%"},    # Podcast storyteller - intimate, natural
+    "PUNCHY":    {"rate": "+12%", "pitch": "+12Hz", "volume": "+12%"},   # Stand-up comedian - quick, fun
+}
+
+# Map hook types to voice presets
+HOOK_TYPE_TO_PRESET = {
+    "shocking":      "DRAMATIC",
+    "controversial": "DRAMATIC",
+    "question":      "ENERGETIC",
+    "emotional":     "WARM",
+    "quote":         "WARM",
+    "reaction":      "PUNCHY",
+}
+
+
 class HookCoverGenerator:
     """
     Generates hook covers for viral clips.
@@ -121,14 +141,12 @@ class HookCoverGenerator:
             return None
 
     def _generate_tts(self, text: str, output_path: str, hook_type: str = "") -> Optional[float]:
-        """Generate TTS audio using edge-tts with prosody settings based on hook type."""
+        """Generate TTS audio using edge-tts with voice presets based on hook type."""
         try:
             import edge_tts
 
-            # Prosody settings based on hook type for more expressive voice
-            # V2: Conservative settings - rate tidak ekstrem, fokus pitch untuk emosi
-            # Map various hook_type values to prosody categories
-            prosody_mapping = {
+            # Map hook_type variations to normalized categories
+            hook_type_aliases = {
                 # Direct matches
                 'shocking': 'shocking',
                 'controversial': 'controversial',
@@ -136,7 +154,7 @@ class HookCoverGenerator:
                 'emotional': 'emotional',
                 'quote': 'quote',
                 'reaction': 'reaction',
-                # LLM variations -> mapped category
+                # LLM variations
                 'shocking statement': 'shocking',
                 'secret/insight': 'shocking',
                 'secret': 'shocking',
@@ -148,21 +166,12 @@ class HookCoverGenerator:
                 'motivational': 'emotional',
             }
 
-            # V2 Prosody: lebih konservatif, rate tidak lebih dari ±10%
-            # Shocking/dramatic = lebih LAMBAT (bukan cepat) untuk efek dramatis
-            prosody_settings = {
-                'shocking': {'rate': '-5%', 'pitch': '+8Hz', 'volume': '+5%'},
-                'controversial': {'rate': '-8%', 'pitch': '-3Hz', 'volume': '+8%'},
-                'question': {'rate': '+0%', 'pitch': '+5Hz', 'volume': '+0%'},
-                'emotional': {'rate': '-10%', 'pitch': '+0Hz', 'volume': '-5%'},
-                'quote': {'rate': '+0%', 'pitch': '+3Hz', 'volume': '+0%'},
-                'reaction': {'rate': '-3%', 'pitch': '+5Hz', 'volume': '+5%'},
-            }
+            # Normalize hook_type and get preset
+            normalized_type = hook_type_aliases.get(hook_type.lower(), 'quote')
+            preset_name = HOOK_TYPE_TO_PRESET.get(normalized_type, 'WARM')
+            prosody = VOICE_PRESETS.get(preset_name, VOICE_PRESETS['WARM'])
 
-            # Normalize hook_type and get prosody
-            normalized_type = prosody_mapping.get(hook_type.lower(), 'quote')
-            prosody = prosody_settings.get(normalized_type, prosody_settings['quote'])
-            logger.info(f"TTS prosody for '{hook_type}': rate={prosody['rate']}, pitch={prosody['pitch']}")
+            logger.info(f"TTS preset '{preset_name}' for '{hook_type}': rate={prosody['rate']}, pitch={prosody['pitch']}, volume={prosody['volume']}")
 
             async def _generate():
                 communicate = edge_tts.Communicate(
@@ -290,8 +299,8 @@ class HookCoverGenerator:
         height: int = 1920
     ) -> str:
         """
-        Render hook text to a PNG image using PIL.
-        More stable than FFmpeg drawtext for multiline and Unicode.
+        Render hook text to a PNG image using PIL with configurable style presets.
+        Supports multiple effects: pop_shadow, neon_glow, double_stroke, 3d_stack.
 
         Args:
             text: Hook text to render
@@ -304,6 +313,12 @@ class HookCoverGenerator:
         """
         import tempfile
         import re
+        from PIL import ImageFilter
+
+        # Get active text style preset
+        text_style_key = getattr(config, 'HOOK_TEXT_STYLE', 'viral_pop')
+        text_style_presets = getattr(config, 'HOOK_TEXT_STYLE_PRESETS', {})
+        text_style = text_style_presets.get(text_style_key, text_style_presets.get('viral_pop', {}))
 
         # Remove emojis - fonts don't support them
         emoji_pattern = re.compile(
@@ -319,34 +334,57 @@ class HookCoverGenerator:
         )
         text = emoji_pattern.sub('', text).strip()
 
+        # Apply text transform
+        text_transform = text_style.get('text_transform', 'none')
+        if text_transform == 'uppercase':
+            text = text.upper()
+        elif text_transform == 'title':
+            text = text.title()
+
         # Create transparent image
         img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
 
-        # Font paths to try (prioritize stylish fonts)
-        font_paths = [
-            "C:/Windows/Fonts/impact.ttf",      # Bold, impactful
-            "C:/Windows/Fonts/arialbd.ttf",     # Arial Bold
-            "C:/Windows/Fonts/BebasNeue-Regular.ttf",
+        # Get font from preset
+        font_paths = text_style.get('font_paths', [
+            "C:/Windows/Fonts/impact.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
             "C:/Windows/Fonts/arial.ttf",
-        ]
+        ])
 
-        font_size = self.config.get('font_size', 90)
+        font_size = text_style.get('font_size', self.config.get('font_size', 90))
         font = None
 
         for font_path in font_paths:
             if os.path.exists(font_path):
                 try:
                     font = ImageFont.truetype(font_path, font_size)
+                    logger.info(f"Loaded font: {font_path}")
                     break
                 except Exception:
                     continue
 
         if font is None:
-            font = ImageFont.load_default()
+            # Fallback to system fonts
+            fallback_fonts = [
+                "C:/Windows/Fonts/impact.ttf",
+                "C:/Windows/Fonts/arialbd.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            ]
+            for font_path in fallback_fonts:
+                if os.path.exists(font_path):
+                    try:
+                        font = ImageFont.truetype(font_path, font_size)
+                        logger.warning(f"Using fallback font: {font_path}")
+                        break
+                    except Exception:
+                        continue
+            if font is None:
+                font = ImageFont.load_default()
+                logger.warning("Using default font")
 
-        # Get text color from style (convert hex to RGB)
-        text_color_hex = style.get('color', '#FFFFFF')
+        # Get colors from preset
+        text_color_hex = text_style.get('text_color', style.get('color', '#FFFFFF'))
         text_color = self._hex_to_rgb(text_color_hex)
 
         # Word wrap the text
@@ -364,17 +402,45 @@ class HookCoverGenerator:
         # Start Y position (center vertically)
         y = (height - total_height) // 2
 
-        # Draw each line with outline (centered)
-        outline_color = (0, 0, 0)  # Black outline
-        outline_width = 5
+        # Get effect type
+        effect = text_style.get('effect', 'pop_shadow')
 
-        for i, line in enumerate(wrapped_lines):
-            # Get line width for centering
+        # Render based on effect type
+        if effect == 'pop_shadow':
+            self._render_pop_shadow(draw, wrapped_lines, font, text_color, text_style, width, y, line_heights, line_spacing)
+        elif effect == 'neon_glow':
+            img = self._render_neon_glow(img, draw, wrapped_lines, font, text_color, text_style, width, y, line_heights, line_spacing)
+        elif effect == 'double_stroke':
+            self._render_double_stroke(draw, wrapped_lines, font, text_color, text_style, width, y, line_heights, line_spacing)
+        elif effect == '3d_stack':
+            self._render_3d_stack(draw, wrapped_lines, font, text_color, text_style, width, y, line_heights, line_spacing)
+        else:
+            # Default: simple outline
+            self._render_simple_outline(draw, wrapped_lines, font, text_color, text_style, width, y, line_heights, line_spacing)
+
+        # Save to temp file
+        temp_path = tempfile.mktemp(suffix='.png')
+        img.save(temp_path, 'PNG')
+
+        logger.info(f"Rendered hook text with style '{text_style_key}', effect '{effect}'")
+        return temp_path
+
+    def _render_pop_shadow(self, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
+        """Render text with pop shadow effect (yellow/colored drop shadow)."""
+        shadow_color = self._hex_to_rgb(style.get('shadow_color', '#FFE135'))
+        shadow_offset = style.get('shadow_offset', (8, 8))
+        outline_color = self._hex_to_rgb(style.get('outline_color', '#000000'))
+        outline_width = style.get('outline_width', 6)
+
+        for i, line in enumerate(lines):
             bbox = draw.textbbox((0, 0), line, font=font)
             line_width = bbox[2] - bbox[0]
             x = (width - line_width) // 2
 
-            # Draw outline (by drawing text multiple times offset)
+            # Draw pop shadow
+            draw.text((x + shadow_offset[0], y + shadow_offset[1]), line, font=font, fill=shadow_color)
+
+            # Draw outline
             for dx in range(-outline_width, outline_width + 1):
                 for dy in range(-outline_width, outline_width + 1):
                     if dx != 0 or dy != 0:
@@ -382,14 +448,133 @@ class HookCoverGenerator:
 
             # Draw main text
             draw.text((x, y), line, font=font, fill=text_color)
-
             y += line_heights[i] + line_spacing
 
-        # Save to temp file
-        temp_path = tempfile.mktemp(suffix='.png')
-        img.save(temp_path, 'PNG')
+    def _render_neon_glow(self, img, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
+        """Render text with neon glow effect."""
+        from PIL import ImageFilter
 
-        return temp_path
+        glow_color = self._hex_to_rgb(style.get('glow_color', '#00FFFF'))
+        glow_blur = style.get('glow_blur', 15)
+        outline_color = self._hex_to_rgb(style.get('outline_color', '#000000'))
+        outline_width = style.get('outline_width', 4)
+
+        # Create glow layer
+        glow_img = Image.new('RGBA', img.size, (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(glow_img)
+
+        temp_y = y
+        for i, line in enumerate(lines):
+            bbox = glow_draw.textbbox((0, 0), line, font=font)
+            line_width = bbox[2] - bbox[0]
+            x = (width - line_width) // 2
+
+            # Draw glow text (thicker for glow effect)
+            for dx in range(-3, 4):
+                for dy in range(-3, 4):
+                    glow_draw.text((x + dx, temp_y + dy), line, font=font, fill=(*glow_color, 255))
+
+            temp_y += line_heights[i] + line_spacing
+
+        # Apply blur to glow
+        glow_img = glow_img.filter(ImageFilter.GaussianBlur(radius=glow_blur))
+
+        # Composite glow onto main image
+        img = Image.alpha_composite(img, glow_img)
+        draw = ImageDraw.Draw(img)
+
+        # Draw outline and main text
+        for i, line in enumerate(lines):
+            bbox = draw.textbbox((0, 0), line, font=font)
+            line_width = bbox[2] - bbox[0]
+            x = (width - line_width) // 2
+
+            for dx in range(-outline_width, outline_width + 1):
+                for dy in range(-outline_width, outline_width + 1):
+                    if dx != 0 or dy != 0:
+                        draw.text((x + dx, y + dy), line, font=font, fill=outline_color)
+
+            draw.text((x, y), line, font=font, fill=text_color)
+            y += line_heights[i] + line_spacing
+
+        return img
+
+    def _render_double_stroke(self, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
+        """Render text with double stroke effect."""
+        outer_stroke_color = self._hex_to_rgb(style.get('outer_stroke_color', '#000000'))
+        outer_stroke_width = style.get('outer_stroke_width', 8)
+        inner_stroke_color = self._hex_to_rgb(style.get('inner_stroke_color', '#FFFFFF'))
+        inner_stroke_width = style.get('inner_stroke_width', 2)
+
+        for i, line in enumerate(lines):
+            bbox = draw.textbbox((0, 0), line, font=font)
+            line_width = bbox[2] - bbox[0]
+            x = (width - line_width) // 2
+
+            # Draw outer stroke
+            for dx in range(-outer_stroke_width, outer_stroke_width + 1):
+                for dy in range(-outer_stroke_width, outer_stroke_width + 1):
+                    if dx != 0 or dy != 0:
+                        draw.text((x + dx, y + dy), line, font=font, fill=outer_stroke_color)
+
+            # Draw inner stroke
+            for dx in range(-inner_stroke_width, inner_stroke_width + 1):
+                for dy in range(-inner_stroke_width, inner_stroke_width + 1):
+                    if dx != 0 or dy != 0:
+                        draw.text((x + dx, y + dy), line, font=font, fill=inner_stroke_color)
+
+            # Draw main text
+            draw.text((x, y), line, font=font, fill=text_color)
+            y += line_heights[i] + line_spacing
+
+    def _render_3d_stack(self, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
+        """Render text with 3D stacked shadow effect."""
+        shadow_layers = style.get('shadow_layers', [
+            {"offset": (3, 3), "color": "#333333"},
+            {"offset": (6, 6), "color": "#555555"},
+            {"offset": (9, 9), "color": "#777777"},
+        ])
+        outline_color = self._hex_to_rgb(style.get('outline_color', '#000000'))
+        outline_width = style.get('outline_width', 3)
+
+        for i, line in enumerate(lines):
+            bbox = draw.textbbox((0, 0), line, font=font)
+            line_width = bbox[2] - bbox[0]
+            x = (width - line_width) // 2
+
+            # Draw shadow layers (back to front)
+            for layer in reversed(shadow_layers):
+                offset = layer.get('offset', (3, 3))
+                color = self._hex_to_rgb(layer.get('color', '#555555'))
+                draw.text((x + offset[0], y + offset[1]), line, font=font, fill=color)
+
+            # Draw outline
+            for dx in range(-outline_width, outline_width + 1):
+                for dy in range(-outline_width, outline_width + 1):
+                    if dx != 0 or dy != 0:
+                        draw.text((x + dx, y + dy), line, font=font, fill=outline_color)
+
+            # Draw main text
+            draw.text((x, y), line, font=font, fill=text_color)
+            y += line_heights[i] + line_spacing
+
+    def _render_simple_outline(self, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
+        """Render text with simple outline (fallback)."""
+        outline_color = self._hex_to_rgb(style.get('outline_color', '#000000'))
+        outline_width = style.get('outline_width', 5)
+
+        for i, line in enumerate(lines):
+            bbox = draw.textbbox((0, 0), line, font=font)
+            line_width = bbox[2] - bbox[0]
+            x = (width - line_width) // 2
+
+            for dx in range(-outline_width, outline_width + 1):
+                for dy in range(-outline_width, outline_width + 1):
+                    if dx != 0 or dy != 0:
+                        draw.text((x + dx, y + dy), line, font=font, fill=outline_color)
+
+            draw.text((x, y), line, font=font, fill=text_color)
+            y += line_heights[i] + line_spacing
 
     def _hex_to_rgb(self, hex_color: str) -> Tuple[int, int, int]:
         """Convert hex color to RGB tuple."""

@@ -128,7 +128,96 @@ HOOK_COVER_CONFIG = {
     "max_words": 10,                  # Maximum words in hook text
     "font_size": 90,                  # Base font size
     "text_animation": "fade_in",      # Subtle fade animation
-    "font_family": "Impact",          # Bold, attention-grabbing font
+    "font_family": "Impact",          # Bold, attention-grabbing font (legacy, use HOOK_TEXT_STYLE)
+}
+
+# Active Hook Text Style - change this to switch presets
+# Options: "viral_pop", "neon_energy", "clean_pro", "cinematic"
+HOOK_TEXT_STYLE = "viral_pop"
+
+# Hook Text Style Presets - Viral TikTok/Shorts styles
+HOOK_TEXT_STYLE_PRESETS = {
+    "viral_pop": {
+        "name": "Viral Pop",
+        "description": "Classic TikTok hook - bold, pop shadow, high energy",
+        "font_family": "Bangers",
+        "font_paths": [
+            "C:/Windows/Fonts/Bangers-Regular.ttf",
+            "assets/fonts/Bangers-Regular.ttf",
+        ],
+        "font_size": 95,
+        "text_color": "#FFFFFF",
+        "text_transform": "uppercase",
+        "effect": "pop_shadow",
+        "shadow_color": "#FFE135",      # Yellow pop shadow
+        "shadow_offset": (8, 8),
+        "outline_color": "#000000",
+        "outline_width": 6,
+        "overlay_opacity": 0.3,         # Darken background 30%
+        "animation": "pop_in",
+    },
+    "neon_energy": {
+        "name": "Neon Energy",
+        "description": "Gaming/night vibe - cyan glow effect",
+        "font_family": "Fredoka One",
+        "font_paths": [
+            "C:/Windows/Fonts/FredokaOne-Regular.ttf",
+            "assets/fonts/FredokaOne-Regular.ttf",
+        ],
+        "font_size": 90,
+        "text_color": "#FFFFFF",
+        "text_transform": "none",
+        "effect": "neon_glow",
+        "glow_color": "#00FFFF",        # Cyan glow
+        "glow_blur": 15,
+        "outline_color": "#000000",
+        "outline_width": 4,
+        "overlay_opacity": 0.4,         # Darken background 40%
+        "animation": "fade_in",
+    },
+    "clean_pro": {
+        "name": "Clean Pro",
+        "description": "Professional look - double stroke, versatile",
+        "font_family": "Poppins",
+        "font_paths": [
+            "C:/Windows/Fonts/Poppins-Black.ttf",
+            "assets/fonts/Poppins-Black.ttf",
+            "C:/Windows/Fonts/Poppins-Bold.ttf",
+        ],
+        "font_size": 88,
+        "text_color": "#FFFFFF",
+        "text_transform": "title",
+        "effect": "double_stroke",
+        "inner_stroke_color": "#FFFFFF",
+        "inner_stroke_width": 2,
+        "outer_stroke_color": "#000000",
+        "outer_stroke_width": 8,
+        "overlay_opacity": 0.2,         # Light darken 20%
+        "animation": "slide_up",
+    },
+    "cinematic": {
+        "name": "Cinematic",
+        "description": "Premium trailer look - 3D stack shadow",
+        "font_family": "Oswald",
+        "font_paths": [
+            "C:/Windows/Fonts/Oswald-Bold.ttf",
+            "assets/fonts/Oswald-Bold.ttf",
+            "C:/Windows/Fonts/Oswald-Regular.ttf",
+        ],
+        "font_size": 92,
+        "text_color": "#FFFFFF",
+        "text_transform": "uppercase",
+        "effect": "3d_stack",
+        "shadow_layers": [
+            {"offset": (3, 3), "color": "#333333"},
+            {"offset": (6, 6), "color": "#555555"},
+            {"offset": (9, 9), "color": "#777777"},
+        ],
+        "outline_color": "#000000",
+        "outline_width": 3,
+        "overlay_opacity": 0.5,         # Strong vignette 50%
+        "animation": "typewriter",
+    },
 }
 
 # Hook Type Styling
@@ -244,18 +333,19 @@ HORMOZI_CAPTION_STYLE = {
 # Caption positioning per reframe mode
 # For 1080x1920 (9:16) video:
 # - margin_v is distance from bottom edge when alignment=2
+# - 65% from top = 35% from bottom = 672px margin_v
 CAPTION_POSITION_BY_MODE = {
     "scale_to_fit": {
         "alignment": 2,              # Bottom-center
-        "margin_v": 350,             # ~18% from bottom (leaves room for face in center)
+        "margin_v": 672,             # 65% from top (35% from bottom)
     },
     "crop": {
         "alignment": 2,              # Bottom-center
-        "margin_v": 200,             # ~10% from bottom (face usually visible, caption lower)
+        "margin_v": 672,             # 65% from top (35% from bottom)
     },
     "default": {
         "alignment": 2,              # Bottom-center
-        "margin_v": 280,             # ~15% from bottom (balanced default)
+        "margin_v": 672,             # 65% from top (35% from bottom)
     },
 }
 
