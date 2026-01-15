@@ -926,14 +926,15 @@ def process_clip_with_dynamic_crop(
     clip['files'] = {'9:16': reframed_path}
     logger.info(f"Clip {clip_id}: Reframed to 9:16 with captions")
 
-    # Step 7: Generate hook cover with crop_x
+    # Step 7: Generate hook cover with crop_x (optimized: use reframed clip)
     cover_path = hook_cover_generator.generate_cover(
         video_path=video_path,
         clip_metadata=clip,
         output_dir=covers_dir,
         job_id=job_id,
         crop_x=first_crop_x,
-        video_width=video_width
+        video_width=video_width,
+        reframed_clip_path=reframed_path
     )
     clip['cover_path'] = cover_path
     logger.info(f"Clip {clip_id}: Generated hook cover with crop_x={first_crop_x}")
@@ -1012,12 +1013,13 @@ def process_clip_with_scale_to_fit(
 
     clip['files'] = {'9:16': reframed_path}
 
-    # Generate hook cover (no crop_x for scale mode)
+    # Generate hook cover (optimized: use reframed clip)
     cover_path = hook_cover_generator.generate_cover(
         video_path=video_path,
         clip_metadata=clip,
         output_dir=covers_dir,
-        job_id=job_id
+        job_id=job_id,
+        reframed_clip_path=reframed_path
     )
     clip['cover_path'] = cover_path
 

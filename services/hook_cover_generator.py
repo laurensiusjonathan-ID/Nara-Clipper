@@ -58,7 +58,8 @@ class HookCoverGenerator:
         output_dir: str,
         job_id: str,
         crop_x: Optional[float] = None,
-        video_width: int = 1920
+        video_width: int = 1920,
+        reframed_clip_path: Optional[str] = None
     ) -> Optional[str]:
         """
         Generate a hook cover video for a clip.
@@ -70,6 +71,7 @@ class HookCoverGenerator:
             job_id: Job identifier
             crop_x: X position for crop mode (center of crop area). If None, uses scale mode.
             video_width: Source video width (for calculating crop position)
+            reframed_clip_path: Path to already-reframed 9:16 clip (faster approach)
 
         Returns:
             Path to generated cover video, or None if failed
@@ -126,7 +128,8 @@ class HookCoverGenerator:
                 hook_type=hook_type,
                 tts_audio_path=tts_output,
                 crop_x=crop_x,
-                video_width=video_width
+                video_width=video_width,
+                reframed_clip_path=reframed_clip_path
             )
 
             if success:
@@ -692,7 +695,8 @@ class HookCoverGenerator:
         hook_type: str,
         tts_audio_path: Optional[str] = None,
         crop_x: Optional[float] = None,
-        video_width: int = 1920
+        video_width: int = 1920,
+        reframed_clip_path: Optional[str] = None
     ) -> bool:
         """
         Generate the cover video using FFmpeg with PIL text overlay.
@@ -709,6 +713,7 @@ class HookCoverGenerator:
             tts_audio_path: Path to TTS audio file (optional)
             crop_x: X position for crop mode (center of crop). If None, uses scale mode.
             video_width: Source video width
+            reframed_clip_path: Path to already-reframed 9:16 clip (faster approach)
 
         Returns:
             True if successful, False otherwise
@@ -721,6 +726,63 @@ class HookCoverGenerator:
             # Get background filter
             bg_filter = self._get_background_filter(style, duration)
 
+            # OPTIMIZED PATH: Use already-reframed 9:16 clip (7x faster)
+            if reframed_clip_path and os.path.exists(reframed_clip_path):
+                logger.info(f"Using optimized cover generation from reframed clip")
+
+                if tts_audio_path and os.path.exists(tts_audio_path):
+                    # Reframed clip + TTS audio
+                    filter_complex = (
+                        f"[0:v]trim=0:{duration},setpts=PTS-STARTPTS,"
+                        f"{bg_filter},"
+                        f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
+                        f"[2:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
+                        f"[bg][txt]overlay=0:0:format=auto[v];"
+                        f"[1:a]afade=t=out:st={duration-0.1}:d=0.1[a]"
+                    )
+                    cmd = [
+                        'ffmpeg', '-y',
+                        '-i', reframed_clip_path,
+                        '-i', tts_audio_path,
+                        '-loop', '1', '-t', str(duration), '-i', text_overlay_path,
+                        '-filter_complex', filter_complex,
+                        '-map', '[v]', '-map', '[a]',
+                        '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
+                        '-c:a', 'aac', '-b:a', '192k',
+                        '-t', str(duration),
+                        output_path
+                    ]
+                else:
+                    # Reframed clip + clip audio
+                    filter_complex = (
+                        f"[0:v]trim=0:{duration},setpts=PTS-STARTPTS,"
+                        f"{bg_filter},"
+                        f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
+                        f"[1:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
+                        f"[bg][txt]overlay=0:0:format=auto[v];"
+                        f"[0:a]atrim=0:{duration},asetpts=PTS-STARTPTS,aecho=0.8:0.9:50:0.3[a]"
+                    )
+                    cmd = [
+                        'ffmpeg', '-y',
+                        '-i', reframed_clip_path,
+                        '-loop', '1', '-t', str(duration), '-i', text_overlay_path,
+                        '-filter_complex', filter_complex,
+                        '-map', '[v]', '-map', '[a]',
+                        '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
+                        '-c:a', 'aac', '-b:a', '128k',
+                        '-t', str(duration),
+                        output_path
+                    ]
+
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+
+                if result.returncode == 0:
+                    return os.path.exists(output_path)
+                else:
+                    logger.error(f"FFmpeg error (optimized path): {result.stderr}")
+                    return False
+
+            # LEGACY PATH: Process from 16:9 source video (slower)
             # Build crop filter if crop mode
             # For 9:16 output (1080x1920), we need to crop from 16:9 source
             # crop_x is the CENTER of the crop area

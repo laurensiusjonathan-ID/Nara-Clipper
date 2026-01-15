@@ -6,9 +6,22 @@ Provides logging, file operations, and helper functions
 import os
 import json
 import logging
+import threading
 from datetime import datetime
 from typing import Any, Dict
 import config
+
+# Thread lock for JSON file operations to prevent race conditions
+_json_file_locks: Dict[str, threading.Lock] = {}
+_locks_lock = threading.Lock()
+
+
+def _get_file_lock(filepath: str) -> threading.Lock:
+    """Get or create a lock for a specific file path."""
+    with _locks_lock:
+        if filepath not in _json_file_locks:
+            _json_file_locks[filepath] = threading.Lock()
+        return _json_file_locks[filepath]
 
 def setup_logger(name: str = "video_clipper") -> logging.Logger:
     """
@@ -51,19 +64,22 @@ def setup_logger(name: str = "video_clipper") -> logging.Logger:
 
 def save_json(filepath: str, data: Any) -> None:
     """
-    Save data to JSON file
+    Save data to JSON file (thread-safe)
 
     Args:
         filepath: Path to save JSON file
         data: Data to save (dict, list, etc.)
     """
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    with open(filepath, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    filepath = os.path.abspath(filepath)
+    lock = _get_file_lock(filepath)
+    with lock:
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        with open(filepath, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
 
 def load_json(filepath: str) -> Any:
     """
-    Load data from JSON file
+    Load data from JSON file (thread-safe)
 
     Args:
         filepath: Path to JSON file
@@ -71,8 +87,11 @@ def load_json(filepath: str) -> Any:
     Returns:
         Loaded data
     """
-    with open(filepath, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    filepath = os.path.abspath(filepath)
+    lock = _get_file_lock(filepath)
+    with lock:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            return json.load(f)
 
 def format_duration(seconds: float) -> str:
     """
