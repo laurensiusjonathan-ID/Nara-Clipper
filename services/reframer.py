@@ -461,7 +461,8 @@ class VideoReframer:
     ) -> str:
         """
         Reframe video with dynamic speaker-aware cropping.
-        Uses frame-by-frame processing to follow active speaker.
+        Uses FFmpeg expression-based single-pass processing (fast).
+        Falls back to cv2 frame-by-frame if FFmpeg fails.
 
         Args:
             input_path: Source video path (16:9)
@@ -484,10 +485,27 @@ class VideoReframer:
         logger.info(f"Speaker-aware reframing: {input_path}")
         logger.info(f"Target ratio: {target_ratio}, Keyframes: {len(crop_timeline)}")
 
-        # Get target dimensions
         target_width, target_height = config.VIDEO_FORMATS[target_ratio]
 
-        # Get source video properties
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+        # Try FFmpeg expression approach first (fast, single-pass)
+        success = self._reframe_with_ffmpeg_expression(
+            input_path,
+            output_path,
+            crop_timeline,
+            target_width,
+            target_height,
+            caption_file
+        )
+
+        if success:
+            logger.info(f"Speaker-aware reframing complete (FFmpeg): {output_path}")
+            return output_path
+
+        # Fallback to cv2 frame-by-frame processing (slow but reliable)
+        logger.warning("FFmpeg expression failed, falling back to cv2 processing")
+
         cap = cv2.VideoCapture(input_path)
         source_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         source_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -499,23 +517,19 @@ class VideoReframer:
 
         cap.release()
 
-        # Calculate crop dimensions
         crop_width, crop_height = self._calculate_crop_dimensions(
             source_width, source_height, target_width, target_height
         )
 
-        # Build interpolated X positions for each frame
         frame_x_positions = self._interpolate_crop_positions(
             crop_timeline, clip_duration, fps, source_width, crop_width
         )
 
-        # Use OpenCV for frame-by-frame processing, then mux with audio via FFmpeg
         temp_video = tempfile.NamedTemporaryFile(suffix='.avi', delete=False)
         temp_video_path = temp_video.name
         temp_video.close()
 
         try:
-            # Process video frames
             self._process_frames_with_tracking(
                 input_path,
                 temp_video_path,
@@ -527,20 +541,16 @@ class VideoReframer:
                 fps
             )
 
-            # Mux with original audio using FFmpeg
-            os.makedirs(os.path.dirname(output_path), exist_ok=True)
             self._mux_audio(input_path, temp_video_path, output_path, caption_file)
 
-            logger.info(f"Speaker-aware reframing complete: {output_path}")
+            logger.info(f"Speaker-aware reframing complete (cv2 fallback): {output_path}")
             return output_path
 
         finally:
-            # Cleanup temp files
             try:
                 os.unlink(temp_video_path)
             except:
                 pass
-            # Also cleanup any .avi variants
             try:
                 avi_path = temp_video_path.replace('.avi', '_temp.avi')
                 if os.path.exists(avi_path):
@@ -614,6 +624,109 @@ class VideoReframer:
             return 4 * t * t * t
         else:
             return 1 - pow(-2 * t + 2, 3) / 2
+
+    def _crop_timeline_to_expression(
+        self,
+        crop_timeline: List[Dict],
+        source_width: int,
+        crop_width: int
+    ) -> str:
+        """
+        Convert crop_timeline to FFmpeg expression for crop filter x parameter.
+        Uses nested if() for instant position changes at keyframe times.
+
+        Checks from LATEST time to EARLIEST so the cascade works correctly:
+        if(gte(t,79.96),x19, if(gte(t,77.28),x18, ... if(gte(t,6.76),x1, x0)))
+        """
+        if not crop_timeline:
+            return str((source_width - crop_width) // 2)
+
+        sorted_by_time = sorted(crop_timeline, key=lambda k: k["time"])
+        first_kf = sorted_by_time[0]
+        first_x = int(max(0, min(first_kf["x"] - crop_width / 2, source_width - crop_width)))
+
+        expr = str(first_x)
+
+        for kf in sorted_by_time:
+            if kf["time"] <= 0:
+                continue
+            crop_left = int(max(0, min(kf["x"] - crop_width / 2, source_width - crop_width)))
+            expr = f"if(gte(t\\,{kf['time']:.3f})\\,{crop_left}\\,{expr})"
+
+        return expr
+
+    def _reframe_with_ffmpeg_expression(
+        self,
+        input_path: str,
+        output_path: str,
+        crop_timeline: List[Dict],
+        target_width: int,
+        target_height: int,
+        caption_file: str = None
+    ) -> bool:
+        """
+        Reframe video using FFmpeg expression-based dynamic crop.
+        Single-pass processing - much faster than cv2 frame-by-frame.
+
+        Returns:
+            True if successful, False otherwise
+        """
+        # Get source video properties
+        cap = cv2.VideoCapture(input_path)
+        source_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        source_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cap.release()
+
+        # Calculate crop dimensions (9:16 from 16:9)
+        crop_height = source_height
+        crop_width = int(crop_height * target_width / target_height)
+
+        if crop_width > source_width:
+            crop_width = source_width
+            crop_height = int(crop_width * target_height / target_width)
+
+        crop_top = (source_height - crop_height) // 2
+
+        # Generate expression for x position
+        x_expr = self._crop_timeline_to_expression(crop_timeline, source_width, crop_width)
+
+        logger.info(f"FFmpeg expression length: {len(x_expr)} chars, keyframes: {len(crop_timeline)}")
+
+        # Build filter chain
+        if caption_file and os.path.exists(caption_file):
+            escaped_caption = caption_file.replace("\\", "/").replace(":", "\\:")
+            filter_chain = (
+                f"crop=w={crop_width}:h={crop_height}:x='{x_expr}':y={crop_top},"
+                f"scale={target_width}:{target_height},"
+                f"ass='{escaped_caption}'"
+            )
+        else:
+            filter_chain = (
+                f"crop=w={crop_width}:h={crop_height}:x='{x_expr}':y={crop_top},"
+                f"scale={target_width}:{target_height}"
+            )
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(input_path),
+            "-vf", filter_chain,
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-crf", "23",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            str(output_path)
+        ]
+
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                logger.error(f"FFmpeg expression reframe error: {result.stderr[-500:]}")
+                return False
+            return True
+        except Exception as e:
+            logger.error(f"FFmpeg expression reframe exception: {e}")
+            return False
 
     def _process_frames_with_tracking(
         self,

@@ -48,7 +48,22 @@ FALLBACK_TO_CENTER = True  # Use center position if detection fails
 # Speaker Detection settings
 SPEAKER_DETECTION_ENABLED = True  # Disabled: Need to accept pyannote/speaker-diarization-community-1
 MAX_SPEAKERS = 2  # Optimal for interviews
-DIARIZATION_MODEL = "pyannote/speaker-diarization-3.0"
+
+# GPU acceleration for speaker diarization
+# - GPU ON (True): Uses model 3.1 (7x faster on GPU, optimized embeddings)
+# - GPU OFF (False): Uses model 3.0 (faster on CPU, lighter embeddings)
+# NOTE: Model 3.1 requires accepting license at https://hf.co/pyannote/speaker-diarization-3.1
+DIARIZATION_USE_GPU = False  # True = model 3.1 on GPU (needs 6GB+ VRAM), False = model 3.0 on CPU
+
+# Serialize GPU tasks to prevent memory contention
+# When True: Transcription runs first, then speaker detection (slower but stable)
+# When False: Both run in parallel (faster but may cause GPU OOM on smaller GPUs)
+GPU_SERIALIZE_ANALYSIS = False  # Only needed if DIARIZATION_USE_GPU = True
+
+# Model auto-selected based on GPU setting
+DIARIZATION_MODEL_GPU = "pyannote/speaker-diarization-3.1"  # Optimized for GPU
+DIARIZATION_MODEL_CPU = "pyannote/speaker-diarization-3.0"  # Optimized for CPU
+DIARIZATION_MODEL = DIARIZATION_MODEL_GPU if DIARIZATION_USE_GPU else DIARIZATION_MODEL_CPU
 
 # Video format dimensions
 VIDEO_FORMATS = {

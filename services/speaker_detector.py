@@ -62,13 +62,15 @@ class SpeakerDetector:
                     else:
                         raise
 
-                # Move to GPU if available
+                # Move to GPU if available and enabled
                 import torch
-                if torch.cuda.is_available():
+                if config.DIARIZATION_USE_GPU and torch.cuda.is_available():
                     self.pipeline = self.pipeline.to(torch.device("cuda"))
-                    logger.info("Pyannote model loaded on GPU")
+                    logger.info(f"Pyannote model loaded on GPU (model: {self.model_name})")
                 else:
-                    logger.info("Pyannote model loaded on CPU")
+                    if config.DIARIZATION_USE_GPU and not torch.cuda.is_available():
+                        logger.warning("GPU requested but CUDA not available, using CPU")
+                    logger.info(f"Pyannote model loaded on CPU (model: {self.model_name})")
 
             except Exception as e:
                 logger.error(f"Failed to load Pyannote model: {str(e)}")

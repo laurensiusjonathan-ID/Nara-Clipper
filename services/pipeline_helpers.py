@@ -23,7 +23,11 @@ def run_parallel_analysis(
     update_status_fn
 ) -> Tuple[Dict, Dict, Dict]:
     """
-    Run transcription, face detection, and speaker detection in parallel.
+    Run transcription, face detection, and speaker detection.
+
+    When GPU_SERIALIZE_ANALYSIS is True, GPU-heavy tasks (transcription, speaker detection)
+    run sequentially to prevent GPU memory contention. Face detection runs in parallel
+    since it uses less GPU memory.
 
     Args:
         job_id: Job identifier
@@ -41,34 +45,55 @@ def run_parallel_analysis(
     face_data = {}
     speaker_data = {}
 
-    def transcribe_thread():
+    def transcribe_task():
         nonlocal transcript_data
         update_status_fn(job_id, 'transcribing', 20, 'Transcribing audio...')
         transcript_data = transcribe_service.transcribe(video_path)
         save_json(os.path.join(job_dir, 'transcript.json'), transcript_data)
 
-    def face_thread():
+    def face_task():
         nonlocal face_data
         update_status_fn(job_id, 'detecting_faces', 15, 'Detecting faces...')
         face_data = face_detector.detect_positions(video_path)
         save_json(os.path.join(job_dir, 'face_positions.json'), face_data)
 
-    def speaker_thread():
+    def speaker_task():
         nonlocal speaker_data
         update_status_fn(job_id, 'detecting_speakers', 15, 'Detecting speakers...')
         speaker_data = speaker_detector.detect_speakers(video_path)
         save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
 
-    threads = [
-        threading.Thread(target=transcribe_thread),
-        threading.Thread(target=face_thread),
-        threading.Thread(target=speaker_thread)
-    ]
+    if config.GPU_SERIALIZE_ANALYSIS:
+        # Serialize GPU-heavy tasks to prevent memory contention
+        # Order: Transcription → Speaker Detection (both use GPU heavily)
+        # Face detection runs in parallel with transcription (lighter GPU usage)
+        logger.info("GPU serialization enabled - running transcription first")
 
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+        # Start face detection in background (light GPU usage)
+        face_thread = threading.Thread(target=face_task)
+        face_thread.start()
+
+        # Run transcription (Whisper) - heavy GPU
+        transcribe_task()
+        logger.info("Transcription complete, starting speaker detection")
+
+        # Run speaker detection (Pyannote) - heavy GPU
+        speaker_task()
+
+        # Wait for face detection to complete
+        face_thread.join()
+    else:
+        # Original parallel execution
+        threads = [
+            threading.Thread(target=transcribe_task),
+            threading.Thread(target=face_task),
+            threading.Thread(target=speaker_task)
+        ]
+
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
 
     return transcript_data, face_data, speaker_data
 
