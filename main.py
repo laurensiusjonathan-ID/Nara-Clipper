@@ -79,6 +79,29 @@ def settings_page():
     return render_template('settings.html')
 
 
+@app.route('/api/jobs', methods=['GET'])
+def list_jobs():
+    """List all available jobs with basic metadata."""
+    jobs_list = []
+    try:
+        if os.path.exists(config.TEMP_DIR):
+            for job_id in os.listdir(config.TEMP_DIR):
+                job_dir = os.path.join(config.TEMP_DIR, job_id)
+                metadata_path = os.path.join(job_dir, 'metadata.json')
+                if os.path.isdir(job_dir) and os.path.exists(metadata_path):
+                    metadata = load_json(metadata_path)
+                    jobs_list.append({
+                        'job_id': job_id,
+                        'created_at': metadata.get('created_at', ''),
+                        'source': metadata.get('source', '')
+                    })
+        jobs_list.sort(key=lambda x: x['created_at'], reverse=True)
+        return jsonify({'jobs': jobs_list})
+    except Exception as e:
+        logger.error(f"Error listing jobs: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
 @app.route('/api/settings', methods=['GET'])
 def get_settings():
     from services.settings_manager import get_current_settings
@@ -675,6 +698,262 @@ def get_export_status(job_id: str, export_id: str):
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/reprocess')
+def reprocess_page():
+    """Serve reprocess UI page"""
+    return render_template('reprocess.html')
+
+
+@app.route('/api/reprocess/<job_id>/info', methods=['GET'])
+def get_reprocess_info(job_id: str):
+    """
+    Get job info for reprocessing - check what data exists.
+    """
+    job_dir = os.path.join(config.TEMP_DIR, job_id)
+
+    if not os.path.exists(job_dir):
+        return jsonify({'error': 'Job not found'}), 404
+
+    info = {
+        'job_id': job_id,
+        'has_transcript': os.path.exists(os.path.join(job_dir, 'transcript.json')),
+        'has_speaker_data': os.path.exists(os.path.join(job_dir, 'speaker_data.json')),
+        'has_face_data': os.path.exists(os.path.join(job_dir, 'face_positions.json')),
+        'has_clips': os.path.exists(os.path.join(job_dir, 'clips.json')),
+        'has_video': os.path.exists(os.path.join(job_dir, 'video.mp4')),
+        'clips': [],
+        'available_steps': []
+    }
+
+    # Load clips if available
+    clips_path = os.path.join(job_dir, 'clips.json')
+    if info['has_clips']:
+        clips = load_json(clips_path)
+        info['clips'] = [{'clip_id': c['clip_id'], 'text': c.get('text', ''), 'start': c['start'], 'end': c['end']} for c in clips]
+
+    # Determine available steps
+    if info['has_video']:
+        if info['has_transcript'] and info['has_speaker_data']:
+            info['available_steps'].append('compose_clips')  # Scene detection + reframe
+        if info['has_clips']:
+            info['available_steps'].append('compose_single_clip')
+
+    return jsonify(info)
+
+
+@app.route('/api/reprocess/<job_id>', methods=['POST'])
+def reprocess_job(job_id: str):
+    """
+    Reprocess a job with selected steps.
+
+    Request body:
+    {
+        "step": "extract" | "reframe" | "compose" | "all",
+        "clip_ids": [15]
+    }
+
+    Steps:
+    - extract: Extract raw clips from source video
+    - reframe: Scene detection + crop timeline + reframe to 9:16
+    - compose: Add hook cover + compose final clip
+    - all: Run all steps
+    """
+    job_dir = os.path.join(config.TEMP_DIR, job_id)
+
+    if not os.path.exists(job_dir):
+        return jsonify({'error': 'Job not found'}), 404
+
+    data = request.get_json() or {}
+    step = data.get('step', 'all')
+    clip_ids = data.get('clip_ids', [])
+
+    # Start reprocessing in background
+    thread = threading.Thread(
+        target=reprocess_job_background,
+        args=(job_id, step, clip_ids)
+    )
+    thread.start()
+
+    return jsonify({
+        'success': True,
+        'message': f'Started: {step}',
+        'job_id': job_id
+    })
+
+
+def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None):
+    """
+    Background task to reprocess a job using existing data.
+
+    Steps:
+    - extract: Extract raw clips only
+    - reframe: Scene detection + crop timeline + reframe to 9:16
+    - compose: Add hook cover + compose final
+    - all: Run all steps
+    """
+    try:
+        job_dir = os.path.join(config.TEMP_DIR, job_id)
+        video_path = os.path.join(job_dir, 'video.mp4')
+        clips_dir = os.path.join(job_dir, "clips")
+        covers_dir = os.path.join(job_dir, "covers")
+        final_dir = os.path.join(job_dir, "final")
+        os.makedirs(clips_dir, exist_ok=True)
+        os.makedirs(covers_dir, exist_ok=True)
+        os.makedirs(final_dir, exist_ok=True)
+
+        from datetime import datetime
+        started_at = datetime.now()
+
+        logger.info(f"Reprocessing job {job_id}, step: {step}, clips: {clip_ids}")
+
+        # Load existing data
+        transcript_data = load_json(os.path.join(job_dir, 'transcript.json'))
+        speaker_data = load_json(os.path.join(job_dir, 'speaker_data.json'))
+        all_clips = load_json(os.path.join(job_dir, 'clips.json'))
+
+        if not all_clips:
+            logger.error(f"No clips found for job {job_id}")
+            job_manager.force_job_state(job_id, 'FAILED')
+            return
+
+        # Filter clips if specific clip_ids requested
+        clips = [c for c in all_clips if c['clip_id'] in clip_ids] if clip_ids else all_clips
+        logger.info(f"Processing {len(clips)} clips")
+
+        # Get video properties
+        video_duration, video_width, video_fps = get_video_properties(video_path)
+
+        # Force state for reprocessing (bypass normal state machine)
+        job_manager.force_job_state(job_id, 'COMPOSING')
+
+        for i, clip in enumerate(clips):
+            clip_id = clip['clip_id']
+            progress = int((i / len(clips)) * 100)
+            update_progress(job_id, 'COMPOSING', progress, started_at, f'Processing clip {clip_id}...')
+
+            raw_clip_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_raw.mp4")
+            reframed_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_9x16_crop.mp4")
+            caption_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_caption.ass")
+
+            # STEP 1: Extract raw clip
+            if step in ['extract', 'all']:
+                logger.info(f"Clip {clip_id}: Extracting raw clip...")
+                extract_result = clip_extractor.extract_clip(
+                    job_id=job_id,
+                    clip_id=clip_id,
+                    source_video=video_path,
+                    start_time=clip['start'],
+                    end_time=clip['end']
+                )
+                if not extract_result['success']:
+                    logger.error(f"Clip {clip_id}: Extract failed")
+                    continue
+                raw_clip_path = extract_result['output_path']
+                logger.info(f"Clip {clip_id}: Extracted to {raw_clip_path}")
+
+            # STEP 2: Reframe (scene detection + crop + reframe)
+            if step in ['reframe', 'all']:
+                if not os.path.exists(raw_clip_path):
+                    logger.error(f"Clip {clip_id}: Raw clip not found, run extract first")
+                    continue
+
+                logger.info(f"Clip {clip_id}: Detecting scenes...")
+                scenes = face_detector.detect_scene_cuts(raw_clip_path)
+                enhanced_scenes = face_detector.detect_faces_per_scene(raw_clip_path, scenes, samples_per_scene=3)
+
+                # Get clip video width
+                cap = cv2.VideoCapture(raw_clip_path)
+                clip_video_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                cap.release()
+
+                logger.info(f"Clip {clip_id}: Generating crop timeline with speaker data...")
+                matcher = SpeakerFaceMatcher(video_width=clip_video_width)
+                speaker_segments = speaker_data.get('segments', []) if speaker_data else []
+                crop_timeline = matcher.generate_scene_based_crop_timeline(
+                    scenes=enhanced_scenes,
+                    video_width=clip_video_width,
+                    speaker_segments=speaker_segments,
+                    clip_start_time=clip['start']
+                )
+                logger.info(f"Clip {clip_id}: Generated {len(crop_timeline)} keyframes")
+
+                # Generate caption
+                target_width, target_height = config.VIDEO_FORMATS["9:16"]
+                caption_generator.generate_captions(
+                    transcript=transcript_data,
+                    output_path=caption_path,
+                    video_width=target_width,
+                    video_height=target_height,
+                    style=config.CAPTION_STYLE,
+                    clip_start=clip['start'],
+                    clip_end=clip['end'],
+                    reframe_mode="crop"
+                )
+
+                # Reframe with speaker tracking + burn caption
+                logger.info(f"Clip {clip_id}: Reframing to 9:16...")
+                reframer.reframe_with_speaker_tracking(
+                    input_path=raw_clip_path,
+                    output_path=reframed_path,
+                    crop_timeline=crop_timeline,
+                    target_ratio="9:16",
+                    caption_file=caption_path if os.path.exists(caption_path) else None
+                )
+                logger.info(f"Clip {clip_id}: Reframed to {reframed_path}")
+
+                # Generate hook cover
+                first_crop_x = crop_timeline[0]['x'] if crop_timeline else clip_video_width // 2
+                cover_path = hook_cover_generator.generate_cover(
+                    video_path=video_path,
+                    clip_metadata=clip,
+                    output_dir=covers_dir,
+                    job_id=job_id,
+                    crop_x=first_crop_x,
+                    video_width=clip_video_width,
+                    reframed_clip_path=reframed_path
+                )
+                clip['cover_path'] = cover_path
+
+            # STEP 3: Compose final clip
+            if step in ['compose', 'all']:
+                if not os.path.exists(reframed_path):
+                    logger.error(f"Clip {clip_id}: Reframed clip not found, run reframe first")
+                    continue
+
+                logger.info(f"Clip {clip_id}: Composing final clip...")
+                hook_cover_path = clip.get('cover_path')
+                if not hook_cover_path:
+                    hook_cover_path = os.path.join(covers_dir, f"clip_{clip_id:02d}_hook_cover.mp4")
+
+                result = clip_composer.compose_clip(
+                    job_id=job_id,
+                    clip_id=clip_id,
+                    main_clip_path=reframed_path,
+                    hook_cover_path=hook_cover_path if os.path.exists(hook_cover_path) else None,
+                    output_dir=final_dir
+                )
+
+                if result['success']:
+                    clip['final_path'] = result['output_path']
+                    logger.info(f"Clip {clip_id}: Final clip at {result['output_path']}")
+
+        # Save updated clips metadata
+        if step == 'all':
+            final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
+            save_json(os.path.join(job_dir, "final_clips.json"), final_clips)
+
+        # Complete
+        job_manager.force_job_state(job_id, 'COMPLETED')
+        update_progress(job_id, 'COMPLETED', 100, started_at, f'Done: {step}')
+        logger.info(f"Reprocessing complete for job {job_id}, step: {step}")
+
+    except Exception as e:
+        logger.error(f"Error reprocessing job {job_id}: {e}")
+        import traceback
+        traceback.print_exc()
+        job_manager.force_job_state(job_id, 'FAILED')
+
+
 def generate_captions_for_clips(job_id: str, transcript: Dict, clips: list):
     """
     Generate caption files for all detected clips
@@ -804,7 +1083,8 @@ def process_clip_with_dynamic_crop(
     video_path: str,
     transcript_data: Dict,
     job_dir: str,
-    video_width: int
+    video_width: int,
+    speaker_data: Dict = None
 ) -> Dict:
     """
     Process a single clip with scene-based dynamic crop.
@@ -825,6 +1105,7 @@ def process_clip_with_dynamic_crop(
         transcript_data: Full transcript data
         job_dir: Job directory
         video_width: Source video width
+        speaker_data: Speaker diarization data for speaker selection in wide shots
 
     Returns:
         Updated clip dict with paths
@@ -883,9 +1164,12 @@ def process_clip_with_dynamic_crop(
         cap.release()
 
     matcher = SpeakerFaceMatcher(video_width=clip_video_width)
+    speaker_segments = speaker_data.get('segments', []) if speaker_data else []
     crop_timeline = matcher.generate_scene_based_crop_timeline(
         scenes=enhanced_scenes,
-        video_width=clip_video_width
+        video_width=clip_video_width,
+        speaker_segments=speaker_segments,
+        clip_start_time=clip['start']
     )
     logger.info(f"Clip {clip_id}: Generated {len(crop_timeline)} crop keyframes")
 
@@ -1032,7 +1316,8 @@ def process_all_clips(
     video_path: str,
     transcript_data: Dict,
     job_dir: str,
-    video_width: int
+    video_width: int,
+    speaker_data: Dict = None
 ) -> List[Dict]:
     """
     Process all clips with appropriate reframe mode.
@@ -1044,6 +1329,7 @@ def process_all_clips(
         transcript_data: Full transcript
         job_dir: Job directory
         video_width: Source video width
+        speaker_data: Speaker diarization data for speaker selection in wide shots
 
     Returns:
         List of processed clips with updated paths
@@ -1060,7 +1346,8 @@ def process_all_clips(
                 video_path=video_path,
                 transcript_data=transcript_data,
                 job_dir=job_dir,
-                video_width=video_width
+                video_width=video_width,
+                speaker_data=speaker_data
             )
         else:
             processed_clip = process_clip_with_scale_to_fit(
@@ -1184,7 +1471,8 @@ def process_video(job_id: str, video_path: str):
             video_path=video_path,
             transcript_data=transcript_data,
             job_dir=job_dir,
-            video_width=video_width
+            video_width=video_width,
+            speaker_data=speaker_data
         )
 
         update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')

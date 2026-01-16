@@ -394,6 +394,9 @@ class FaceDetector:
 
             face_counts = []
             face_x_positions = []
+            left_face_positions = []
+            right_face_positions = []
+            center_threshold = video_width / 2
 
             for frame_num in sample_frames:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
@@ -409,7 +412,16 @@ class FaceDetector:
                     face_counts.append(num_faces)
 
                     if num_faces > 0:
-                        # Get highest confidence face
+                        # Get all face positions
+                        for i in range(num_faces):
+                            box = boxes.xyxy[i].cpu().numpy()
+                            center_x = (box[0] + box[2]) / 2
+                            if center_x < center_threshold:
+                                left_face_positions.append(center_x)
+                            else:
+                                right_face_positions.append(center_x)
+
+                        # Get highest confidence face for backward compatibility
                         confidences = boxes.conf.cpu().numpy()
                         best_idx = np.argmax(confidences)
                         best_box = boxes.xyxy[best_idx].cpu().numpy()
@@ -422,17 +434,23 @@ class FaceDetector:
             avg_face_count = np.mean(face_counts) if face_counts else 0
             is_wide_shot = avg_face_count >= 1.5  # 1.5+ average = likely 2 faces
 
-            # Determine face X position for this scene
+            # Determine face X positions
             if face_x_positions:
                 face_x = float(np.median(face_x_positions))
             else:
                 face_x = video_width / 2
 
+            # Calculate left and right face positions for wide shots
+            left_face_x = float(np.median(left_face_positions)) if left_face_positions else None
+            right_face_x = float(np.median(right_face_positions)) if right_face_positions else None
+
             enhanced_scene = {
                 **scene,
                 "is_wide_shot": bool(is_wide_shot),
                 "avg_face_count": round(float(avg_face_count), 2),
-                "face_x": float(face_x)
+                "face_x": float(face_x),
+                "left_face_x": left_face_x,
+                "right_face_x": right_face_x
             }
             enhanced_scenes.append(enhanced_scene)
 

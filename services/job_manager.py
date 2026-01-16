@@ -140,6 +140,35 @@ def transition_job_state(job_id: str, new_state: str, error: str = None) -> None
     logger.info(f"Job {job_id} transitioned: {current_state} -> {new_state}")
 
 
+def force_job_state(job_id: str, new_state: str) -> None:
+    """
+    Force job to a specific state without validation.
+    Used for reprocessing jobs that are already COMPLETED/FAILED.
+
+    Args:
+        job_id: Job identifier
+        new_state: Target state
+    """
+    job_dir = get_job_dir(job_id)
+    metadata_path = os.path.join(job_dir, 'metadata.json')
+
+    if not os.path.exists(metadata_path):
+        raise ValueError(f"Job {job_id} not found")
+
+    from utils import load_json
+    metadata = load_json(metadata_path)
+    current_state = metadata.get('state', 'QUEUED')
+
+    updates = {
+        'state': new_state,
+        'message': config.STATUS_MESSAGES.get(new_state, ''),
+        'updated_at': datetime.now().isoformat()
+    }
+
+    update_job_metadata(job_id, updates)
+    logger.info(f"Job {job_id} forced: {current_state} -> {new_state}")
+
+
 def calculate_overall_progress(state: str, phase_progress: int) -> int:
     """
     Calculate overall progress across all phases.

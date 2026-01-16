@@ -55,6 +55,28 @@ header {
     border-color: rgba(255,255,255,0.5);
 }
 
+.header-links {
+    position: absolute;
+    right: 0;
+    display: flex;
+    gap: 0.5rem;
+}
+
+.header-link {
+    color: white;
+    text-decoration: none;
+    font-size: 1rem;
+    padding: 0.5rem 1rem;
+    border: 1px solid rgba(255,255,255,0.3);
+    border-radius: 8px;
+    transition: all 0.2s;
+}
+
+.header-link:hover {
+    background: rgba(255,255,255,0.1);
+    border-color: rgba(255,255,255,0.5);
+}
+
 header h1 {
     font-size: 3em;
     margin-bottom: 10px;

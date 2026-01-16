@@ -677,7 +677,9 @@ class SpeakerFaceMatcher:
     def generate_scene_based_crop_timeline(
         self,
         scenes: List[Dict],
-        video_width: int = 1920
+        video_width: int = 1920,
+        speaker_segments: List[Dict] = None,
+        clip_start_time: float = 0.0
     ) -> List[Dict]:
         """
         Generate crop timeline based on PySceneDetect scene boundaries.
@@ -686,13 +688,15 @@ class SpeakerFaceMatcher:
         detected in the video rather than sparse face sampling.
 
         For each scene:
-        - Wide-shot (2+ faces) → crop to the detected face position (outer speaker)
+        - Wide-shot (2+ faces) → use diarization to find active speaker, crop to their position
         - Close-up (1 face) → crop to detected face position (center on speaker)
 
         Args:
             scenes: Enhanced scene list from detect_faces_per_scene()
-                   Each scene has: start_time, end_time, is_wide_shot, face_x
+                   Each scene has: start_time, end_time, is_wide_shot, face_x, left_face_x, right_face_x
             video_width: Video width in pixels
+            speaker_segments: Speaker diarization segments with start, end, speaker
+            clip_start_time: Start time of clip in original video (for diarization lookup)
 
         Returns:
             List of {time, x, speaker} keyframes with frame-accurate timing
@@ -703,23 +707,28 @@ class SpeakerFaceMatcher:
 
         center = video_width / 2
 
-        # Find distinct speaker clusters from wide-shot scenes
-        wide_shot_face_x = [s["face_x"] for s in scenes if s["is_wide_shot"]]
+        # Collect left and right face positions from all wide-shot scenes
+        all_left_positions = []
+        all_right_positions = []
+        for s in scenes:
+            if s.get("is_wide_shot"):
+                if s.get("left_face_x") is not None:
+                    all_left_positions.append(s["left_face_x"])
+                if s.get("right_face_x") is not None:
+                    all_right_positions.append(s["right_face_x"])
 
-        if wide_shot_face_x:
-            # Cluster the positions to find left/right speakers
-            sorted_x = sorted(wide_shot_face_x)
+        left_cluster = float(np.median(all_left_positions)) if all_left_positions else None
+        right_cluster = float(np.median(all_right_positions)) if all_right_positions else None
 
-            # Find left and right clusters (positions far from center)
-            left_positions = [x for x in sorted_x if x < center - 100]
-            right_positions = [x for x in sorted_x if x > center + 100]
+        logger.info(f"Speaker clusters: left={left_cluster}, right={right_cluster}")
 
-            left_cluster = np.median(left_positions) if left_positions else None
-            right_cluster = np.median(right_positions) if right_positions else None
-
-            logger.info(f"Speaker clusters: left={left_cluster}, right={right_cluster}")
-        else:
-            left_cluster = right_cluster = None
+        # Build speaker-to-position mapping from diarization if available
+        speaker_position_map = {}
+        if speaker_segments and left_cluster is not None and right_cluster is not None:
+            speaker_position_map = self._build_speaker_position_map(
+                speaker_segments, left_cluster, right_cluster, clip_start_time
+            )
+            logger.info(f"Speaker position map: {speaker_position_map}")
 
         logger.info(f"Scene-based timeline: center={center:.0f}")
 
@@ -727,35 +736,42 @@ class SpeakerFaceMatcher:
 
         for scene in scenes:
             if scene["is_wide_shot"]:
-                # Wide-shot: use the face_x from this scene (which speaker is visible)
-                face_x = scene["face_x"]
+                # Wide-shot: use diarization to determine active speaker
+                scene_time = clip_start_time + scene["start_time"]
+                active_speaker = self._get_active_speaker_at_time(scene_time, speaker_segments)
 
-                # Determine which cluster this face belongs to
-                if left_cluster and right_cluster:
-                    dist_to_left = abs(face_x - left_cluster)
-                    dist_to_right = abs(face_x - right_cluster)
-                    target_x = left_cluster if dist_to_left < dist_to_right else right_cluster
-                elif left_cluster:
-                    target_x = left_cluster
-                elif right_cluster:
-                    target_x = right_cluster
+                if active_speaker and active_speaker in speaker_position_map:
+                    target_x = speaker_position_map[active_speaker]
+                    speaker_label = f"wide_shot_{active_speaker}"
+                    logger.info(f"Scene {scene['scene_num']}: {active_speaker} speaking -> x={target_x:.0f}")
                 else:
-                    target_x = face_x  # Fallback to detected position
+                    # Fallback: use left_face_x or right_face_x if available
+                    left_x = scene.get("left_face_x")
+                    right_x = scene.get("right_face_x")
+                    if left_x is not None and right_x is not None:
+                        # Default to left (usually the main speaker/guest)
+                        target_x = left_x
+                    elif left_x is not None:
+                        target_x = left_x
+                    elif right_x is not None:
+                        target_x = right_x
+                    else:
+                        target_x = scene["face_x"]
+                    speaker_label = "wide_shot"
 
-                speaker = "wide_shot"
             else:
                 # Close-up: use detected face position (center on speaker)
                 target_x = scene["face_x"]
-                speaker = "close_up"
+                speaker_label = "close_up"
 
             # Add keyframe at exact scene start
             keyframes.append({
                 "time": scene["start_time"],
                 "x": float(target_x),
-                "speaker": speaker
+                "speaker": speaker_label
             })
 
-            logger.info(f"Scene {scene['scene_num']}: {scene['start_time']:.2f}s x={target_x:.0f} ({speaker})")
+            logger.info(f"Scene {scene['scene_num']}: {scene['start_time']:.2f}s x={target_x:.0f} ({speaker_label})")
 
         # Add final keyframe at last scene end
         if scenes:
@@ -767,3 +783,51 @@ class SpeakerFaceMatcher:
             })
 
         return keyframes
+
+    def _build_speaker_position_map(
+        self,
+        speaker_segments: List[Dict],
+        left_cluster: float,
+        right_cluster: float,
+        clip_start_time: float
+    ) -> Dict[str, float]:
+        """
+        Build mapping from speaker ID to screen position based on speaking time.
+
+        Analyzes which speaker talks more from left vs right position.
+        """
+        speakers = list(set(seg["speaker"] for seg in speaker_segments))
+        if len(speakers) != 2:
+            return {}
+
+        # For 2-speaker setup, assign based on typical interview format:
+        # Speaker 1 (talks more) = usually guest on left
+        # Speaker 2 (talks less) = usually host on right
+        speaker_durations = {s: 0.0 for s in speakers}
+        for seg in speaker_segments:
+            speaker_durations[seg["speaker"]] += seg.get("duration", seg["end"] - seg["start"])
+
+        sorted_speakers = sorted(speakers, key=lambda s: speaker_durations[s], reverse=True)
+        main_speaker = sorted_speakers[0]  # Talks more
+        other_speaker = sorted_speakers[1]  # Talks less
+
+        # Main speaker (talks more) typically on left in Indonesian podcasts
+        return {
+            main_speaker: left_cluster,
+            other_speaker: right_cluster
+        }
+
+    def _get_active_speaker_at_time(
+        self,
+        timestamp: float,
+        speaker_segments: List[Dict]
+    ) -> Optional[str]:
+        """Find which speaker is active at a given timestamp."""
+        if not speaker_segments:
+            return None
+
+        for seg in speaker_segments:
+            if seg["start"] <= timestamp <= seg["end"]:
+                return seg["speaker"]
+
+        return None

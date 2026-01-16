@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reprocess Job - Video Clipper</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+        .reprocess-container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .input-group {
+            margin-bottom: 20px;
+        }
+        .input-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+        }
+        .input-group input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            font-size: 16px;
+        }
+        .jobs-list {
+            background: #fff;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            overflow: hidden;
+            margin-bottom: 20px;
+        }
+        .job-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 16px;
+            border-bottom: 1px solid #eee;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .job-row:last-child {
+            border-bottom: none;
+        }
+        .job-row:hover {
+            background: #f5f5f5;
+        }
+        .job-id {
+            font-family: monospace;
+            font-size: 14px;
+            color: #333;
+        }
+        .job-date {
+            font-size: 13px;
+            color: #666;
+        }
+        .job-arrow {
+            color: #999;
+            font-size: 18px;
+        }
+        .empty-state {
+            padding: 40px;
+            text-align: center;
+            color: #666;
+        }
+        .loading-state {
+            padding: 40px;
+            text-align: center;
+            color: #666;
+        }
+        .btn {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-right: 10px;
+        }
+        .btn-primary {
+            background: #007bff;
+            color: white;
+        }
+        .btn-success {
+            background: #28a745;
+            color: white;
+        }
+        .btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .job-info {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+        .job-info h3 {
+            margin-top: 0;
+        }
+        .status-item {
+            display: flex;
+            align-items: center;
+            margin: 8px 0;
+        }
+        .status-icon {
+            margin-right: 10px;
+            font-size: 18px;
+        }
+        .clip-list {
+            max-height: 400px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            margin: 15px 0;
+        }
+        .clip-item {
+            padding: 12px 15px;
+            border-bottom: 1px solid #eee;
+            display: flex;
+            align-items: center;
+        }
+        .clip-item:last-child {
+            border-bottom: none;
+        }
+        .clip-item input[type="checkbox"] {
+            margin-right: 12px;
+            transform: scale(1.3);
+        }
+        .clip-text {
+            flex: 1;
+        }
+        .clip-time {
+            color: #666;
+            font-size: 14px;
+        }
+        .btn-step {
+            background: #6c757d;
+            color: white;
+        }
+        .btn-step:hover {
+            background: #5a6268;
+        }
+        .progress-section {
+            margin-top: 20px;
+            padding: 20px;
+            background: #e9ecef;
+            border-radius: 8px;
+            display: none;
+        }
+        .progress-bar {
+            height: 20px;
+            background: #ddd;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .progress-fill {
+            height: 100%;
+            background: #28a745;
+            transition: width 0.3s;
+        }
+        .log-output {
+            margin-top: 15px;
+            padding: 10px;
+            background: #1e1e1e;
+            color: #0f0;
+            font-family: monospace;
+            font-size: 12px;
+            max-height: 200px;
+            overflow-y: auto;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="header-nav">
+                <a href="/" class="back-link">← Back to Clipper</a>
+            </div>
+            <h1>Reprocess Job</h1>
+            <p class="subtitle">Re-run processing steps without re-analyzing</p>
+        </header>
+
+        <div class="reprocess-container">
+            <!-- Job List -->
+            <h3>Select a Job</h3>
+            <div id="jobsList" class="jobs-list">
+                <div class="loading-state">Loading jobs...</div>
+            </div>
+
+            <!-- Job Info (hidden until loaded) -->
+            <div id="jobInfo" class="job-info" style="display: none;">
+                <h3>Job Data Status</h3>
+                <div id="dataStatus"></div>
+
+                <h3 style="margin-top: 20px;">Clips</h3>
+                <div>
+                    <label>
+                        <input type="checkbox" id="selectAll" onchange="toggleSelectAll()"> Select All
+                    </label>
+                </div>
+                <div id="clipList" class="clip-list"></div>
+
+                <h3 style="margin-top: 20px;">Actions</h3>
+                <p style="color: #666; margin-bottom: 15px;">Run steps individually or all at once</p>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                    <button class="btn btn-step" id="extractBtn" onclick="runStep('extract')">
+                        1. Extract Clips
+                    </button>
+                    <button class="btn btn-step" id="reframeBtn" onclick="runStep('reframe')">
+                        2. Reframe (9:16)
+                    </button>
+                    <button class="btn btn-step" id="composeBtn" onclick="runStep('compose')">
+                        3. Compose Final
+                    </button>
+                    <button class="btn btn-success" id="allBtn" onclick="runStep('all')">
+                        Run All Steps
+                    </button>
+                </div>
+            </div>
+
+            <!-- Progress Section -->
+            <div id="progressSection" class="progress-section">
+                <h3>Processing...</h3>
+                <div class="progress-bar">
+                    <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <p id="progressText">Starting...</p>
+                <div id="logOutput" class="log-output"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentJobId = null;
+        let clips = [];
+        let pollInterval = null;
+
+        // Load jobs list on page load
+        document.addEventListener('DOMContentLoaded', loadJobsList);
+
+        async function loadJobsList() {
+            try {
+                const response = await fetch('/api/jobs');
+                const data = await response.json();
+
+                if (data.error) {
+                    document.getElementById('jobsList').innerHTML =
+                        '<div class="empty-state">Error loading jobs</div>';
+                    return;
+                }
+
+                const jobs = data.jobs || [];
+                if (jobs.length === 0) {
+                    document.getElementById('jobsList').innerHTML =
+                        '<div class="empty-state">No jobs found</div>';
+                    return;
+                }
+
+                let html = '';
+                for (const job of jobs) {
+                    const date = new Date(job.created_at);
+                    const dateStr = date.toLocaleDateString('id-ID') + ' ' +
+                                   date.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'});
+                    const shortId = job.job_id.substring(0, 8) + '...';
+                    html += `
+                        <div class="job-row" onclick="loadJobInfo('${job.job_id}')">
+                            <span class="job-id">${shortId}</span>
+                            <span class="job-date">${dateStr}</span>
+                            <span class="job-arrow">→</span>
+                        </div>
+                    `;
+                }
+                document.getElementById('jobsList').innerHTML = html;
+
+            } catch (err) {
+                document.getElementById('jobsList').innerHTML =
+                    '<div class="empty-state">Failed to load jobs</div>';
+            }
+        }
+
+        async function loadJobInfo(jobId) {
+            if (!jobId) {
+                alert('No job ID provided');
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/reprocess/${jobId}/info`);
+                const data = await response.json();
+
+                if (data.error) {
+                    alert('Error: ' + data.error);
+                    return;
+                }
+
+                currentJobId = jobId;
+                clips = data.clips || [];
+                displayJobInfo(data);
+
+            } catch (err) {
+                alert('Failed to load job: ' + err.message);
+            }
+        }
+
+        function displayJobInfo(data) {
+            // Show status
+            const statusHtml = `
+                <div class="status-item">
+                    <span class="status-icon">${data.has_video ? '✅' : '❌'}</span>
+                    <span>Video file</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-icon">${data.has_transcript ? '✅' : '❌'}</span>
+                    <span>Transcript</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-icon">${data.has_speaker_data ? '✅' : '❌'}</span>
+                    <span>Speaker diarization</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-icon">${data.has_face_data ? '✅' : '❌'}</span>
+                    <span>Face positions</span>
+                </div>
+                <div class="status-item">
+                    <span class="status-icon">${data.has_clips ? '✅' : '❌'}</span>
+                    <span>Clips (${data.clips.length} clips)</span>
+                </div>
+            `;
+            document.getElementById('dataStatus').innerHTML = statusHtml;
+
+            // Show clips
+            let clipsHtml = '';
+            for (const clip of data.clips) {
+                const startMin = Math.floor(clip.start / 60);
+                const startSec = Math.floor(clip.start % 60);
+                const endMin = Math.floor(clip.end / 60);
+                const endSec = Math.floor(clip.end % 60);
+                clipsHtml += `
+                    <div class="clip-item">
+                        <input type="checkbox" class="clip-checkbox" value="${clip.clip_id}">
+                        <span class="clip-text">
+                            <strong>Clip ${clip.clip_id}</strong>: ${clip.text || 'No title'}
+                        </span>
+                        <span class="clip-time">${startMin}:${startSec.toString().padStart(2,'0')} - ${endMin}:${endSec.toString().padStart(2,'0')}</span>
+                    </div>
+                `;
+            }
+            document.getElementById('clipList').innerHTML = clipsHtml || '<p>No clips found</p>';
+
+            document.getElementById('jobInfo').style.display = 'block';
+        }
+
+        function toggleSelectAll() {
+            const checked = document.getElementById('selectAll').checked;
+            document.querySelectorAll('.clip-checkbox').forEach(cb => cb.checked = checked);
+        }
+
+        async function runStep(step) {
+            const selectedClips = [];
+            document.querySelectorAll('.clip-checkbox:checked').forEach(cb => {
+                selectedClips.push(parseInt(cb.value));
+            });
+
+            if (selectedClips.length === 0) {
+                alert('Please select at least one clip');
+                return;
+            }
+
+            // Disable all buttons
+            document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = true);
+            document.getElementById('progressSection').style.display = 'block';
+            document.getElementById('logOutput').innerHTML = '';
+
+            const stepNames = {
+                'extract': 'Extract Clips',
+                'reframe': 'Reframe (9:16)',
+                'compose': 'Compose Final',
+                'all': 'All Steps'
+            };
+            addLog(`Starting: ${stepNames[step]} for clips ${selectedClips.join(', ')}`);
+
+            try {
+                const response = await fetch(`/api/reprocess/${currentJobId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        step: step,
+                        clip_ids: selectedClips
+                    })
+                });
+
+                const data = await response.json();
+                addLog('Server: ' + data.message);
+
+                // Start polling for status
+                pollInterval = setInterval(pollStatus, 2000);
+
+            } catch (err) {
+                addLog('Error: ' + err.message);
+                document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+            }
+        }
+
+        async function pollStatus() {
+            try {
+                const response = await fetch(`/api/status/${currentJobId}`);
+                const data = await response.json();
+
+                const progress = data.progress || 0;
+                document.getElementById('progressFill').style.width = progress + '%';
+                document.getElementById('progressText').textContent =
+                    `${data.status} - ${progress}% ${data.current_action || ''}`;
+
+                addLog(`[${data.status}] ${progress}% - ${data.current_action || ''}`);
+
+                if (data.status === 'COMPLETED' || data.status === 'FAILED') {
+                    clearInterval(pollInterval);
+                    document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+
+                    if (data.status === 'COMPLETED') {
+                        addLog('Done!');
+                        alert('Processing complete!');
+                    } else {
+                        addLog('Failed');
+                    }
+                }
+
+            } catch (err) {
+                addLog('Poll error: ' + err.message);
+            }
+        }
+
+        function addLog(message) {
+            const logDiv = document.getElementById('logOutput');
+            const time = new Date().toLocaleTimeString();
+            logDiv.innerHTML += `[${time}] ${message}\n`;
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+    </script>
+</body>
+</html>
