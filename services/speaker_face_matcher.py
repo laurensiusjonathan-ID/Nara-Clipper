@@ -687,7 +687,7 @@ class SpeakerFaceMatcher:
 
         For each scene:
         - Wide-shot (2+ faces) → crop to the detected face position (outer speaker)
-        - Close-up (1 face) → use video center (no crop offset)
+        - Close-up (1 face) → crop to detected face position (center on speaker)
 
         Args:
             scenes: Enhanced scene list from detect_faces_per_scene()
@@ -744,8 +744,8 @@ class SpeakerFaceMatcher:
 
                 speaker = "wide_shot"
             else:
-                # Close-up: use video center (show as-is)
-                target_x = center
+                # Close-up: use detected face position (center on speaker)
+                target_x = scene["face_x"]
                 speaker = "close_up"
 
             # Add keyframe at exact scene start

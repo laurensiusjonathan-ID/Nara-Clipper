@@ -232,10 +232,10 @@ class VideoReframer:
                 logger.info(f"Using outer cluster x={face_center_x:.0f} (avoiding blank center)")
             else:
                 # Majority of frames have 1 face = close-up / single speaker
-                # Use video center (no zoom/pan needed)
-                face_center_x = source_width / 2
+                # Use detected face position (center on speaker)
+                face_center_x = face_positions.get("average_center_x", source_width / 2)
                 logger.info(f"Close-up/single speaker detected ({(1-wide_shot_ratio)*100:.0f}% close-up frames)")
-                logger.info(f"Using video center (no zoom)")
+                logger.info(f"Using detected face position x={face_center_x:.0f}")
 
             face_center_y = face_positions.get("average_center_y", source_height / 2)
 
