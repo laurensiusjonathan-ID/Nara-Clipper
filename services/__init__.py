@@ -7,7 +7,8 @@ from services.ffmpeg_utils import (
     escape_ffmpeg_path,
     build_crop_scale_filter,
     build_scale_to_fit_filter,
-    get_video_info
+    get_video_info,
+    build_source_overlay_filter
 )
 from services.pipeline_helpers import (
     run_parallel_analysis,
@@ -27,6 +28,7 @@ __all__ = [
     'build_crop_scale_filter',
     'build_scale_to_fit_filter',
     'get_video_info',
+    'build_source_overlay_filter',
     'run_parallel_analysis',
     'get_video_properties',
     'ensure_video_in_job_dir',

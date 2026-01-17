@@ -193,13 +193,22 @@ def upload_video():
                 os.remove(video_path)
             return jsonify({'error': 'Invalid video format'}), 400
 
+        # Get source channel from form data (optional)
+        source_channel = request.form.get('source_channel', '')
+
         # Create job
         jobs[job_id] = {
             'status': 'uploaded',
             'video_path': video_path,
             'progress': 0,
-            'message': 'Video uploaded successfully'
+            'message': 'Video uploaded successfully',
+            'source_channel': source_channel
         }
+
+        # Save source_channel to job metadata
+        if source_channel:
+            job_manager.update_job_metadata(job_id, {'source_channel': source_channel})
+            logger.info(f"Source channel: {source_channel}")
 
         # Start processing in background
         thread = threading.Thread(target=process_video, args=(job_id, video_path))
@@ -801,6 +810,10 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         os.makedirs(covers_dir, exist_ok=True)
         os.makedirs(final_dir, exist_ok=True)
 
+        # Register job in memory for status polling
+        if job_id not in jobs:
+            jobs[job_id] = {'state': 'COMPOSING', 'message': 'Reprocessing...'}
+
         from datetime import datetime
         started_at = datetime.now()
 
@@ -810,6 +823,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         transcript_data = load_json(os.path.join(job_dir, 'transcript.json'))
         speaker_data = load_json(os.path.join(job_dir, 'speaker_data.json'))
         all_clips = load_json(os.path.join(job_dir, 'clips.json'))
+        metadata = load_json(os.path.join(job_dir, 'metadata.json'))
+        source_channel = metadata.get('source_channel', '') if metadata else ''
 
         if not all_clips:
             logger.error(f"No clips found for job {job_id}")
@@ -857,9 +872,18 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     logger.error(f"Clip {clip_id}: Raw clip not found, run extract first")
                     continue
 
-                logger.info(f"Clip {clip_id}: Detecting scenes...")
-                scenes = face_detector.detect_scene_cuts(raw_clip_path)
-                enhanced_scenes = face_detector.detect_faces_per_scene(raw_clip_path, scenes, samples_per_scene=3)
+                # Try to load cached enhanced_scenes, fallback to YOLO if not available
+                scenes_cache_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_scenes.json")
+                enhanced_scenes = load_json(scenes_cache_path)
+
+                if enhanced_scenes:
+                    logger.info(f"Clip {clip_id}: Loaded {len(enhanced_scenes)} scenes from cache (skipping YOLO)")
+                else:
+                    logger.info(f"Clip {clip_id}: No cache found, running scene detection + YOLO...")
+                    scenes = face_detector.detect_scene_cuts(raw_clip_path)
+                    enhanced_scenes = face_detector.detect_faces_per_scene(raw_clip_path, scenes, samples_per_scene=3)
+                    # Save for future reprocess
+                    save_json(enhanced_scenes, scenes_cache_path)
 
                 # Get clip video width
                 cap = cv2.VideoCapture(raw_clip_path)
@@ -897,7 +921,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     output_path=reframed_path,
                     crop_timeline=crop_timeline,
                     target_ratio="9:16",
-                    caption_file=caption_path if os.path.exists(caption_path) else None
+                    caption_file=caption_path if os.path.exists(caption_path) else None,
+                    source_channel=source_channel
                 )
                 logger.info(f"Clip {clip_id}: Reframed to {reframed_path}")
 
@@ -910,7 +935,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     job_id=job_id,
                     crop_x=first_crop_x,
                     video_width=clip_video_width,
-                    reframed_clip_path=reframed_path
+                    reframed_clip_path=reframed_path,
+                    source_channel=source_channel
                 )
                 clip['cover_path'] = cover_path
 
@@ -1084,7 +1110,8 @@ def process_clip_with_dynamic_crop(
     transcript_data: Dict,
     job_dir: str,
     video_width: int,
-    speaker_data: Dict = None
+    speaker_data: Dict = None,
+    source_channel: str = ""
 ) -> Dict:
     """
     Process a single clip with scene-based dynamic crop.
@@ -1106,6 +1133,7 @@ def process_clip_with_dynamic_crop(
         job_dir: Job directory
         video_width: Source video width
         speaker_data: Speaker diarization data for speaker selection in wide shots
+        source_channel: Source channel name for overlay
 
     Returns:
         Updated clip dict with paths
@@ -1148,6 +1176,10 @@ def process_clip_with_dynamic_crop(
 
     wide_count = sum(1 for s in enhanced_scenes if s.get("is_wide_shot", False))
     logger.info(f"Clip {clip_id}: {wide_count} wide-shots, {len(enhanced_scenes) - wide_count} close-ups")
+
+    # Cache enhanced_scenes for reprocess (skip YOLO next time)
+    scenes_cache_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_scenes.json")
+    save_json(enhanced_scenes, scenes_cache_path)
 
     # Step 4: Generate scene-based crop timeline
     cap = cv2.VideoCapture(raw_clip_path)
@@ -1204,7 +1236,8 @@ def process_clip_with_dynamic_crop(
         target_ratio="9:16",
         clip_start=0.0,
         clip_duration=clip_duration,
-        caption_file=caption_path
+        caption_file=caption_path,
+        source_channel=source_channel
     )
 
     clip['files'] = {'9:16': reframed_path}
@@ -1218,7 +1251,8 @@ def process_clip_with_dynamic_crop(
         job_id=job_id,
         crop_x=first_crop_x,
         video_width=video_width,
-        reframed_clip_path=reframed_path
+        reframed_clip_path=reframed_path,
+        source_channel=source_channel
     )
     clip['cover_path'] = cover_path
     logger.info(f"Clip {clip_id}: Generated hook cover with crop_x={first_crop_x}")
@@ -1231,7 +1265,8 @@ def process_clip_with_scale_to_fit(
     clip: Dict,
     video_path: str,
     transcript_data: Dict,
-    job_dir: str
+    job_dir: str,
+    source_channel: str = ""
 ) -> Dict:
     """
     Process a single clip with scale-to-fit mode (blurred background).
@@ -1242,6 +1277,7 @@ def process_clip_with_scale_to_fit(
         video_path: Path to source video
         transcript_data: Full transcript data
         job_dir: Job directory
+        source_channel: Source channel name for overlay
 
     Returns:
         Updated clip dict with paths
@@ -1292,7 +1328,8 @@ def process_clip_with_scale_to_fit(
         input_path=raw_clip_path,
         output_path=reframed_path,
         target_ratio="9:16",
-        caption_file=caption_path
+        caption_file=caption_path,
+        source_channel=source_channel
     )
 
     clip['files'] = {'9:16': reframed_path}
@@ -1303,7 +1340,8 @@ def process_clip_with_scale_to_fit(
         clip_metadata=clip,
         output_dir=covers_dir,
         job_id=job_id,
-        reframed_clip_path=reframed_path
+        reframed_clip_path=reframed_path,
+        source_channel=source_channel
     )
     clip['cover_path'] = cover_path
 
@@ -1317,7 +1355,8 @@ def process_all_clips(
     transcript_data: Dict,
     job_dir: str,
     video_width: int,
-    speaker_data: Dict = None
+    speaker_data: Dict = None,
+    source_channel: str = ""
 ) -> List[Dict]:
     """
     Process all clips with appropriate reframe mode.
@@ -1330,6 +1369,7 @@ def process_all_clips(
         job_dir: Job directory
         video_width: Source video width
         speaker_data: Speaker diarization data for speaker selection in wide shots
+        source_channel: Source channel name for overlay
 
     Returns:
         List of processed clips with updated paths
@@ -1347,7 +1387,8 @@ def process_all_clips(
                 transcript_data=transcript_data,
                 job_dir=job_dir,
                 video_width=video_width,
-                speaker_data=speaker_data
+                speaker_data=speaker_data,
+                source_channel=source_channel
             )
         else:
             processed_clip = process_clip_with_scale_to_fit(
@@ -1355,7 +1396,8 @@ def process_all_clips(
                 clip=clip,
                 video_path=video_path,
                 transcript_data=transcript_data,
-                job_dir=job_dir
+                job_dir=job_dir,
+                source_channel=source_channel
             )
 
         processed_clips.append(processed_clip)
@@ -1384,11 +1426,20 @@ def download_and_process(job_id: str, url: str):
                 'progress': 5
             })
 
+        # Get video info first (for source channel)
+        video_info = downloader.get_video_info(url)
+        source_channel = video_info.get('uploader', '')
+
         # Download video
         video_path = downloader.download(url, filename=job_id)
 
-        # Update job with video path
+        # Update job with video path and source channel
         jobs[job_id]['video_path'] = video_path
+        jobs[job_id]['source_channel'] = source_channel
+
+        # Save source_channel to job metadata
+        job_manager.update_job_metadata(job_id, {'source_channel': source_channel})
+        logger.info(f"Source channel: {source_channel}")
 
         # Start processing (will transition to TRANSCRIBING)
         process_video(job_id, video_path)
@@ -1420,6 +1471,9 @@ def process_video(job_id: str, video_path: str):
         logger.info(f"Starting processing for job: {job_id}")
         job_dir = os.path.join(config.TEMP_DIR, job_id)
         os.makedirs(job_dir, exist_ok=True)
+
+        # Get source channel from job data
+        source_channel = jobs.get(job_id, {}).get('source_channel', '')
 
         # Store start time for ETA calculation
         from datetime import datetime
@@ -1472,7 +1526,8 @@ def process_video(job_id: str, video_path: str):
             transcript_data=transcript_data,
             job_dir=job_dir,
             video_width=video_width,
-            speaker_data=speaker_data
+            speaker_data=speaker_data,
+            source_channel=source_channel
         )
 
         update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')

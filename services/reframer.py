@@ -17,6 +17,7 @@ import tempfile
 import json
 import config
 from utils import logger
+from services.ffmpeg_utils import build_source_overlay_filter
 
 class VideoReframer:
     """Service for reframing videos to different aspect ratios with face centering"""
@@ -30,7 +31,8 @@ class VideoReframer:
         input_path: str,
         output_path: str,
         target_ratio: str = "9:16",
-        caption_file: str = None
+        caption_file: str = None,
+        source_channel: str = None
     ) -> str:
         """
         Reframe video using scale-to-fit with blurred background.
@@ -40,12 +42,14 @@ class VideoReframer:
         - Blurred, scaled version of video as background
         - Sharp, scaled video centered on top
         - Optional caption overlay
+        - Optional source channel overlay
 
         Args:
             input_path: Source video path
             output_path: Output video path
             target_ratio: Target aspect ratio ("9:16", "4:5", "1:1")
             caption_file: Optional path to ASS subtitle file for captions
+            source_channel: Optional source channel name for overlay
 
         Returns:
             Path to reframed video
@@ -66,11 +70,17 @@ class VideoReframer:
         # Ensure output directory exists
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
+        # Build source overlay filter if channel provided
+        source_filter = ""
+        if source_channel:
+            source_filter = "," + build_source_overlay_filter(source_channel, target_height)
+
         # FFmpeg filter for scale-to-fit with blur background
         # 1. Create blurred background scaled to fill target
         # 2. Scale original to fit within target (maintaining aspect ratio)
         # 3. Overlay centered original on blurred background
         # 4. Optionally burn in captions
+        # 5. Optionally add source channel overlay
         # Build filter with PTS reset to fix A/V sync issues
         # setpts=PTS-STARTPTS ensures video starts at 0
         if caption_file and os.path.exists(caption_file):
@@ -80,7 +90,7 @@ class VideoReframer:
                 f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
                 f"crop={target_width}:{target_height},boxblur=20:5[bg];"
                 f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{escaped_caption}'[outv];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{escaped_caption}'{source_filter}[outv];"
                 f"[0:a]asetpts=PTS-STARTPTS[outa]"
             )
         else:
@@ -88,7 +98,7 @@ class VideoReframer:
                 f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
                 f"crop={target_width}:{target_height},boxblur=20:5[bg];"
                 f"[0:v]setpts=PTS-STARTPTS,scale={target_width}:{target_height}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=(W-w)/2:(H-h)/2[outv];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2{source_filter}[outv];"
                 f"[0:a]asetpts=PTS-STARTPTS[outa]"
             )
 
@@ -162,7 +172,8 @@ class VideoReframer:
         output_path: str,
         face_positions: Dict,
         target_ratio: str = "9:16",
-        caption_file: str = None
+        caption_file: str = None,
+        source_channel: str = None
     ) -> str:
         """
         Reframe video from 16:9 to target aspect ratio with face centering
@@ -174,6 +185,7 @@ class VideoReframer:
             face_positions: Face position data from FaceDetector
             target_ratio: Target aspect ratio ("9:16", "4:5", "1:1")
             caption_file: Optional path to ASS subtitle file for captions
+            source_channel: Optional source channel name for overlay
 
         Returns:
             Path to reframed video
@@ -293,6 +305,11 @@ class VideoReframer:
             # Escape path for FFmpeg (Windows paths need special handling)
             escaped_caption = caption_file.replace("\\", "/").replace(":", "\\:")
             vf_filter += f",ass='{escaped_caption}'"
+
+        # Add source channel overlay if provided
+        if source_channel:
+            source_filter = build_source_overlay_filter(source_channel, target_height)
+            vf_filter += f",{source_filter}"
 
         # FFmpeg command with crop and scale filters (PRESERVES AUDIO!)
         cmd = [
@@ -457,7 +474,8 @@ class VideoReframer:
         target_ratio: str = "9:16",
         clip_start: float = 0.0,
         clip_duration: float = None,
-        caption_file: str = None
+        caption_file: str = None,
+        source_channel: str = None
     ) -> str:
         """
         Reframe video with dynamic speaker-aware cropping.
@@ -472,6 +490,7 @@ class VideoReframer:
             clip_start: Start time of clip in source video
             clip_duration: Duration of clip
             caption_file: Optional path to ASS subtitle file for captions
+            source_channel: Optional source channel name for overlay
 
         Returns:
             Path to reframed video
@@ -496,7 +515,8 @@ class VideoReframer:
             crop_timeline,
             target_width,
             target_height,
-            caption_file
+            caption_file,
+            source_channel
         )
 
         if success:
@@ -541,7 +561,7 @@ class VideoReframer:
                 fps
             )
 
-            self._mux_audio(input_path, temp_video_path, output_path, caption_file)
+            self._mux_audio(input_path, temp_video_path, output_path, caption_file, source_channel)
 
             logger.info(f"Speaker-aware reframing complete (cv2 fallback): {output_path}")
             return output_path
@@ -662,7 +682,8 @@ class VideoReframer:
         crop_timeline: List[Dict],
         target_width: int,
         target_height: int,
-        caption_file: str = None
+        caption_file: str = None,
+        source_channel: str = None
     ) -> bool:
         """
         Reframe video using FFmpeg expression-based dynamic crop.
@@ -692,18 +713,23 @@ class VideoReframer:
 
         logger.info(f"FFmpeg expression length: {len(x_expr)} chars, keyframes: {len(crop_timeline)}")
 
+        # Build source overlay filter if channel provided
+        source_filter = ""
+        if source_channel:
+            source_filter = "," + build_source_overlay_filter(source_channel, target_height)
+
         # Build filter chain
         if caption_file and os.path.exists(caption_file):
             escaped_caption = caption_file.replace("\\", "/").replace(":", "\\:")
             filter_chain = (
                 f"crop=w={crop_width}:h={crop_height}:x='{x_expr}':y={crop_top},"
                 f"scale={target_width}:{target_height},"
-                f"ass='{escaped_caption}'"
+                f"ass='{escaped_caption}'{source_filter}"
             )
         else:
             filter_chain = (
                 f"crop=w={crop_width}:h={crop_height}:x='{x_expr}':y={crop_top},"
-                f"scale={target_width}:{target_height}"
+                f"scale={target_width}:{target_height}{source_filter}"
             )
 
         cmd = [
@@ -828,23 +854,26 @@ class VideoReframer:
         original_video: str,
         processed_video: str,
         output_path: str,
-        caption_file: str = None
+        caption_file: str = None,
+        source_channel: str = None
     ) -> None:
         """
         Mux audio from original video with processed video.
         Ensures proper audio-video synchronization.
-        Optionally burns in captions.
+        Optionally burns in captions and source channel overlay.
 
         Args:
             original_video: Original video with audio
             processed_video: Processed video without audio
             output_path: Final output path
             caption_file: Optional path to ASS subtitle file for captions
+            source_channel: Optional source channel name for overlay
         """
         # Get video properties for sync
         cap = cv2.VideoCapture(processed_video)
         processed_fps = cap.get(cv2.CAP_PROP_FPS)
         processed_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        processed_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         cap.release()
 
         cap = cv2.VideoCapture(original_video)
@@ -856,6 +885,11 @@ class VideoReframer:
 
         logger.info(f"Muxing: processed={processed_frames}f@{processed_fps:.2f}fps ({processed_duration:.2f}s), original={original_duration:.2f}s")
 
+        # Build source overlay filter if channel provided
+        source_filter = ""
+        if source_channel:
+            source_filter = "," + build_source_overlay_filter(source_channel, processed_height)
+
         # Build FFmpeg command
         if caption_file and os.path.exists(caption_file):
             # With caption: apply ass filter to video before encoding
@@ -866,7 +900,24 @@ class VideoReframer:
                 "ffmpeg",
                 "-i", processed_video,     # Video input (no audio)
                 "-i", original_video,      # Audio source
-                "-vf", f"ass='{escaped_caption}'",  # Burn in captions
+                "-vf", f"ass='{escaped_caption}'{source_filter}",  # Burn in captions + source
+                "-c:v", "libx264",
+                "-preset", "fast",
+                "-crf", "23",
+                "-c:a", "copy",  # Copy audio to prevent desync
+                "-map", "0:v:0",           # Video from first input
+                "-map", "1:a:0",           # Audio from second input
+                "-t", str(processed_duration),  # Limit to processed video duration
+                "-y",
+                output_path
+            ]
+        elif source_channel:
+            # With source channel only
+            cmd = [
+                "ffmpeg",
+                "-i", processed_video,     # Video input (no audio)
+                "-i", original_video,      # Audio source
+                "-vf", build_source_overlay_filter(source_channel, processed_height),
                 "-c:v", "libx264",
                 "-preset", "fast",
                 "-crf", "23",

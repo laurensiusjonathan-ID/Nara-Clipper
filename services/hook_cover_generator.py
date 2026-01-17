@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 from utils import logger
 import config
+from services.ffmpeg_utils import build_source_overlay_filter
 
 
 # Voice presets with more expressive prosody settings
@@ -59,7 +60,8 @@ class HookCoverGenerator:
         job_id: str,
         crop_x: Optional[float] = None,
         video_width: int = 1920,
-        reframed_clip_path: Optional[str] = None
+        reframed_clip_path: Optional[str] = None,
+        source_channel: Optional[str] = None
     ) -> Optional[str]:
         """
         Generate a hook cover video for a clip.
@@ -72,6 +74,7 @@ class HookCoverGenerator:
             crop_x: X position for crop mode (center of crop area). If None, uses scale mode.
             video_width: Source video width (for calculating crop position)
             reframed_clip_path: Path to already-reframed 9:16 clip (faster approach)
+            source_channel: Optional source channel name for overlay
 
         Returns:
             Path to generated cover video, or None if failed
@@ -129,7 +132,8 @@ class HookCoverGenerator:
                 tts_audio_path=tts_output,
                 crop_x=crop_x,
                 video_width=video_width,
-                reframed_clip_path=reframed_clip_path
+                reframed_clip_path=reframed_clip_path,
+                source_channel=source_channel
             )
 
             if success:
@@ -425,8 +429,11 @@ class HookCoverGenerator:
         temp_path = tempfile.mktemp(suffix='.png')
         img.save(temp_path, 'PNG')
 
+        # Calculate text bottom position for source overlay positioning
+        text_bottom_y = y + total_height
+
         logger.info(f"Rendered hook text with style '{text_style_key}', effect '{effect}'")
-        return temp_path
+        return temp_path, text_bottom_y
 
     def _render_pop_shadow(self, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
         """Render text with pop shadow effect (yellow/colored drop shadow)."""
@@ -696,7 +703,8 @@ class HookCoverGenerator:
         tts_audio_path: Optional[str] = None,
         crop_x: Optional[float] = None,
         video_width: int = 1920,
-        reframed_clip_path: Optional[str] = None
+        reframed_clip_path: Optional[str] = None,
+        source_channel: Optional[str] = None
     ) -> bool:
         """
         Generate the cover video using FFmpeg with PIL text overlay.
@@ -714,6 +722,7 @@ class HookCoverGenerator:
             crop_x: X position for crop mode (center of crop). If None, uses scale mode.
             video_width: Source video width
             reframed_clip_path: Path to already-reframed 9:16 clip (faster approach)
+            source_channel: Optional source channel name for overlay
 
         Returns:
             True if successful, False otherwise
@@ -721,10 +730,18 @@ class HookCoverGenerator:
         text_overlay_path = None
         try:
             # Render text to PNG image using PIL (stable multiline/Unicode support)
-            text_overlay_path = self._render_text_to_image(text, style)
+            text_overlay_path, text_bottom_y = self._render_text_to_image(text, style)
 
             # Get background filter
             bg_filter = self._get_background_filter(style, duration)
+
+            # Build source overlay filter if channel provided (position right below hook text)
+            source_filter = ""
+            if source_channel:
+                # Position source 40px below the hook text bottom
+                source_y_from_top = text_bottom_y + 40
+                source_y_from_bottom = 1920 - source_y_from_top
+                source_filter = "," + build_source_overlay_filter(source_channel, 1920, font_size=36, y_offset=source_y_from_bottom)
 
             # OPTIMIZED PATH: Use already-reframed 9:16 clip (7x faster)
             if reframed_clip_path and os.path.exists(reframed_clip_path):
@@ -737,7 +754,7 @@ class HookCoverGenerator:
                         f"{bg_filter},"
                         f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
                         f"[2:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
-                        f"[bg][txt]overlay=0:0:format=auto[v];"
+                        f"[bg][txt]overlay=0:0:format=auto{source_filter}[v];"
                         f"[1:a]afade=t=out:st={duration-0.1}:d=0.1[a]"
                     )
                     cmd = [
@@ -759,7 +776,7 @@ class HookCoverGenerator:
                         f"{bg_filter},"
                         f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
                         f"[1:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
-                        f"[bg][txt]overlay=0:0:format=auto[v];"
+                        f"[bg][txt]overlay=0:0:format=auto{source_filter}[v];"
                         f"[0:a]atrim=0:{duration},asetpts=PTS-STARTPTS,aecho=0.8:0.9:50:0.3[a]"
                     )
                     cmd = [
@@ -820,7 +837,7 @@ class HookCoverGenerator:
                     f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
                     f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
                     f"[2:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
-                    f"[bg][txt]overlay=0:0:format=auto[v];"
+                    f"[bg][txt]overlay=0:0:format=auto{source_filter}[v];"
                     f"[1:a]afade=t=out:st={duration-0.1}:d=0.1[a]"
                 )
 
@@ -850,7 +867,7 @@ class HookCoverGenerator:
                     f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
                     f"zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25[bg];"
                     f"[1:v]scale=1080:1920,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[txt];"
-                    f"[bg][txt]overlay=0:0:format=auto[v];"
+                    f"[bg][txt]overlay=0:0:format=auto{source_filter}[v];"
                     f"[0:a]atrim=start={start_time}:duration={duration},asetpts=PTS-STARTPTS,"
                     f"aecho=0.8:0.9:50:0.3[a]"
                 )

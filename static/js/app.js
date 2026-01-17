@@ -93,13 +93,16 @@ function switchTab(tab) {
     }
 }
 
+// Global variable to store selected file
+let selectedFile = null;
+
 // Setup file upload
 function setupFileUpload() {
     const fileInput = document.getElementById('fileInput');
     fileInput.addEventListener('change', function(e) {
         const file = e.target.files[0];
         if (file) {
-            uploadFile(file);
+            selectFile(file);
         }
     });
 }
@@ -124,9 +127,44 @@ function setupDragAndDrop() {
 
         const files = e.dataTransfer.files;
         if (files.length > 0) {
-            uploadFile(files[0]);
+            selectFile(files[0]);
         }
     });
+}
+
+// Select file (don't process yet)
+function selectFile(file) {
+    console.log('Selected file:', file.name);
+
+    // Client-side validation
+    const validationError = validateVideoFile(file);
+    if (validationError) {
+        alert('Validation error: ' + validationError);
+        return;
+    }
+
+    // Store file for later processing
+    selectedFile = file;
+
+    // Update UI to show selected file
+    document.getElementById('uploadPlaceholder').style.display = 'none';
+    document.getElementById('uploadReady').style.display = 'block';
+    document.getElementById('selectedFileName').textContent = file.name;
+    document.getElementById('processButtonArea').style.display = 'block';
+}
+
+// Start processing (called when user clicks Process button)
+async function startProcessing() {
+    if (!selectedFile) {
+        alert('Please select a file first');
+        return;
+    }
+
+    // Disable button
+    document.getElementById('processBtn').disabled = true;
+    document.getElementById('processBtn').textContent = 'Uploading...';
+
+    await uploadFile(selectedFile);
 }
 
 // Upload file
@@ -142,6 +180,12 @@ async function uploadFile(file) {
 
     const formData = new FormData();
     formData.append('video', file);
+
+    // Add source channel if provided
+    const sourceChannel = document.getElementById('sourceChannelInput')?.value || '';
+    if (sourceChannel) {
+        formData.append('source_channel', sourceChannel);
+    }
 
     try {
         showSection('progressSection');
@@ -1337,6 +1381,7 @@ function showSection(sectionId) {
 // Reset UI
 function resetUI() {
     currentJobId = null;
+    selectedFile = null;
     if (statusCheckInterval) {
         clearInterval(statusCheckInterval);
     }
@@ -1345,6 +1390,20 @@ function resetUI() {
     sections.forEach(id => {
         document.getElementById(id).style.display = 'none';
     });
+
+    // Reset file upload UI
+    const uploadPlaceholder = document.getElementById('uploadPlaceholder');
+    const uploadReady = document.getElementById('uploadReady');
+    const processButtonArea = document.getElementById('processButtonArea');
+    const processBtn = document.getElementById('processBtn');
+
+    if (uploadPlaceholder) uploadPlaceholder.style.display = 'block';
+    if (uploadReady) uploadReady.style.display = 'none';
+    if (processButtonArea) processButtonArea.style.display = 'none';
+    if (processBtn) {
+        processBtn.disabled = false;
+        processBtn.textContent = '🚀 Start Processing';
+    }
 
     updateProgress(0, 'Idle');
 }

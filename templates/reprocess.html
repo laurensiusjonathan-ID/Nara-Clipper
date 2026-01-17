@@ -408,20 +408,30 @@
         async function pollStatus() {
             try {
                 const response = await fetch(`/api/status/${currentJobId}`);
+
+                // Stop polling if job not found
+                if (!response.ok) {
+                    clearInterval(pollInterval);
+                    addLog('Job completed or not found, stopped polling');
+                    document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+                    return;
+                }
+
                 const data = await response.json();
 
-                const progress = data.progress || 0;
+                const progress = data.overall_progress || data.progress || 0;
                 document.getElementById('progressFill').style.width = progress + '%';
                 document.getElementById('progressText').textContent =
-                    `${data.status} - ${progress}% ${data.current_action || ''}`;
+                    `${data.state || data.status} - ${progress}% ${data.message || data.current_action || ''}`;
 
-                addLog(`[${data.status}] ${progress}% - ${data.current_action || ''}`);
+                addLog(`[${data.state || data.status}] ${progress}% - ${data.message || ''}`);
 
-                if (data.status === 'COMPLETED' || data.status === 'FAILED') {
+                if (data.state === 'COMPLETED' || data.state === 'FAILED' ||
+                    data.status === 'COMPLETED' || data.status === 'FAILED') {
                     clearInterval(pollInterval);
                     document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
 
-                    if (data.status === 'COMPLETED') {
+                    if (data.state === 'COMPLETED' || data.status === 'COMPLETED') {
                         addLog('Done!');
                         alert('Processing complete!');
                     } else {
@@ -430,7 +440,9 @@
                 }
 
             } catch (err) {
-                addLog('Poll error: ' + err.message);
+                clearInterval(pollInterval);
+                addLog('Poll error: ' + err.message + ' - stopped polling');
+                document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
             }
         }
 

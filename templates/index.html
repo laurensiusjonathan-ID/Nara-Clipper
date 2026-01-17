@@ -37,12 +37,23 @@
                 <div class="tab-content active" id="fileTab">
                     <div class="upload-area" id="uploadArea">
                         <input type="file" id="fileInput" accept="video/*" style="display: none;">
-                        <div class="upload-placeholder" onclick="document.getElementById('fileInput').click()">
+                        <div class="upload-placeholder" id="uploadPlaceholder" onclick="document.getElementById('fileInput').click()">
                             <span class="upload-icon">📤</span>
                             <p>Click to select video file</p>
                             <p class="upload-hint">or drag & drop here</p>
                             <p class="upload-formats">Supported: MP4, MOV, AVI, MKV, WebM</p>
                         </div>
+                        <div class="upload-ready" id="uploadReady" style="display: none;">
+                            <span class="upload-icon">✅</span>
+                            <p id="selectedFileName">video.mp4</p>
+                            <p class="upload-hint" onclick="document.getElementById('fileInput').click()" style="cursor: pointer; text-decoration: underline;">Change file</p>
+                        </div>
+                    </div>
+                    <div class="source-input-area" style="margin-top: 12px;">
+                        <input type="text" id="sourceChannelInput" placeholder="Source channel name (optional, e.g. Lex Fridman Podcast)" class="url-input" style="width: 100%;">
+                    </div>
+                    <div class="process-btn-area" id="processButtonArea" style="margin-top: 12px; display: none;">
+                        <button onclick="startProcessing()" class="btn btn-primary" id="processBtn" style="width: 100%; padding: 12px;">🚀 Start Processing</button>
                     </div>
                 </div>
 

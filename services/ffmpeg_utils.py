@@ -184,3 +184,50 @@ def get_video_info(video_path: str) -> Tuple[int, int, float, int]:
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     cap.release()
     return width, height, fps, total_frames
+
+
+def build_source_overlay_filter(
+    source_channel: str,
+    target_height: int = 1920,
+    opacity: float = 0.6,
+    font_size: int = 24,
+    y_offset: int = None
+) -> str:
+    """
+    Build FFmpeg drawtext filter for source channel overlay.
+    Positioned at bottom center, above safe zone for vertical video.
+
+    Args:
+        source_channel: Channel name to display
+        target_height: Target video height (default 1920 for 9:16)
+        opacity: Text opacity 0-1 (default 0.6 for subtle)
+        font_size: Font size in pixels
+        y_offset: Custom distance from bottom in pixels (default 384)
+
+    Returns:
+        FFmpeg drawtext filter string
+    """
+    if not source_channel:
+        return ""
+
+    # Escape special characters for FFmpeg (uppercase for style)
+    escaped_channel = source_channel.upper().replace("'", "\\'").replace(":", "\\:")
+
+    # Position: bottom center, y_offset from bottom
+    offset = y_offset if y_offset is not None else 346
+    y_position = target_height - offset
+
+    # Semi-transparent white text with black outline
+    alpha = opacity
+    filter_str = (
+        f"drawtext=text='Source\\: {escaped_channel}':"
+        f"fontfile=/Windows/Fonts/arial.ttf:"
+        f"fontsize={font_size}:"
+        f"fontcolor=white@{alpha}:"
+        f"borderw=2:"
+        f"bordercolor=black@{alpha}:"
+        f"x=(w-text_w)/2:"
+        f"y={y_position}"
+    )
+
+    return filter_str
