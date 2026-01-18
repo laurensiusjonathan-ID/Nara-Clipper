@@ -20,7 +20,9 @@ def run_parallel_analysis(
     transcribe_service,
     face_detector,
     speaker_detector,
-    update_status_fn
+    update_status_fn,
+    whisper_language: str = None,
+    max_speakers: int = None
 ) -> Tuple[Dict, Dict, Dict]:
     """
     Run transcription, face detection, and speaker detection.
@@ -37,6 +39,8 @@ def run_parallel_analysis(
         face_detector: Face detector instance
         speaker_detector: Speaker detector instance
         update_status_fn: Function to update job status
+        whisper_language: Language code for Whisper (optional, per-job override)
+        max_speakers: Max speakers for diarization (optional, per-job override)
 
     Returns:
         Tuple of (transcript_data, face_data, speaker_data)
@@ -48,7 +52,7 @@ def run_parallel_analysis(
     def transcribe_task():
         nonlocal transcript_data
         update_status_fn(job_id, 'transcribing', 20, 'Transcribing audio...')
-        transcript_data = transcribe_service.transcribe(video_path)
+        transcript_data = transcribe_service.transcribe(video_path, language=whisper_language)
         save_json(os.path.join(job_dir, 'transcript.json'), transcript_data)
 
     def face_task():
@@ -60,7 +64,7 @@ def run_parallel_analysis(
     def speaker_task():
         nonlocal speaker_data
         update_status_fn(job_id, 'detecting_speakers', 15, 'Detecting speakers...')
-        speaker_data = speaker_detector.detect_speakers(video_path)
+        speaker_data = speaker_detector.detect_speakers(video_path, max_speakers=max_speakers)
         save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
 
     if config.GPU_SERIALIZE_ANALYSIS:
@@ -213,11 +217,12 @@ def build_final_clip_metadata(
         List of final clip metadata dictionaries
     """
     final_clips = []
+    speaker_segments = (speaker_data or {}).get('segments', [])
     for clip in clips:
         clip_speakers = speaker_detector.get_speakers_for_clip(
             clip['start'],
             clip['end'],
-            speaker_data.get('segments', [])
+            speaker_segments
         )
 
         final_clip = {

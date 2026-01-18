@@ -15,6 +15,17 @@ let isReviewGridExpanded = false;
 const AUTO_SELECT_COUNT = 5;
 let hoverPreviewTimer = null;
 
+// Batch Processing State
+let batchQueue = [];
+let currentBatchId = null;
+let batchStatusInterval = null;
+
+// Default settings for per-video options
+let defaultSettings = {
+    language: 'id',
+    speakers: 2
+};
+
 // Supported video formats and max file size
 const SUPPORTED_FORMATS = ['mp4', 'mov', 'avi', 'mkv', 'webm'];
 const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024; // 5GB
@@ -23,7 +34,23 @@ const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024; // 5GB
 document.addEventListener('DOMContentLoaded', function() {
     setupFileUpload();
     setupDragAndDrop();
+    loadDefaultSettings();
+    clearServerBatchQueue(); // Clear any stale pending URLs from server
 });
+
+/**
+ * Load default settings from server
+ */
+async function loadDefaultSettings() {
+    try {
+        const response = await fetch('/api/settings');
+        const settings = await response.json();
+        defaultSettings.language = settings.WHISPER_LANGUAGE || 'id';
+        defaultSettings.speakers = settings.MAX_SPEAKERS || 2;
+    } catch (error) {
+        console.warn('Could not load default settings, using defaults');
+    }
+}
 
 /**
  * Validate video file format and size (AC1, AC4)
@@ -90,6 +117,80 @@ function switchTab(tab) {
         urlTab.classList.add('active');
         tabButtons[0].classList.remove('active');
         tabButtons[1].classList.add('active');
+    }
+}
+
+// URL Mode switching (Single vs Batch)
+function switchUrlMode(mode) {
+    const singleMode = document.getElementById('singleUrlMode');
+    const batchMode = document.getElementById('batchUrlMode');
+    const singleBtn = document.getElementById('singleModeBtn');
+    const batchBtn = document.getElementById('batchModeBtn');
+
+    if (mode === 'single') {
+        singleMode.style.display = 'block';
+        batchMode.style.display = 'none';
+        singleBtn.classList.add('active');
+        batchBtn.classList.remove('active');
+    } else {
+        singleMode.style.display = 'none';
+        batchMode.style.display = 'block';
+        singleBtn.classList.remove('active');
+        batchBtn.classList.add('active');
+    }
+}
+
+// Handle Enter key in single URL input
+function handleSingleUrlKeypress(event) {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        startSingleUrlProcessing();
+    }
+}
+
+// Start single URL processing (uses original non-batch endpoint)
+async function startSingleUrlProcessing() {
+    const urlInput = document.getElementById('singleUrlInput');
+    const url = urlInput.value.trim();
+
+    const validationError = validateUrl(url);
+    if (validationError) {
+        showNotification(validationError, 'warning');
+        return;
+    }
+
+    const processBtn = document.getElementById('processSingleBtn');
+    processBtn.disabled = true;
+    processBtn.textContent = 'Starting...';
+
+    try {
+        showSection('progressSection');
+        updateProgress(0, 'Starting download...');
+
+        const response = await fetch('/api/download-video', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: url })
+        });
+
+        const data = await response.json();
+
+        if (data.error) {
+            alert('Error: ' + data.error);
+            resetUI();
+            return;
+        }
+
+        currentJobId = data.job_id;
+        startProgressMonitoring();
+
+    } catch (error) {
+        console.error('Single URL processing error:', error);
+        alert('Processing failed: ' + error.message);
+        resetUI();
+    } finally {
+        processBtn.disabled = false;
+        processBtn.textContent = '🚀 Start Processing';
     }
 }
 
@@ -258,6 +359,436 @@ async function downloadFromUrl() {
         alert('Download failed: ' + error.message);
         resetUI();
     }
+}
+
+// ============================================
+// BATCH PROCESSING FUNCTIONS
+// ============================================
+
+/**
+ * Handle Enter key press in URL input
+ */
+function handleUrlKeypress(event) {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        addUrlToBatch();
+    }
+}
+
+/**
+ * Add URL to batch queue
+ */
+async function addUrlToBatch() {
+    const urlInput = document.getElementById('urlInput');
+    const url = urlInput.value.trim();
+
+    // Validate URL
+    const validationError = validateUrl(url);
+    if (validationError) {
+        showNotification(validationError, 'warning');
+        return;
+    }
+
+    try {
+        const response = await fetch('/api/batch/add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: url })
+        });
+
+        const data = await response.json();
+
+        if (data.error) {
+            showNotification(data.error, 'error');
+            return;
+        }
+
+        // Add to local queue (API returns {success, entry, pending_count})
+        batchQueue.push(data.entry);
+
+        // Clear input
+        urlInput.value = '';
+
+        // Update UI
+        renderBatchQueue();
+
+    } catch (error) {
+        console.error('Error adding URL:', error);
+        showNotification('Failed to add URL', 'error');
+    }
+}
+
+/**
+ * Remove URL from batch queue
+ */
+async function removeFromBatch(tempId) {
+    try {
+        const response = await fetch('/api/batch/remove', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ temp_id: tempId })
+        });
+
+        const data = await response.json();
+
+        if (data.success) {
+            // Remove from local queue
+            batchQueue = batchQueue.filter(item => item.temp_id !== tempId);
+            renderBatchQueue();
+        }
+
+    } catch (error) {
+        console.error('Error removing URL:', error);
+    }
+}
+
+/**
+ * Clear all URLs from batch queue
+ */
+async function clearBatchQueue() {
+    try {
+        await fetch('/api/batch/clear', { method: 'POST' });
+        batchQueue = [];
+        renderBatchQueue();
+    } catch (error) {
+        console.error('Error clearing queue:', error);
+    }
+}
+
+/**
+ * Clear server batch queue on page load (silent, no UI update needed)
+ */
+async function clearServerBatchQueue() {
+    try {
+        await fetch('/api/batch/clear', { method: 'POST' });
+        batchQueue = [];
+    } catch (error) {
+        console.error('Error clearing server queue:', error);
+    }
+}
+
+/**
+ * Render batch queue UI
+ */
+function renderBatchQueue() {
+    const queueContainer = document.getElementById('batchQueue');
+    const batchList = document.getElementById('batchList');
+    const batchCount = document.getElementById('batchCount');
+
+    if (batchQueue.length === 0) {
+        queueContainer.style.display = 'none';
+        return;
+    }
+
+    queueContainer.style.display = 'block';
+    batchCount.textContent = `${batchQueue.length} video${batchQueue.length > 1 ? 's' : ''}`;
+
+    batchList.innerHTML = batchQueue.map(item => {
+        const displayUrl = truncateUrl(item.url, 40);
+        const sourceIcon = getSourceIcon(item.url);
+        const lang = item.language || defaultSettings.language;
+        const spk = item.speakers || defaultSettings.speakers;
+
+        return `
+            <div class="batch-item" data-temp-id="${item.temp_id}">
+                <span class="batch-item-icon">${sourceIcon}</span>
+                <span class="batch-item-url" title="${item.url}">${displayUrl}</span>
+                <div class="batch-item-settings">
+                    <div class="batch-item-setting">
+                        <span class="batch-item-setting-icon">🌐</span>
+                        <select class="batch-item-select lang-select" onchange="updateBatchItemSetting('${item.temp_id}', 'language', this.value)">
+                            <option value="id" ${lang === 'id' ? 'selected' : ''}>ID</option>
+                            <option value="en" ${lang === 'en' ? 'selected' : ''}>EN</option>
+                            <option value="ja" ${lang === 'ja' ? 'selected' : ''}>JA</option>
+                            <option value="ko" ${lang === 'ko' ? 'selected' : ''}>KO</option>
+                            <option value="zh" ${lang === 'zh' ? 'selected' : ''}>ZH</option>
+                        </select>
+                    </div>
+                    <div class="batch-item-setting">
+                        <span class="batch-item-setting-icon">👥</span>
+                        <select class="batch-item-select speakers-select" onchange="updateBatchItemSetting('${item.temp_id}', 'speakers', parseInt(this.value))">
+                            <option value="1" ${spk === 1 ? 'selected' : ''}>1</option>
+                            <option value="2" ${spk === 2 ? 'selected' : ''}>2</option>
+                            <option value="3" ${spk === 3 ? 'selected' : ''}>3</option>
+                            <option value="4" ${spk === 4 ? 'selected' : ''}>4</option>
+                            <option value="5" ${spk === 5 ? 'selected' : ''}>5</option>
+                            <option value="6" ${spk === 6 ? 'selected' : ''}>6</option>
+                        </select>
+                    </div>
+                </div>
+                <button class="batch-item-remove" onclick="removeFromBatch('${item.temp_id}')">×</button>
+            </div>
+        `;
+    }).join('');
+}
+
+/**
+ * Update batch item setting
+ */
+function updateBatchItemSetting(tempId, key, value) {
+    const item = batchQueue.find(i => i.temp_id === tempId);
+    if (item) {
+        item[key] = value;
+    }
+}
+
+/**
+ * Truncate URL for display
+ */
+function truncateUrl(url, maxLength) {
+    if (url.length <= maxLength) return url;
+    return url.substring(0, maxLength - 3) + '...';
+}
+
+/**
+ * Get icon based on URL source
+ */
+function getSourceIcon(url) {
+    if (url.includes('youtube.com') || url.includes('youtu.be')) return '🎬';
+    if (url.includes('tiktok.com')) return '📱';
+    if (url.includes('spotify.com')) return '🎧';
+    if (url.includes('instagram.com')) return '📸';
+    return '🔗';
+}
+
+/**
+ * Start batch processing
+ */
+async function startBatchProcessing() {
+    if (batchQueue.length === 0) {
+        showNotification('No URLs in queue', 'warning');
+        return;
+    }
+
+    try {
+        // Disable generate button
+        const generateBtn = document.getElementById('generateBatchBtn');
+        generateBtn.disabled = true;
+        generateBtn.textContent = 'Starting...';
+
+        // Prepare items with their per-video settings
+        const itemsWithSettings = batchQueue.map(item => ({
+            temp_id: item.temp_id,
+            language: item.language || defaultSettings.language,
+            speakers: item.speakers || defaultSettings.speakers
+        }));
+
+        const response = await fetch('/api/batch/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: itemsWithSettings })
+        });
+
+        const data = await response.json();
+
+        if (data.error) {
+            showNotification(data.error, 'error');
+            generateBtn.disabled = false;
+            generateBtn.textContent = '🚀 Generate All';
+            return;
+        }
+
+        currentBatchId = data.batch_id;
+
+        // Clear local queue
+        batchQueue = [];
+        renderBatchQueue();
+
+        // Hide upload section, show batch progress
+        document.getElementById('uploadSection').style.display = 'none';
+        document.getElementById('batchProgressSection').style.display = 'block';
+
+        // Initialize batch progress UI
+        initBatchProgressUI(data.job_ids);
+
+        // Start polling batch status
+        startBatchStatusPolling();
+
+        generateBtn.disabled = false;
+        generateBtn.textContent = '🚀 Generate All';
+
+    } catch (error) {
+        console.error('Error starting batch:', error);
+        showNotification('Failed to start batch processing', 'error');
+
+        const generateBtn = document.getElementById('generateBatchBtn');
+        generateBtn.disabled = false;
+        generateBtn.textContent = '🚀 Generate All';
+    }
+}
+
+/**
+ * Initialize batch progress UI with job list
+ */
+function initBatchProgressUI(jobIds) {
+    const progressList = document.getElementById('batchProgressList');
+
+    progressList.innerHTML = jobIds.map((jobId, index) => `
+        <div class="batch-progress-item" data-job-id="${jobId}">
+            <div class="batch-job-header">
+                <span class="batch-job-number">#${index + 1}</span>
+                <span class="batch-job-id">${jobId}</span>
+                <span class="batch-job-status status-queued">QUEUED</span>
+            </div>
+            <div class="batch-job-info">
+                <span class="batch-job-message">Waiting in queue...</span>
+            </div>
+            <div class="batch-job-progress">
+                <div class="batch-progress-bar">
+                    <div class="batch-progress-fill" style="width: 0%"></div>
+                </div>
+                <span class="batch-progress-percent">0%</span>
+            </div>
+        </div>
+    `).join('');
+}
+
+/**
+ * Start polling batch status
+ */
+function startBatchStatusPolling() {
+    if (batchStatusInterval) {
+        clearInterval(batchStatusInterval);
+    }
+
+    checkBatchStatus();
+    batchStatusInterval = setInterval(checkBatchStatus, 2000);
+}
+
+/**
+ * Check batch status
+ */
+async function checkBatchStatus() {
+    try {
+        const response = await fetch('/api/batch/status');
+        const data = await response.json();
+
+        if (data.status === 'no_batch') {
+            stopBatchStatusPolling();
+            return;
+        }
+
+        // Update job statuses
+        if (data.job_statuses) {
+            data.job_statuses.forEach(updateJobProgressUI);
+        }
+
+        // Check if batch is complete
+        if (data.status === 'COMPLETED') {
+            stopBatchStatusPolling();
+            showBatchComplete(data);
+        }
+
+    } catch (error) {
+        console.error('Error checking batch status:', error);
+    }
+}
+
+/**
+ * Update individual job progress UI
+ */
+function updateJobProgressUI(jobStatus) {
+    const jobElement = document.querySelector(`.batch-progress-item[data-job-id="${jobStatus.job_id}"]`);
+    if (!jobElement) return;
+
+    const statusEl = jobElement.querySelector('.batch-job-status');
+    const messageEl = jobElement.querySelector('.batch-job-message');
+    const progressFill = jobElement.querySelector('.batch-progress-fill');
+    const progressPercent = jobElement.querySelector('.batch-progress-percent');
+
+    // Update status badge
+    const stateClass = `status-${jobStatus.state.toLowerCase()}`;
+    statusEl.className = `batch-job-status ${stateClass}`;
+    statusEl.textContent = jobStatus.state;
+
+    // Update message
+    messageEl.textContent = jobStatus.message || getDefaultMessage(jobStatus.state);
+
+    // Update progress
+    const progress = jobStatus.overall_progress || 0;
+    progressFill.style.width = `${progress}%`;
+    progressPercent.textContent = `${progress}%`;
+
+    // Show source URL if available
+    if (jobStatus.source_url) {
+        const infoEl = jobElement.querySelector('.batch-job-info');
+        if (!infoEl.querySelector('.batch-job-url')) {
+            const urlSpan = document.createElement('span');
+            urlSpan.className = 'batch-job-url';
+            urlSpan.textContent = truncateUrl(jobStatus.source_url, 40);
+            urlSpan.title = jobStatus.source_url;
+            infoEl.insertBefore(urlSpan, infoEl.firstChild);
+        }
+    }
+}
+
+/**
+ * Get default message for state
+ */
+function getDefaultMessage(state) {
+    const messages = {
+        'QUEUED': 'Waiting in queue...',
+        'DOWNLOADING': 'Downloading video...',
+        'TRANSCRIBING': 'Transcribing audio...',
+        'ANALYZING': 'Analyzing content...',
+        'COMPOSING': 'Generating clips...',
+        'COMPLETED': 'Complete!',
+        'FAILED': 'Processing failed'
+    };
+    return messages[state] || state;
+}
+
+/**
+ * Stop polling batch status
+ */
+function stopBatchStatusPolling() {
+    if (batchStatusInterval) {
+        clearInterval(batchStatusInterval);
+        batchStatusInterval = null;
+    }
+}
+
+/**
+ * Show batch completion message
+ */
+function showBatchComplete(batchData) {
+    const summary = batchData.summary || {};
+    const completed = summary.completed || 0;
+    const failed = summary.failed || 0;
+    const total = summary.total || 0;
+
+    showNotification(
+        `Batch complete! ${completed}/${total} successful${failed > 0 ? `, ${failed} failed` : ''}`,
+        failed === 0 ? 'success' : 'warning'
+    );
+
+    // Add "Process More" button
+    const progressSection = document.getElementById('batchProgressSection');
+    const card = progressSection.querySelector('.card');
+
+    if (!card.querySelector('.batch-complete-actions')) {
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'batch-complete-actions';
+        actionsDiv.innerHTML = `
+            <button onclick="returnToUpload()" class="btn btn-primary">
+                📤 Process More Videos
+            </button>
+        `;
+        card.appendChild(actionsDiv);
+    }
+}
+
+/**
+ * Return to upload section
+ */
+function returnToUpload() {
+    document.getElementById('batchProgressSection').style.display = 'none';
+    document.getElementById('uploadSection').style.display = 'block';
+
+    // Reset batch state
+    currentBatchId = null;
+    batchQueue = [];
+    renderBatchQueue();
 }
 
 // Start progress monitoring

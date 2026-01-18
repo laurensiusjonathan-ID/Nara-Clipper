@@ -14,6 +14,11 @@ from utils import logger
 class FaceDetector:
     """Service for detecting faces in videos using YOLOv8"""
 
+    # Minimum face size to filter out logos/thumbnails/PiP windows
+    # Real faces in 1080p video should be at least 100x100 pixels
+    MIN_FACE_WIDTH = 100
+    MIN_FACE_HEIGHT = 100
+
     def __init__(self, model_path: str = None):
         """
         Initialize face detection service
@@ -125,28 +130,38 @@ class FaceDetector:
                             close_up_frames += 1
 
                         if num_faces > 0:
-                            # Get the face with highest confidence
-                            confidences = boxes.conf.cpu().numpy()
-                            best_idx = np.argmax(confidences)
-                            best_box = boxes.xyxy[best_idx].cpu().numpy()
+                            # Filter out small faces (logos, thumbnails, PiP windows)
+                            valid_indices = []
+                            for i in range(num_faces):
+                                box = boxes.xyxy[i].cpu().numpy()
+                                w = box[2] - box[0]
+                                h = box[3] - box[1]
+                                if w >= self.MIN_FACE_WIDTH and h >= self.MIN_FACE_HEIGHT:
+                                    valid_indices.append(i)
 
-                            x1, y1, x2, y2 = best_box
-                            width = x2 - x1
-                            height = y2 - y1
-                            center_x = (x1 + x2) / 2
-                            center_y = (y1 + y2) / 2
+                            if valid_indices:
+                                # Get the valid face with highest confidence
+                                valid_confidences = [boxes.conf[i].cpu().numpy() for i in valid_indices]
+                                best_valid_idx = valid_indices[np.argmax(valid_confidences)]
+                                best_box = boxes.xyxy[best_valid_idx].cpu().numpy()
 
-                            face_positions.append({
-                                "frame": frame_count,
-                                "x": float(x1),
-                                "y": float(y1),
-                                "width": float(width),
-                                "height": float(height),
-                                "center_x": float(center_x),
-                                "center_y": float(center_y),
-                                "confidence": float(confidences[best_idx]),
-                                "num_faces_in_frame": num_faces
-                            })
+                                x1, y1, x2, y2 = best_box
+                                width = x2 - x1
+                                height = y2 - y1
+                                center_x = (x1 + x2) / 2
+                                center_y = (y1 + y2) / 2
+
+                                face_positions.append({
+                                    "frame": frame_count,
+                                    "x": float(x1),
+                                    "y": float(y1),
+                                    "width": float(width),
+                                    "height": float(height),
+                                    "center_x": float(center_x),
+                                    "center_y": float(center_y),
+                                    "confidence": float(valid_confidences[np.argmax(valid_confidences)]),
+                                    "num_faces_in_frame": len(valid_indices)
+                                })
 
                 frame_count += 1
 
@@ -409,24 +424,33 @@ class FaceDetector:
                 if results and len(results) > 0 and results[0].boxes is not None:
                     boxes = results[0].boxes
                     num_faces = len(boxes)
-                    face_counts.append(num_faces)
 
                     if num_faces > 0:
-                        # Get all face positions
+                        # Filter out small faces (logos, thumbnails, PiP windows)
+                        valid_faces = []
                         for i in range(num_faces):
                             box = boxes.xyxy[i].cpu().numpy()
-                            center_x = (box[0] + box[2]) / 2
-                            if center_x < center_threshold:
-                                left_face_positions.append(center_x)
-                            else:
-                                right_face_positions.append(center_x)
+                            w = box[2] - box[0]
+                            h = box[3] - box[1]
+                            if w >= self.MIN_FACE_WIDTH and h >= self.MIN_FACE_HEIGHT:
+                                center_x = (box[0] + box[2]) / 2
+                                conf = boxes.conf[i].cpu().numpy()
+                                valid_faces.append((i, box, center_x, conf))
 
-                        # Get highest confidence face for backward compatibility
-                        confidences = boxes.conf.cpu().numpy()
-                        best_idx = np.argmax(confidences)
-                        best_box = boxes.xyxy[best_idx].cpu().numpy()
-                        center_x = (best_box[0] + best_box[2]) / 2
-                        face_x_positions.append(center_x)
+                        num_valid_faces = len(valid_faces)
+                        face_counts.append(num_valid_faces)
+
+                        if num_valid_faces > 0:
+                            # Classify faces as left or right
+                            for _, box, center_x, _ in valid_faces:
+                                if center_x < center_threshold:
+                                    left_face_positions.append(center_x)
+                                else:
+                                    right_face_positions.append(center_x)
+
+                            # Get highest confidence valid face
+                            best_face = max(valid_faces, key=lambda x: x[3])
+                            face_x_positions.append(best_face[2])
                 else:
                     face_counts.append(0)
 

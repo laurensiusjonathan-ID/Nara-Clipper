@@ -59,11 +59,62 @@
 
                 <!-- URL download tab -->
                 <div class="tab-content" id="urlTab">
-                    <div class="url-input-area">
-                        <input type="text" id="urlInput" placeholder="Paste YouTube, Spotify, or podcast URL here..." class="url-input">
-                        <button onclick="downloadFromUrl()" class="btn btn-primary">Download & Process</button>
+                    <!-- Mode toggle: Single vs Batch -->
+                    <div class="mode-toggle" style="margin-bottom: 12px;">
+                        <button class="mode-btn active" id="singleModeBtn" onclick="switchUrlMode('single')">🎯 Single URL</button>
+                        <button class="mode-btn" id="batchModeBtn" onclick="switchUrlMode('batch')">📦 Batch URLs</button>
                     </div>
-                    <p class="url-hint">Supports: YouTube, Spotify Podcast, TikTok, Dailymotion, and more</p>
+
+                    <!-- Single URL Mode -->
+                    <div class="url-mode-content" id="singleUrlMode">
+                        <div class="single-url-container">
+                            <input type="text" id="singleUrlInput" placeholder="Paste YouTube, Spotify, or podcast URL..." class="url-input" onkeypress="handleSingleUrlKeypress(event)">
+                            <p class="url-hint">Supports: YouTube, Spotify Podcast, TikTok, Dailymotion, and more</p>
+                            <button onclick="startSingleUrlProcessing()" class="btn btn-primary" id="processSingleBtn" style="width: 100%; margin-top: 12px; padding: 12px;">
+                                🚀 Start Processing
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Batch URL Mode -->
+                    <div class="url-mode-content" id="batchUrlMode" style="display: none;">
+                        <div class="batch-input-container">
+                            <div class="batch-input-row">
+                                <input type="text" id="urlInput" placeholder="Paste YouTube, Spotify, or podcast URL..." class="url-input" onkeypress="handleUrlKeypress(event)">
+                                <button onclick="addUrlToBatch()" class="btn btn-add" id="addUrlBtn">
+                                    <span class="btn-icon">+</span> Add
+                                </button>
+                            </div>
+                            <p class="url-hint">Supports: YouTube, Spotify Podcast, TikTok, Dailymotion, and more</p>
+                        </div>
+
+                        <!-- Batch Queue List -->
+                        <div class="batch-queue" id="batchQueue" style="display: none;">
+                            <div class="batch-queue-header">
+                                <h3 class="batch-queue-title">📋 Queue</h3>
+                                <span class="batch-count" id="batchCount">0 videos</span>
+                            </div>
+                            <div class="batch-list" id="batchList">
+                                <!-- Batch items will be inserted here -->
+                            </div>
+                            <div class="batch-actions">
+                                <button onclick="clearBatchQueue()" class="btn btn-secondary btn-sm">Clear All</button>
+                                <button onclick="startBatchProcessing()" class="btn btn-primary btn-generate" id="generateBatchBtn">
+                                    🚀 Generate All
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Batch Progress Section -->
+        <section class="batch-progress-section" id="batchProgressSection" style="display: none;">
+            <div class="card">
+                <h2>⚙️ Batch Processing</h2>
+                <div class="batch-progress-list" id="batchProgressList">
+                    <!-- Batch job progress items will be inserted here -->
                 </div>
             </div>
         </section>

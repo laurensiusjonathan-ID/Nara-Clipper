@@ -41,6 +41,7 @@ from services.pipeline_helpers import (
     determine_reframe_mode,
     build_final_clip_metadata
 )
+from services.batch_manager import batch_manager
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -270,6 +271,136 @@ def download_video():
 
     except Exception as e:
         logger.error(f"Download error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================================
+# BATCH PROCESSING API ENDPOINTS
+# ============================================================
+
+@app.route('/api/batch/add', methods=['POST'])
+def batch_add_url():
+    """Add URL to batch queue."""
+    try:
+        data = request.get_json()
+        url = data.get('url') if data else None
+
+        if not url:
+            return jsonify({'error': 'No URL provided'}), 400
+
+        url_error = validate_url(url)
+        if url_error:
+            return jsonify({'error': url_error}), 400
+
+        result = batch_manager.add_url(url)
+        return jsonify({
+            'success': True,
+            'entry': result,
+            'pending_count': len(batch_manager.get_pending_urls())
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Batch add error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/batch/remove', methods=['POST'])
+def batch_remove_url():
+    """Remove URL from batch queue."""
+    try:
+        data = request.get_json()
+        temp_id = data.get('temp_id') if data else None
+
+        if not temp_id:
+            return jsonify({'error': 'No temp_id provided'}), 400
+
+        removed = batch_manager.remove_url(temp_id)
+        return jsonify({
+            'success': removed,
+            'pending_count': len(batch_manager.get_pending_urls())
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Batch remove error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/batch/pending', methods=['GET'])
+def batch_get_pending():
+    """Get list of pending URLs in batch queue."""
+    try:
+        pending = batch_manager.get_pending_urls()
+        return jsonify({
+            'pending': pending,
+            'count': len(pending),
+            'batch_running': batch_manager.is_batch_running()
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Batch pending error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/batch/clear', methods=['POST'])
+def batch_clear():
+    """Clear all pending URLs."""
+    try:
+        batch_manager.clear_pending()
+        return jsonify({'success': True, 'message': 'Queue cleared'}), 200
+
+    except Exception as e:
+        logger.error(f"Batch clear error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/batch/start', methods=['POST'])
+def batch_start():
+    """Start batch processing."""
+    try:
+        if batch_manager.is_batch_running():
+            return jsonify({'error': 'Batch already running'}), 400
+
+        if not batch_manager.get_pending_urls():
+            return jsonify({'error': 'No URLs in queue'}), 400
+
+        # Get per-item settings from request
+        data = request.get_json() or {}
+        item_settings = data.get('items', [])
+
+        result = batch_manager.start_batch(
+            create_job_func=create_job,
+            download_and_process_func=process_video_batch,  # Use process_video_batch, download handled in batch_manager
+            item_settings=item_settings
+        )
+
+        if 'error' in result:
+            return jsonify(result), 400
+
+        # Register jobs in memory tracker
+        for job_id in result.get('job_ids', []):
+            jobs[job_id] = {
+                'status': 'queued',
+                'progress': 0,
+                'message': 'Waiting in batch queue...'
+            }
+
+        return jsonify(result), 200
+
+    except Exception as e:
+        logger.error(f"Batch start error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/batch/status', methods=['GET'])
+def batch_status():
+    """Get current batch status."""
+    try:
+        batch_id = request.args.get('batch_id')
+        status = batch_manager.get_batch_status(batch_id)
+        return jsonify(status), 200
+
+    except Exception as e:
+        logger.error(f"Batch status error: {e}")
         return jsonify({'error': str(e)}), 500
 
 
@@ -874,7 +1005,9 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
 
                 # Try to load cached enhanced_scenes, fallback to YOLO if not available
                 scenes_cache_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_scenes.json")
-                enhanced_scenes = load_json(scenes_cache_path)
+                enhanced_scenes = None
+                if os.path.exists(scenes_cache_path):
+                    enhanced_scenes = load_json(scenes_cache_path)
 
                 if enhanced_scenes:
                     logger.info(f"Clip {clip_id}: Loaded {len(enhanced_scenes)} scenes from cache (skipping YOLO)")
@@ -883,7 +1016,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     scenes = face_detector.detect_scene_cuts(raw_clip_path)
                     enhanced_scenes = face_detector.detect_faces_per_scene(raw_clip_path, scenes, samples_per_scene=3)
                     # Save for future reprocess
-                    save_json(enhanced_scenes, scenes_cache_path)
+                    save_json(scenes_cache_path, enhanced_scenes)
 
                 # Get clip video width
                 cap = cv2.VideoCapture(raw_clip_path)
@@ -1179,7 +1312,7 @@ def process_clip_with_dynamic_crop(
 
     # Cache enhanced_scenes for reprocess (skip YOLO next time)
     scenes_cache_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_scenes.json")
-    save_json(enhanced_scenes, scenes_cache_path)
+    save_json(scenes_cache_path, enhanced_scenes)
 
     # Step 4: Generate scene-based crop timeline
     cap = cv2.VideoCapture(raw_clip_path)
@@ -1458,6 +1591,267 @@ def download_and_process(job_id: str, url: str):
             })
 
 
+def batch_download_and_process(job_id: str, url: str, gpu_lock_callback=None):
+    """
+    Download and process video for batch mode with GPU lock awareness.
+
+    Args:
+        job_id: Job ID
+        url: Video URL
+        gpu_lock_callback: Callback to release GPU lock after TRANSCRIBING
+    """
+    try:
+        # Update state to DOWNLOADING
+        job_manager.update_job_metadata(job_id, {
+            'state': 'DOWNLOADING',
+            'message': 'Mengunduh video...',
+            'stage_progress': 0
+        })
+
+        if job_id in jobs:
+            jobs[job_id].update({
+                'state': 'DOWNLOADING',
+                'message': 'Mengunduh video...',
+                'progress': 5
+            })
+
+        # Get video info first (for source channel)
+        video_info = downloader.get_video_info(url)
+        source_channel = video_info.get('uploader', '')
+
+        # Download video
+        video_path = downloader.download(url, filename=job_id)
+
+        # Update job with video path and source channel
+        if job_id in jobs:
+            jobs[job_id]['video_path'] = video_path
+            jobs[job_id]['source_channel'] = source_channel
+
+        job_manager.update_job_metadata(job_id, {
+            'source_channel': source_channel,
+            'stage_progress': 100
+        })
+        logger.info(f"Source channel: {source_channel}")
+
+        # Process video with GPU lock callback
+        process_video_batch(job_id, video_path, gpu_lock_callback)
+
+    except Exception as e:
+        logger.error(f"Batch download and process error: {str(e)}")
+
+        try:
+            job_manager.transition_job_state(job_id, 'FAILED', error=str(e))
+        except ValueError:
+            job_manager.update_job_metadata(job_id, {
+                'state': 'FAILED',
+                'error': str(e)
+            })
+
+        if job_id in jobs:
+            jobs[job_id].update({
+                'state': 'FAILED',
+                'message': f'Error: {str(e)}',
+                'error': str(e)
+            })
+
+
+def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
+    """
+    Process video for batch mode with GPU lock release after TRANSCRIBING.
+    Implements stage isolation with try-catch per stage.
+
+    Args:
+        job_id: Job ID
+        video_path: Path to video file
+        gpu_lock_callback: Callback to release GPU lock after TRANSCRIBING
+    """
+    from services.batch_manager import batch_manager
+
+    logger.info(f"Starting batch processing for job: {job_id}")
+    job_dir = os.path.join(config.TEMP_DIR, job_id)
+    os.makedirs(job_dir, exist_ok=True)
+
+    # Get per-job settings from metadata (including source_channel from download)
+    job_metadata = job_manager.get_job_metadata(job_id)
+    source_channel = job_metadata.get('source_channel', jobs.get(job_id, {}).get('source_channel', ''))
+    whisper_language = job_metadata.get('whisper_language')
+    max_speakers = job_metadata.get('max_speakers')
+
+    from datetime import datetime
+    started_at = datetime.now()
+    job_manager.update_job_metadata(job_id, {'started_at': started_at.isoformat()})
+
+    transcript_data = None
+    face_data = None
+    speaker_data = None
+    clips = []
+
+    # ============================================================
+    # Phase 1: TRANSCRIBING (GPU intensive - under lock)
+    # ============================================================
+    try:
+        job_manager.transition_job_state(job_id, 'TRANSCRIBING')
+        update_progress(job_id, 'TRANSCRIBING', 0, started_at)
+
+        transcript_data, face_data, speaker_data = run_parallel_analysis(
+            job_id=job_id,
+            video_path=video_path,
+            job_dir=job_dir,
+            transcribe_service=transcribe_service,
+            face_detector=face_detector,
+            speaker_detector=speaker_detector,
+            update_status_fn=lambda jid, status, prog, msg: update_progress(jid, 'TRANSCRIBING', prog, started_at, msg),
+            whisper_language=whisper_language,
+            max_speakers=max_speakers
+        )
+
+        save_json(os.path.join(job_dir, 'transcript.json'), transcript_data)
+        if speaker_data:
+            save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
+
+        update_progress(job_id, 'TRANSCRIBING', 100, started_at)
+
+    except Exception as e:
+        logger.error(f"Job {job_id} TRANSCRIBING failed: {e}")
+        job_manager.update_job_metadata(job_id, {'state': 'FAILED', 'error': f'Transcribing failed: {e}'})
+        if gpu_lock_callback:
+            gpu_lock_callback(job_id)
+        raise
+
+    # RELEASE GPU LOCK - next job can start TRANSCRIBING now
+    if gpu_lock_callback:
+        gpu_lock_callback(job_id)
+        logger.info(f"Job {job_id}: GPU lock released, continuing with ANALYZING")
+
+    # ============================================================
+    # Phase 2: ANALYZING (with semaphore - max 2 concurrent)
+    # ============================================================
+    try:
+        batch_manager.acquire_analyzing_slot()
+        try:
+            job_manager.transition_job_state(job_id, 'ANALYZING')
+            update_progress(job_id, 'ANALYZING', 0, started_at)
+
+            # get_video_properties returns (duration, width, fps)
+            video_duration, _, _ = get_video_properties(video_path)
+
+            clips = ai_clip_detector.detect_clips(
+                transcript=transcript_data,
+                video_duration_seconds=video_duration,
+                speaker_data=speaker_data
+            )
+
+            save_json(os.path.join(job_dir, 'clips.json'), clips)
+            update_progress(job_id, 'ANALYZING', 100, started_at)
+        finally:
+            batch_manager.release_analyzing_slot()
+
+    except Exception as e:
+        logger.error(f"Job {job_id} ANALYZING failed: {e}")
+        job_manager.update_job_metadata(job_id, {'state': 'FAILED', 'error': f'Analyzing failed: {e}'})
+        raise
+
+    # ============================================================
+    # Phase 3: CLIPPING (prepare video in job dir)
+    # ============================================================
+    try:
+        job_manager.transition_job_state(job_id, 'CLIPPING')
+        update_progress(job_id, 'CLIPPING', 0, started_at)
+
+        ensure_video_in_job_dir(video_path, job_dir)
+        update_progress(job_id, 'CLIPPING', 50, started_at, 'Preparing clips...')
+        update_progress(job_id, 'CLIPPING', 100, started_at)
+
+    except Exception as e:
+        logger.error(f"Job {job_id} CLIPPING failed: {e}")
+        job_manager.update_job_metadata(job_id, {'state': 'FAILED', 'error': f'Clipping failed: {e}'})
+        raise
+
+    # ============================================================
+    # Phase 4: COMPOSING (with semaphore - max 2 concurrent)
+    # ============================================================
+    try:
+        batch_manager.acquire_composing_slot()
+        try:
+            job_manager.transition_job_state(job_id, 'COMPOSING')
+            update_progress(job_id, 'COMPOSING', 0, started_at)
+
+            # Get video width for reframe mode
+            _, video_width, _ = get_video_properties(video_path)
+
+            # Process all clips with appropriate mode (crop or scale_to_fit)
+            update_progress(job_id, 'COMPOSING', 10, started_at, f'Processing {len(clips)} clips...')
+
+            clips = process_all_clips(
+                job_id=job_id,
+                clips=clips,
+                video_path=video_path,
+                transcript_data=transcript_data,
+                job_dir=job_dir,
+                video_width=video_width,
+                speaker_data=speaker_data,
+                source_channel=source_channel
+            )
+
+            update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')
+
+            # Compose final clips (hook cover + main clip with captions)
+            final_dir = os.path.join(job_dir, "final")
+            os.makedirs(final_dir, exist_ok=True)
+
+            for clip in clips:
+                clip_id = clip.get('clip_id', 1)
+                reframed_path = clip.get('files', {}).get('9:16')
+                if not reframed_path:
+                    reframed_path = os.path.join(job_dir, "clips", f"clip_{clip_id:02d}_9x16_crop.mp4")
+
+                if reframed_path and os.path.exists(reframed_path):
+                    hook_cover_path = clip.get('cover_path')
+                    result = clip_composer.compose_clip(
+                        job_id=job_id,
+                        clip_id=clip_id,
+                        main_clip_path=reframed_path,
+                        hook_cover_path=hook_cover_path,
+                        output_dir=final_dir
+                    )
+
+                    if result['success']:
+                        clip['final_path'] = result['output_path']
+                        logger.info(f"Composed final clip {clip_id}: {result['output_path']}")
+                    else:
+                        logger.warning(f"Composition failed for clip {clip_id}: {result.get('issues')}")
+
+            update_progress(job_id, 'COMPOSING', 90, started_at, 'Finalizing clips...')
+
+            # Build final metadata
+            final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
+            save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
+
+            update_progress(job_id, 'COMPOSING', 100, started_at)
+        finally:
+            batch_manager.release_composing_slot()
+
+    except Exception as e:
+        logger.error(f"Job {job_id} COMPOSING failed: {e}")
+        job_manager.update_job_metadata(job_id, {'state': 'FAILED', 'error': f'Composing failed: {e}'})
+        raise
+
+    # ============================================================
+    # Complete
+    # ============================================================
+    job_manager.transition_job_state(job_id, 'COMPLETED')
+    update_progress(job_id, 'COMPLETED', 100, started_at)
+
+    if job_id in jobs:
+        jobs[job_id].update({
+            'state': 'COMPLETED',
+            'message': 'Selesai! Clips siap untuk di-review.',
+            'clips': final_clips
+        })
+
+    logger.info(f"Batch job {job_id} completed with {len(final_clips)} clips")
+
+
 def process_video(job_id: str, video_path: str):
     """
     Main video processing pipeline.
@@ -1480,6 +1874,11 @@ def process_video(job_id: str, video_path: str):
         started_at = datetime.now()
         job_manager.update_job_metadata(job_id, {'started_at': started_at.isoformat()})
 
+        # Get per-job settings from metadata (if any)
+        job_metadata = job_manager.get_job_metadata(job_id)
+        whisper_language = job_metadata.get('whisper_language')
+        max_speakers = job_metadata.get('max_speakers')
+
         # Phase 1: TRANSCRIBING (Parallel Data Gathering)
         job_manager.transition_job_state(job_id, 'TRANSCRIBING')
         update_progress(job_id, 'TRANSCRIBING', 0, started_at)
@@ -1487,9 +1886,11 @@ def process_video(job_id: str, video_path: str):
         transcript_data, face_data, speaker_data = run_parallel_analysis(
             job_id, video_path, job_dir,
             transcribe_service, face_detector, speaker_detector,
-            lambda jid, status, prog, msg: update_progress(jid, 'TRANSCRIBING', prog, started_at, msg)
+            lambda jid, status, prog, msg: update_progress(jid, 'TRANSCRIBING', prog, started_at, msg),
+            whisper_language=whisper_language,
+            max_speakers=max_speakers
         )
-        
+
         update_progress(job_id, 'TRANSCRIBING', 100, started_at)
 
         # Get video properties

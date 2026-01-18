@@ -12,6 +12,12 @@ CLIPS_DIR = os.path.join(BASE_DIR, "clips")
 TEMP_DIR = os.path.join(BASE_DIR, "temp")
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 
+# yt-dlp settings
+# Browser for cookies: "chrome", "firefox", "edge", "brave", or None to disable
+# Note: Chrome locks database when running - close Chrome first or use Firefox
+COOKIES_BROWSER = None  # Disabled - using cookies.txt instead
+COOKIES_FILE = os.path.join(BASE_DIR, "cookies.txt")  # Netscape format cookies file
+
 # Video processing settings
 MIN_CLIP_DURATION = 30  # seconds (increased from 15 to reduce clip count)
 MAX_CLIP_DURATION = 120  # seconds
@@ -537,6 +543,7 @@ for directory in [DOWNLOAD_DIR, CLIPS_DIR, TEMP_DIR, LOGS_DIR, OUTPUT_DIR]:
 # ============================================================
 JOB_STATES = {
     'QUEUED': 'QUEUED',
+    'DOWNLOADING': 'DOWNLOADING',
     'TRANSCRIBING': 'TRANSCRIBING',
     'ANALYZING': 'ANALYZING',
     'CLIPPING': 'CLIPPING',
@@ -546,7 +553,8 @@ JOB_STATES = {
 }
 
 VALID_TRANSITIONS = {
-    'QUEUED': ['TRANSCRIBING', 'FAILED'],
+    'QUEUED': ['DOWNLOADING', 'TRANSCRIBING', 'FAILED'],
+    'DOWNLOADING': ['TRANSCRIBING', 'FAILED'],
     'TRANSCRIBING': ['ANALYZING', 'FAILED'],
     'ANALYZING': ['CLIPPING', 'FAILED'],
     'CLIPPING': ['COMPOSING', 'FAILED'],
@@ -566,6 +574,7 @@ PHASE_WEIGHTS = {
 # Indonesian status messages for each state
 STATUS_MESSAGES = {
     'QUEUED': 'Job dalam antrian...',
+    'DOWNLOADING': 'Mengunduh video...',
     'TRANSCRIBING': 'Mentranskrip audio dengan Whisper...',
     'ANALYZING': 'Menganalisis konten untuk clip detection...',
     'CLIPPING': 'Mengekstrak clip dari video...',

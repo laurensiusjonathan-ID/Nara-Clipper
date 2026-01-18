@@ -61,6 +61,16 @@ def get_job_dir(job_id: str) -> str:
     return os.path.join(config.TEMP_DIR, job_id)
 
 
+def get_job_metadata(job_id: str) -> Dict:
+    """Get job metadata from file."""
+    from utils import load_json
+    job_dir = get_job_dir(job_id)
+    metadata_path = os.path.join(job_dir, 'metadata.json')
+    if os.path.exists(metadata_path):
+        return load_json(metadata_path)
+    return {}
+
+
 def update_job_metadata(job_id: str, updates: Dict) -> None:
     """
     Update job metadata file.

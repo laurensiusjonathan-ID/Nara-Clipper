@@ -14,7 +14,24 @@ class VideoDownloader:
 
     def __init__(self):
         """Initialize video downloader service"""
-        logger.info("VideoDownloader initialized")
+        self.cookies_browser = getattr(config, 'COOKIES_BROWSER', None)
+        self.cookies_file = getattr(config, 'COOKIES_FILE', None)
+
+        if self.cookies_file and os.path.exists(self.cookies_file):
+            logger.info(f"VideoDownloader initialized with cookies.txt")
+        elif self.cookies_browser:
+            logger.info(f"VideoDownloader initialized with cookies from {self.cookies_browser}")
+        else:
+            logger.info("VideoDownloader initialized (no cookies)")
+
+    def _get_cookie_opts(self) -> dict:
+        """Get cookie options for yt-dlp"""
+        # Prefer cookies.txt file over browser
+        if self.cookies_file and os.path.exists(self.cookies_file):
+            return {'cookiefile': self.cookies_file}
+        if self.cookies_browser:
+            return {'cookiesfrombrowser': (self.cookies_browser, None, None, None)}
+        return {}
 
     def download(
         self,
@@ -54,6 +71,7 @@ class VideoDownloader:
             'quiet': False,
             'no_warnings': False,
             'progress_hooks': [self._progress_hook],
+            **self._get_cookie_opts(),
         }
 
         try:
@@ -109,6 +127,7 @@ class VideoDownloader:
         ydl_opts = {
             'quiet': True,
             'no_warnings': True,
+            **self._get_cookie_opts(),
         }
 
         try:

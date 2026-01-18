@@ -141,6 +141,45 @@ header h1 {
     display: block;
 }
 
+/* Mode Toggle (Single vs Batch) */
+.mode-toggle {
+    display: flex;
+    gap: 8px;
+    background: #f0f4ff;
+    padding: 4px;
+    border-radius: 8px;
+}
+
+.mode-btn {
+    flex: 1;
+    padding: 8px 16px;
+    border: none;
+    background: transparent;
+    color: #667eea;
+    font-size: 0.9em;
+    font-weight: 600;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.mode-btn:hover {
+    background: rgba(102, 126, 234, 0.1);
+}
+
+.mode-btn.active {
+    background: #667eea;
+    color: white;
+}
+
+.url-mode-content {
+    display: none;
+}
+
+.url-mode-content:first-of-type {
+    display: block;
+}
+
 /* Upload Area */
 .upload-area {
     border: 3px dashed #667eea;
@@ -482,4 +521,517 @@ header h1 {
 .notification.warning {
     background: #FFC107;
     color: #333;
+}
+
+/* ============================================================
+   BATCH PROCESSING UI
+   ============================================================ */
+
+/* Batch Input Container */
+.batch-input-container {
+    margin-bottom: 0;
+}
+
+.batch-input-row {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.batch-input-row .url-input {
+    flex: 1;
+}
+
+.btn-add {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    padding: 12px 24px;
+    border: none;
+    border-radius: 8px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.btn-add:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4);
+}
+
+.btn-add .btn-icon {
+    font-size: 1.2em;
+    font-weight: bold;
+}
+
+/* Batch Queue Container */
+.batch-queue {
+    margin-top: 20px;
+    padding: 20px;
+    background: linear-gradient(135deg, #f8f9ff 0%, #f0f4ff 100%);
+    border-radius: 12px;
+    border: 2px solid #e0e8ff;
+}
+
+.batch-queue-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 15px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #d0d8ff;
+}
+
+.batch-queue-title {
+    font-size: 1.1em;
+    font-weight: 600;
+    color: #667eea;
+    margin: 0;
+}
+
+.batch-count {
+    background: #667eea;
+    color: white;
+    padding: 4px 12px;
+    border-radius: 20px;
+    font-size: 0.85em;
+    font-weight: 600;
+}
+
+/* Batch List Items */
+.batch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 300px;
+    overflow-y: auto;
+    margin-bottom: 15px;
+}
+
+.batch-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    background: white;
+    border-radius: 8px;
+    border: 1px solid #e0e8ff;
+    transition: all 0.2s ease;
+}
+
+.batch-item:hover {
+    border-color: #667eea;
+    box-shadow: 0 2px 8px rgba(102, 126, 234, 0.15);
+}
+
+.batch-item-number {
+    width: 28px;
+    height: 28px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85em;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
+.batch-item-url {
+    flex: 1;
+    font-size: 0.95em;
+    color: #444;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.batch-item-remove {
+    width: 28px;
+    height: 28px;
+    background: transparent;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    color: #888;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.1em;
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+}
+
+.batch-item-remove:hover {
+    background: #ffebee;
+    border-color: #f44336;
+    color: #f44336;
+}
+
+/* Per-Row Settings Dropdowns */
+.batch-item-settings {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.batch-item-setting {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.batch-item-setting-icon {
+    font-size: 0.85em;
+    opacity: 0.7;
+}
+
+.batch-item-select {
+    padding: 4px 8px;
+    border: 1px solid #d0d8ff;
+    border-radius: 6px;
+    background: #f8f9ff;
+    color: #444;
+    font-size: 0.8em;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    min-width: 52px;
+}
+
+.batch-item-select:hover {
+    border-color: #667eea;
+    background: white;
+}
+
+.batch-item-select:focus {
+    outline: none;
+    border-color: #667eea;
+    box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.2);
+    background: white;
+}
+
+.batch-item-select.lang-select {
+    min-width: 58px;
+}
+
+.batch-item-select.speakers-select {
+    min-width: 48px;
+}
+
+/* Batch Actions */
+.batch-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 15px;
+    border-top: 1px solid #d0d8ff;
+}
+
+.btn-sm {
+    padding: 8px 16px;
+    font-size: 0.9em;
+}
+
+.btn-generate {
+    padding: 14px 32px;
+    font-size: 1.1em;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
+}
+
+.btn-generate:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
+}
+
+/* Batch Progress Section */
+.batch-progress-section .card {
+    padding: 25px 30px;
+}
+
+.batch-progress-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.batch-progress-item {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    padding: 16px 20px;
+    background: #f8f9ff;
+    border-radius: 10px;
+    border: 1px solid #e0e8ff;
+    transition: all 0.3s ease;
+}
+
+.batch-progress-item.active {
+    background: white;
+    border-color: #667eea;
+    box-shadow: 0 4px 15px rgba(102, 126, 234, 0.15);
+}
+
+.batch-progress-item.completed {
+    background: #f0fff4;
+    border-color: #4CAF50;
+}
+
+.batch-progress-item.failed {
+    background: #fff5f5;
+    border-color: #f44336;
+}
+
+.batch-progress-number {
+    width: 32px;
+    height: 32px;
+    background: #e0e8ff;
+    color: #667eea;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
+.batch-progress-item.active .batch-progress-number {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+}
+
+.batch-progress-item.completed .batch-progress-number {
+    background: #4CAF50;
+    color: white;
+}
+
+.batch-progress-item.failed .batch-progress-number {
+    background: #f44336;
+    color: white;
+}
+
+.batch-progress-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.batch-progress-url {
+    font-size: 0.9em;
+    color: #666;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 8px;
+}
+
+.batch-progress-status {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.batch-progress-stage {
+    font-size: 0.85em;
+    font-weight: 600;
+    color: #667eea;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.batch-progress-item.completed .batch-progress-stage {
+    color: #4CAF50;
+}
+
+.batch-progress-item.failed .batch-progress-stage {
+    color: #f44336;
+}
+
+.batch-progress-bar-container {
+    flex: 1;
+    height: 8px;
+    background: #e0e8ff;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.batch-progress-bar {
+    height: 100%;
+    background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+    border-radius: 4px;
+    transition: width 0.3s ease;
+}
+
+.batch-progress-item.completed .batch-progress-bar {
+    background: #4CAF50;
+}
+
+.batch-progress-percent {
+    font-size: 0.85em;
+    font-weight: 600;
+    color: #667eea;
+    min-width: 45px;
+    text-align: right;
+}
+
+.batch-progress-item.completed .batch-progress-percent {
+    color: #4CAF50;
+}
+
+/* Scrollbar styling for batch list */
+.batch-list::-webkit-scrollbar {
+    width: 6px;
+}
+
+.batch-list::-webkit-scrollbar-track {
+    background: #f0f4ff;
+    border-radius: 3px;
+}
+
+.batch-list::-webkit-scrollbar-thumb {
+    background: #c0c8ff;
+    border-radius: 3px;
+}
+
+.batch-list::-webkit-scrollbar-thumb:hover {
+    background: #667eea;
+}
+
+/* Batch Job Progress Items (JS Generated) */
+.batch-job-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+}
+
+.batch-job-number {
+    width: 28px;
+    height: 28px;
+    background: #e0e8ff;
+    color: #667eea;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 0.85em;
+}
+
+.batch-job-id {
+    font-size: 0.8em;
+    color: #999;
+    font-family: monospace;
+}
+
+.batch-job-status {
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 0.75em;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-left: auto;
+}
+
+.status-queued {
+    background: #f0f4ff;
+    color: #667eea;
+}
+
+.status-downloading {
+    background: #e8f4ff;
+    color: #2196F3;
+}
+
+.status-transcribing {
+    background: #fff3e0;
+    color: #FF9800;
+}
+
+.status-analyzing {
+    background: #f3e5f5;
+    color: #9C27B0;
+}
+
+.status-composing {
+    background: #e0f7fa;
+    color: #00BCD4;
+}
+
+.status-completed {
+    background: #e8f5e9;
+    color: #4CAF50;
+}
+
+.status-failed {
+    background: #ffebee;
+    color: #f44336;
+}
+
+.batch-job-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 10px;
+}
+
+.batch-job-url {
+    font-size: 0.85em;
+    color: #666;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.batch-job-message {
+    font-size: 0.9em;
+    color: #333;
+}
+
+.batch-job-progress {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.batch-job-progress .batch-progress-bar {
+    flex: 1;
+    height: 8px;
+    background: #e0e8ff;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.batch-job-progress .batch-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+    border-radius: 4px;
+    transition: width 0.3s ease;
+}
+
+.batch-job-progress .batch-progress-percent {
+    font-size: 0.85em;
+    font-weight: 600;
+    color: #667eea;
+    min-width: 45px;
+    text-align: right;
+}
+
+/* Batch Complete Actions */
+.batch-complete-actions {
+    margin-top: 25px;
+    padding-top: 20px;
+    border-top: 1px solid #e0e8ff;
+    text-align: center;
+}
+
+.batch-complete-actions .btn-primary {
+    padding: 14px 30px;
+    font-size: 1em;
 }
