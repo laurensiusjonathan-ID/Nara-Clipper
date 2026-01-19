@@ -75,6 +75,13 @@ class TranscribeService:
         # Determine word timestamps based on caption setting
         # Word timestamps add ~15-20% processing time but required for proper caption sync
         use_word_timestamps = config.CAPTION_ENABLED
+
+        # Language-specific optimization: English generates 50%+ more segments
+        # Disable word timestamps for English to speed up diarization
+        if lang == 'en' and config.DISABLE_WORD_TIMESTAMPS_FOR_ENGLISH:
+            use_word_timestamps = False
+            logger.warning("Word timestamps DISABLED for English (optimization)")
+
         logger.info(f"Word timestamps: {'ENABLED' if use_word_timestamps else 'DISABLED'}")
 
         try:

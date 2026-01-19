@@ -32,6 +32,11 @@ WHISPER_MODEL = "medium"  # tiny, base, small, medium, large
 # "medium" model has 90-95% accuracy for Indonesian (production quality)
 WHISPER_LANGUAGE = "id"  # Indonesian default, auto-detect available
 
+# Language-specific optimizations
+# English videos generate 50%+ more segments → slower diarization
+# Skip word timestamps for English to reduce segment count (faster but less precise captions)
+DISABLE_WORD_TIMESTAMPS_FOR_ENGLISH = False  # Set True to speed up English videos
+
 # ClipsAI settings
 TOPIC_SHIFT_THRESHOLD = 0.75  # 0-1 scale (increased from 0.65 to reduce clip count)
 IMPORTANCE_THRESHOLD = 0.6  # 0-1 scale
@@ -54,6 +59,11 @@ FALLBACK_TO_CENTER = True  # Use center position if detection fails
 # Speaker Detection settings
 SPEAKER_DETECTION_ENABLED = True  # Disabled: Need to accept pyannote/speaker-diarization-community-1
 MAX_SPEAKERS = 2  # Optimal for interviews
+
+# Skip speaker diarization for faster processing (2-speaker podcasts only)
+# When True: Uses face clustering instead of pyannote (30+ min faster)
+# Trade-off: Cannot distinguish which speaker is talking, only position
+SKIP_DIARIZATION_FOR_2_SPEAKERS = False  # Set True to skip diarization
 
 # GPU acceleration for speaker diarization
 # - GPU ON (True): Uses model 3.1 (7x faster on GPU, optimized embeddings)
@@ -406,13 +416,45 @@ HORMOZI_ANIMATION_CONFIG = {
     "words_per_chunk": 2,            # 1-2 words maximum
 }
 
-# Indonesian Long Word Handling
-HORMOZI_LONG_WORD_CONFIG = {
-    "max_word_length": 12,
-    "scale_down_threshold": 10,
-    "min_font_size": 80,
-    "break_strategy": "syllable",    # pe-ngem-bang-an
+# Language-Specific Word Handling for Captions
+CAPTION_WORD_CONFIG = {
+    "id": {
+        "description": "Indonesian - syllable-based breaking for long words",
+        "max_word_length": 12,
+        "scale_down_threshold": 10,
+        "min_font_size": 80,
+        "break_strategy": "syllable",    # pe-ngem-bang-an
+        "words_per_chunk": 2,            # 1-2 words max per frame
+    },
+    "en": {
+        "description": "English - phrase-based chunking for natural rhythm",
+        "max_word_length": 15,
+        "scale_down_threshold": 12,
+        "min_font_size": 85,
+        "break_strategy": "phrase",      # Keep words intact, chunk phrases
+        "words_per_chunk": 3,            # 2-3 words per frame (faster rhythm)
+        "power_words_emphasis": True,    # Emphasize viral trigger words
+    },
+    "default": {
+        "description": "Default fallback - English-style phrase chunking",
+        "max_word_length": 15,
+        "scale_down_threshold": 12,
+        "min_font_size": 85,
+        "break_strategy": "phrase",
+        "words_per_chunk": 3,
+    },
 }
+
+# Legacy alias for backward compatibility
+HORMOZI_LONG_WORD_CONFIG = CAPTION_WORD_CONFIG["id"]
+
+def get_caption_word_config(language: str = None) -> dict:
+    """Get language-specific caption word config."""
+    lang = language or WHISPER_LANGUAGE or "id"
+    if lang in CAPTION_WORD_CONFIG:
+        return CAPTION_WORD_CONFIG[lang]
+    # Fallback to English-style for unsupported languages
+    return CAPTION_WORD_CONFIG["default"]
 
 # 3-Level Timestamp Fallback
 HORMOZI_TIMESTAMP_FALLBACK = {

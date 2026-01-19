@@ -1035,3 +1035,58 @@ header h1 {
     padding: 14px 30px;
     font-size: 1em;
 }
+
+/* Batch Job Actions (Open Folder button per job) */
+.batch-job-actions {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid #e8ecf4;
+}
+
+.batch-job-open-folder {
+    padding: 6px 12px;
+    font-size: 0.85em;
+}
+
+/* Completion Section */
+.completion-section .card {
+    text-align: center;
+    padding: 40px 30px;
+}
+
+.completion-header h2 {
+    color: #28a745;
+    margin-bottom: 10px;
+}
+
+.clips-summary {
+    font-size: 1.2em;
+    margin-bottom: 5px;
+}
+
+.clips-summary span {
+    font-weight: bold;
+    color: #4a6cf7;
+}
+
+.completion-hint {
+    color: #6b7c93;
+    font-size: 0.9em;
+}
+
+.primary-cta-container {
+    margin: 30px 0;
+}
+
+.primary-cta-container .btn-large {
+    padding: 16px 40px;
+    font-size: 1.1em;
+}
+
+.secondary-actions {
+    margin-top: 15px;
+}
+
+.secondary-actions .btn-secondary {
+    padding: 10px 20px;
+}

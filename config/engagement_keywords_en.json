@@ -1,0 +1,211 @@
+{
+  "_description": "Keywords for engagement scoring - English version for international content.",
+  "_usage": "weight = score weight. Higher weight = more impact on final score.",
+
+  "high_impact": {
+    "weight": 3,
+    "description": "Hook and attention grabbers - words that make people stop scrolling",
+    "keywords": [
+      "secret",
+      "actually",
+      "crazy",
+      "insane",
+      "unbelievable",
+      "mind-blowing",
+      "must know",
+      "game changer",
+      "life changing",
+      "biggest mistake",
+      "never do this",
+      "stop doing",
+      "here's why",
+      "the truth",
+      "nobody talks about",
+      "hidden",
+      "revealed",
+      "exposed",
+      "shocking",
+      "surprising",
+      "unexpected",
+      "breakthrough",
+      "hack",
+      "trick",
+      "tip",
+      "how to"
+    ]
+  },
+
+  "emotional": {
+    "weight": 2,
+    "description": "Emotion triggers - content that touches feelings is more shareable",
+    "keywords": [
+      "sad",
+      "happy",
+      "shocked",
+      "scared",
+      "angry",
+      "proud",
+      "embarrassed",
+      "excited",
+      "nervous",
+      "moved",
+      "grateful",
+      "frustrated",
+      "motivated",
+      "inspired",
+      "blessed",
+      "heartbroken",
+      "devastated",
+      "thrilled",
+      "amazed",
+      "speechless"
+    ]
+  },
+
+  "questions": {
+    "weight": 2,
+    "description": "Questions - trigger curiosity and engagement",
+    "keywords": [
+      "why",
+      "how",
+      "what if",
+      "when",
+      "who",
+      "where",
+      "how much",
+      "how many",
+      "is it true",
+      "really",
+      "seriously",
+      "wait what",
+      "did you know",
+      "have you ever",
+      "what's the",
+      "can you",
+      "should you"
+    ]
+  },
+
+  "story": {
+    "weight": 1,
+    "description": "Storytelling hooks - start engaging stories",
+    "keywords": [
+      "back then",
+      "story time",
+      "so basically",
+      "experience",
+      "first time",
+      "finally",
+      "used to",
+      "once",
+      "journey",
+      "story",
+      "originally",
+      "at first",
+      "it all started",
+      "let me tell you",
+      "true story"
+    ]
+  },
+
+  "conclusion": {
+    "weight": 2,
+    "description": "Conclusions and takeaways - clear value",
+    "keywords": [
+      "bottom line",
+      "in conclusion",
+      "the point is",
+      "most important",
+      "takeaway",
+      "lesson learned",
+      "moral of the story",
+      "so",
+      "therefore",
+      "that's why",
+      "key insight",
+      "main thing",
+      "remember this"
+    ]
+  },
+
+  "controversy": {
+    "weight": 3,
+    "description": "Controversial/unpopular opinion - sparks discussion",
+    "keywords": [
+      "wrong",
+      "mistake",
+      "myth",
+      "lie",
+      "not true",
+      "actually not",
+      "most people are wrong",
+      "unpopular opinion",
+      "controversial",
+      "debatable",
+      "people don't know",
+      "rarely realize",
+      "hot take",
+      "hard truth",
+      "uncomfortable truth",
+      "nobody wants to hear"
+    ]
+  },
+
+  "value": {
+    "weight": 2,
+    "description": "Value proposition - clear benefits",
+    "keywords": [
+      "free",
+      "easy",
+      "simple",
+      "fast",
+      "quick",
+      "effective",
+      "proven",
+      "results",
+      "success",
+      "successful",
+      "works",
+      "guaranteed",
+      "step by step",
+      "beginner friendly",
+      "no experience needed"
+    ]
+  },
+
+  "authority": {
+    "weight": 2,
+    "description": "Authority and credibility markers",
+    "keywords": [
+      "expert",
+      "years of experience",
+      "research shows",
+      "studies show",
+      "scientists found",
+      "data shows",
+      "according to",
+      "industry insider",
+      "professional",
+      "certified",
+      "trained"
+    ]
+  },
+
+  "urgency": {
+    "weight": 2,
+    "description": "Urgency and scarcity - FOMO triggers",
+    "keywords": [
+      "now",
+      "today",
+      "immediately",
+      "before it's too late",
+      "limited time",
+      "don't miss",
+      "last chance",
+      "hurry",
+      "ends soon",
+      "act fast",
+      "right now"
+    ]
+  }
+}

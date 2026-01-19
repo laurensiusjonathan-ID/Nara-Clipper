@@ -373,9 +373,29 @@ class BatchManager:
         logger.info(f"Phase 1 complete: {len(downloaded_jobs)}/{len(job_ids)} downloads successful")
 
         # ============================================================
-        # PHASE 2: Sequential Processing with GPU Lock
+        # PHASE 2: Pipelined Processing - GPU lock only for TRANSCRIBING
         # ============================================================
-        logger.info("Phase 2: Starting sequential processing...")
+        logger.info("Phase 2: Starting pipelined processing...")
+
+        processing_threads: Dict[str, threading.Thread] = {}
+
+        def process_job_async(job_id: str, video_path: str):
+            """Process a job in its own thread after acquiring GPU lock."""
+            try:
+                process_func(job_id, video_path, gpu_lock_callback=self._release_gpu_lock)
+                job_status[job_id] = "completed"
+            except Exception as e:
+                logger.error(f"Job {job_id} processing failed: {e}")
+                job_status[job_id] = "failed"
+                from services.job_manager import update_job_metadata
+                update_job_metadata(job_id, {
+                    'state': 'FAILED',
+                    'error': str(e)
+                })
+            finally:
+                # Ensure lock is released on error
+                if self.gpu_lock.locked() and self.current_gpu_job == job_id:
+                    self._release_gpu_lock(job_id)
 
         for job_id in job_ids:
             if job_id not in downloaded_jobs:
@@ -390,36 +410,29 @@ class BatchManager:
                 if not self.wait_for_resources(max_wait_seconds=300):
                     logger.warning(f"Job {job_id}: Resource timeout, proceeding anyway")
 
-            try:
-                # Acquire GPU lock before processing (with timeout)
-                logger.info(f"Job {job_id}: Waiting for GPU lock...")
-                acquired = self.gpu_lock.acquire(timeout=300)  # 5 min timeout
-                if not acquired:
-                    logger.error(f"Job {job_id}: GPU lock timeout, retrying...")
-                    self.gpu_lock.acquire()  # Block until available
+            # Acquire GPU lock (blocking) - this ensures only 1 job transcribes at a time
+            logger.info(f"Job {job_id}: Waiting for GPU lock...")
+            acquired = self.gpu_lock.acquire(timeout=300)  # 5 min timeout
+            if not acquired:
+                logger.error(f"Job {job_id}: GPU lock timeout, retrying...")
+                self.gpu_lock.acquire()  # Block until available
 
-                self.current_gpu_job = job_id
+            self.current_gpu_job = job_id
+            self._update_batch_file(self.current_batch_id, {"current_gpu_job": job_id})
+            logger.info(f"Job {job_id}: GPU lock acquired, starting processing in thread")
 
-                self._update_batch_file(self.current_batch_id, {"current_gpu_job": job_id})
-                logger.info(f"Job {job_id}: GPU lock acquired, starting processing")
+            # Start processing in a new thread - GPU lock will be released after TRANSCRIBING
+            # This allows next job to acquire GPU lock while this job continues with ANALYZING/COMPOSING
+            thread = threading.Thread(target=process_job_async, args=(job_id, video_path))
+            thread.daemon = True
+            processing_threads[job_id] = thread
+            thread.start()
 
-                # Run processing with GPU lock callback
-                process_func(job_id, video_path, gpu_lock_callback=self._release_gpu_lock)
-                job_status[job_id] = "completed"
+            # DON'T wait here - loop continues to next job which will block on gpu_lock.acquire()
 
-            except Exception as e:
-                logger.error(f"Job {job_id} processing failed: {e}")
-                job_status[job_id] = "failed"
-                # Mark job as failed in metadata
-                from services.job_manager import update_job_metadata
-                update_job_metadata(job_id, {
-                    'state': 'FAILED',
-                    'error': str(e)
-                })
-            finally:
-                # Ensure lock is released
-                if self.gpu_lock.locked() and self.current_gpu_job == job_id:
-                    self._release_gpu_lock(job_id)
+        # Wait for all processing threads to complete
+        for job_id, thread in processing_threads.items():
+            thread.join()
 
         # Update batch status
         completed = sum(1 for s in job_status.values() if s == "completed")

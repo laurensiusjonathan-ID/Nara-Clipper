@@ -52,6 +52,35 @@
                     <div class="source-input-area" style="margin-top: 12px;">
                         <input type="text" id="sourceChannelInput" placeholder="Source channel name (optional, e.g. Lex Fridman Podcast)" class="url-input" style="width: 100%;">
                     </div>
+                    <!-- Per-video settings for Local File -->
+                    <div class="video-settings-row" style="margin-top: 12px; display: flex; gap: 12px;">
+                        <div class="setting-item" style="flex: 1;">
+                            <label style="display: flex; align-items: center; gap: 6px;">
+                                <span>🌐</span>
+                                <select id="fileLanguageSelect" class="setting-select">
+                                    <option value="id">Indonesian</option>
+                                    <option value="en">English</option>
+                                    <option value="auto">Auto Detect</option>
+                                    <option value="ja">Japanese</option>
+                                    <option value="ko">Korean</option>
+                                    <option value="zh">Chinese</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="setting-item" style="flex: 1;">
+                            <label style="display: flex; align-items: center; gap: 6px;">
+                                <span>👥</span>
+                                <select id="fileSpeakersSelect" class="setting-select">
+                                    <option value="1">1 Speaker</option>
+                                    <option value="2" selected>2 Speakers</option>
+                                    <option value="3">3 Speakers</option>
+                                    <option value="4">4 Speakers</option>
+                                    <option value="5">5 Speakers</option>
+                                    <option value="6">6 Speakers</option>
+                                </select>
+                            </label>
+                        </div>
+                    </div>
                     <div class="process-btn-area" id="processButtonArea" style="margin-top: 12px; display: none;">
                         <button onclick="startProcessing()" class="btn btn-primary" id="processBtn" style="width: 100%; padding: 12px;">🚀 Start Processing</button>
                     </div>
@@ -70,6 +99,35 @@
                         <div class="single-url-container">
                             <input type="text" id="singleUrlInput" placeholder="Paste YouTube, Spotify, or podcast URL..." class="url-input" onkeypress="handleSingleUrlKeypress(event)">
                             <p class="url-hint">Supports: YouTube, Spotify Podcast, TikTok, Dailymotion, and more</p>
+                            <!-- Per-video settings for Single URL -->
+                            <div class="video-settings-row" style="margin-top: 12px; display: flex; gap: 12px;">
+                                <div class="setting-item" style="flex: 1;">
+                                    <label style="display: flex; align-items: center; gap: 6px;">
+                                        <span>🌐</span>
+                                        <select id="singleUrlLanguageSelect" class="setting-select">
+                                            <option value="id">Indonesian</option>
+                                            <option value="en">English</option>
+                                            <option value="auto">Auto Detect</option>
+                                            <option value="ja">Japanese</option>
+                                            <option value="ko">Korean</option>
+                                            <option value="zh">Chinese</option>
+                                        </select>
+                                    </label>
+                                </div>
+                                <div class="setting-item" style="flex: 1;">
+                                    <label style="display: flex; align-items: center; gap: 6px;">
+                                        <span>👥</span>
+                                        <select id="singleUrlSpeakersSelect" class="setting-select">
+                                            <option value="1">1 Speaker</option>
+                                            <option value="2" selected>2 Speakers</option>
+                                            <option value="3">3 Speakers</option>
+                                            <option value="4">4 Speakers</option>
+                                            <option value="5">5 Speakers</option>
+                                            <option value="6">6 Speakers</option>
+                                        </select>
+                                    </label>
+                                </div>
+                            </div>
                             <button onclick="startSingleUrlProcessing()" class="btn btn-primary" id="processSingleBtn" style="width: 100%; margin-top: 12px; padding: 12px;">
                                 🚀 Start Processing
                             </button>
@@ -154,54 +212,29 @@
             </div>
         </section>
 
-        <!-- Smart Review Section (Story 1.9) -->
-        <section class="smart-review-section" id="smartReviewSection" style="display: none;">
+        <!-- Completion Section (replaces Smart Review) -->
+        <section class="completion-section" id="completionSection" style="display: none;">
             <div class="card">
-                <div class="smart-review-header">
-                    <h2>🎬 CLIPS READY!</h2>
-                    <p class="clips-summary" id="clipsSummary">
+                <div class="completion-header">
+                    <h2>Processing Complete!</h2>
+                    <p class="clips-summary">
                         <span id="totalClipsGenerated">0</span> clips generated from your video
                     </p>
-                    <p class="smart-hint">Top 5 auto-selected based on viral score</p>
+                    <p class="completion-hint">Clips and captions saved to final folder</p>
                 </div>
 
-                <!-- Primary CTA: Export Top 5 -->
+                <!-- Primary CTA: Open Folder -->
                 <div class="primary-cta-container">
-                    <button onclick="exportTopClips()" class="btn btn-primary btn-large" id="exportTopBtn">
-                        ⭐ Export Top 5
+                    <button onclick="openFinalFolder()" class="btn btn-primary btn-large" id="openFolderBtn">
+                        Open Final Folder
                     </button>
                 </div>
 
-                <!-- Secondary Actions -->
+                <!-- Secondary Action -->
                 <div class="secondary-actions">
-                    <button onclick="toggleReviewGrid()" class="btn btn-secondary" id="customizeBtn">
-                        ▼ Customize Selection
+                    <button onclick="processAnotherVideo()" class="btn btn-secondary">
+                        Process Another Video
                     </button>
-                    <span class="action-divider">|</span>
-                    <button onclick="exportAllClips()" class="btn btn-link" id="exportAllBtn">
-                        Export All (<span id="exportAllCount">0</span>)
-                    </button>
-                </div>
-
-                <!-- Collapsible Review Grid -->
-                <div class="review-grid-container" id="reviewGridContainer" style="display: none;">
-                    <div class="review-grid-header">
-                        <span id="selectedCountDisplay">5 of 8 clips selected</span>
-                        <button onclick="exportSelectedClips()" class="btn btn-primary" id="exportSelectedBtn">
-                            Export Selected (<span id="exportSelectedCount">5</span>)
-                        </button>
-                    </div>
-                    <div class="clips-grid smart-grid" id="smartClipsGrid">
-                        <!-- Clip cards will be dynamically inserted here -->
-                    </div>
-                </div>
-
-                <!-- Video Preview Modal -->
-                <div class="preview-modal" id="previewModal" style="display: none;">
-                    <div class="preview-content">
-                        <video id="previewVideo" muted loop></video>
-                        <div class="preview-score-badge" id="previewScoreBadge">92</div>
-                    </div>
                 </div>
             </div>
         </section>

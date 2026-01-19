@@ -91,7 +91,8 @@ class CaptionGenerator:
         style: str = None,
         clip_start: float = 0,
         clip_end: float = None,
-        reframe_mode: str = None
+        reframe_mode: str = None,
+        language: str = None
     ) -> str:
         """
         Generate ASS subtitle file from transcript.
@@ -105,12 +106,15 @@ class CaptionGenerator:
             clip_start: Start time of clip (for filtering words)
             clip_end: End time of clip
             reframe_mode: Reframe mode ("scale_to_fit" or "crop") for position adjustment
+            language: Language code for word-breaking strategy (e.g., "en", "id")
 
         Returns:
             Path to generated ASS file
         """
         style = style or getattr(config, 'CAPTION_STYLE', 'capcut')
         self._reframe_mode = reframe_mode or getattr(config, 'REFRAME_MODE', 'scale_to_fit')
+        self._language = language or config.WHISPER_LANGUAGE or 'id'
+        self._word_config = config.get_caption_word_config(self._language)
 
         if style not in self.styles:
             logger.warning(f"Unknown style '{style}', falling back to 'simple'")
@@ -310,11 +314,14 @@ class CaptionGenerator:
         """
         events = []
         style_config = self.styles.get('hormozi', {})
-        words_per_chunk = style_config.get('words_per_chunk', 2)
+
+        # Use language-specific word config if available, else fallback
+        word_config = getattr(self, '_word_config', config.get_caption_word_config())
+        words_per_chunk = word_config.get('words_per_chunk', style_config.get('words_per_chunk', 2))
         uppercase = style_config.get('uppercase', True)
 
-        # Long word handling config
-        max_word_length = config.HORMOZI_LONG_WORD_CONFIG.get('max_word_length', 12)
+        # Long word handling config from language-specific settings
+        max_word_length = word_config.get('max_word_length', 12)
 
         # Silence detection config
         silence_threshold_sec = config.HORMOZI_SILENCE_CONFIG.get('detection_threshold_ms', 800) / 1000.0
@@ -445,8 +452,10 @@ class CaptionGenerator:
         Returns:
             Scale percentage (100 = normal, lower = smaller)
         """
-        scale_threshold = config.HORMOZI_LONG_WORD_CONFIG.get('scale_down_threshold', 10)
-        min_font_size = config.HORMOZI_LONG_WORD_CONFIG.get('min_font_size', 80)
+        # Use language-specific config if available
+        word_config = getattr(self, '_word_config', config.get_caption_word_config())
+        scale_threshold = word_config.get('scale_down_threshold', 10)
+        min_font_size = word_config.get('min_font_size', 80)
         base_font_size = config.HORMOZI_CAPTION_STYLE.get('font_size', 110)
 
         if total_chars <= scale_threshold:

@@ -687,9 +687,10 @@ class SpeakerFaceMatcher:
         This provides frame-accurate transitions by using actual scene cuts
         detected in the video rather than sparse face sampling.
 
-        For each scene:
-        - Wide-shot (2+ faces) → use diarization to find active speaker, crop to their position
-        - Close-up (1 face) → crop to detected face position (center on speaker)
+        Priority logic for each scene:
+        1. Diarization data → active speaker position mapping
+        2. Left/right face data → face-based positioning
+        3. Fallback → detected face_x
 
         Args:
             scenes: Enhanced scene list from detect_faces_per_scene()
@@ -707,20 +708,22 @@ class SpeakerFaceMatcher:
 
         center = video_width / 2
 
-        # Collect left and right face positions from all wide-shot scenes
+        # Collect left and right face positions from ALL scenes that have both
+        # (not just wide_shot - detection can be inconsistent)
         all_left_positions = []
         all_right_positions = []
         for s in scenes:
-            if s.get("is_wide_shot"):
-                if s.get("left_face_x") is not None:
-                    all_left_positions.append(s["left_face_x"])
-                if s.get("right_face_x") is not None:
-                    all_right_positions.append(s["right_face_x"])
+            left_x = s.get("left_face_x")
+            right_x = s.get("right_face_x")
+            # Only count if BOTH positions detected (confirms 2 speakers)
+            if left_x is not None and right_x is not None:
+                all_left_positions.append(left_x)
+                all_right_positions.append(right_x)
 
         left_cluster = float(np.median(all_left_positions)) if all_left_positions else None
         right_cluster = float(np.median(all_right_positions)) if all_right_positions else None
 
-        logger.info(f"Speaker clusters: left={left_cluster}, right={right_cluster}")
+        logger.info(f"Speaker clusters: left={left_cluster}, right={right_cluster} (from {len(all_left_positions)} scenes with both faces)")
 
         # Build speaker-to-position mapping from diarization if available
         speaker_position_map = {}
@@ -735,34 +738,32 @@ class SpeakerFaceMatcher:
         keyframes = []
 
         for scene in scenes:
-            if scene["is_wide_shot"]:
-                # Wide-shot: use diarization to determine active speaker
-                scene_time = clip_start_time + scene["start_time"]
-                active_speaker = self._get_active_speaker_at_time(scene_time, speaker_segments)
+            left_x = scene.get("left_face_x")
+            right_x = scene.get("right_face_x")
+            has_both_faces = left_x is not None and right_x is not None
 
-                if active_speaker and active_speaker in speaker_position_map:
-                    target_x = speaker_position_map[active_speaker]
-                    speaker_label = f"wide_shot_{active_speaker}"
-                    logger.info(f"Scene {scene['scene_num']}: {active_speaker} speaking -> x={target_x:.0f}")
-                else:
-                    # Fallback: use left_face_x or right_face_x if available
-                    left_x = scene.get("left_face_x")
-                    right_x = scene.get("right_face_x")
-                    if left_x is not None and right_x is not None:
-                        # Default to left (usually the main speaker/guest)
-                        target_x = left_x
-                    elif left_x is not None:
-                        target_x = left_x
-                    elif right_x is not None:
-                        target_x = right_x
-                    else:
-                        target_x = scene["face_x"]
-                    speaker_label = "wide_shot"
+            # Priority logic:
+            # 1. Diarization data (speaker_segments) → active speaker position
+            # 2. Left/right face data → face-based positioning
+            # 3. Fallback → scene["face_x"]
 
+            scene_time = clip_start_time + scene["start_time"]
+            active_speaker = self._get_active_speaker_at_time(scene_time, speaker_segments)
+
+            if active_speaker and active_speaker in speaker_position_map:
+                # Priority 1: Use diarization data
+                target_x = speaker_position_map[active_speaker]
+                speaker_label = f"speaker_{active_speaker}"
+                logger.info(f"Scene {scene['scene_num']}: {active_speaker} speaking -> x={target_x:.0f}")
+            elif has_both_faces:
+                # Priority 2: Use left/right face data
+                target_x = left_x
+                speaker_label = "face_based_left"
+                logger.info(f"Scene {scene['scene_num']}: face-based (left={left_x:.0f})")
             else:
-                # Close-up: use detected face position (center on speaker)
+                # Priority 3: Fallback to detected face position
                 target_x = scene["face_x"]
-                speaker_label = "close_up"
+                speaker_label = "fallback_face_x"
 
             # Add keyframe at exact scene start
             keyframes.append({

@@ -197,6 +197,14 @@ def upload_video():
         # Get source channel from form data (optional)
         source_channel = request.form.get('source_channel', '')
 
+        # Get per-video settings
+        language = request.form.get('language', config.WHISPER_LANGUAGE)
+        speakers = request.form.get('speakers', config.MAX_SPEAKERS)
+        try:
+            speakers = int(speakers)
+        except (ValueError, TypeError):
+            speakers = config.MAX_SPEAKERS
+
         # Create job
         jobs[job_id] = {
             'status': 'uploaded',
@@ -206,10 +214,18 @@ def upload_video():
             'source_channel': source_channel
         }
 
-        # Save source_channel to job metadata
+        # Save settings to job metadata
+        metadata_updates = {}
         if source_channel:
-            job_manager.update_job_metadata(job_id, {'source_channel': source_channel})
-            logger.info(f"Source channel: {source_channel}")
+            metadata_updates['source_channel'] = source_channel
+        if language:
+            metadata_updates['whisper_language'] = language
+        if speakers:
+            metadata_updates['max_speakers'] = speakers
+
+        if metadata_updates:
+            job_manager.update_job_metadata(job_id, metadata_updates)
+            logger.info(f"Job settings - language: {language}, speakers: {speakers}, source: {source_channel}")
 
         # Start processing in background
         thread = threading.Thread(target=process_video, args=(job_id, video_path))
@@ -230,7 +246,9 @@ def download_video():
 
     Request JSON:
         {
-            "url": "https://youtube.com/..."
+            "url": "https://youtube.com/...",
+            "language": "en",
+            "speakers": 2
         }
 
     Returns:
@@ -248,6 +266,14 @@ def download_video():
         if url_error:
             return jsonify({'error': url_error}), 400
 
+        # Get per-video settings
+        language = data.get('language', config.WHISPER_LANGUAGE)
+        speakers = data.get('speakers', config.MAX_SPEAKERS)
+        try:
+            speakers = int(speakers)
+        except (ValueError, TypeError):
+            speakers = config.MAX_SPEAKERS
+
         # Create job with proper directory structure (AC5)
         job_metadata = create_job('url', url)
         job_id = job_metadata['job_id']
@@ -261,6 +287,13 @@ def download_video():
             'progress': 0,
             'message': 'Starting download...'
         }
+
+        # Save per-video settings to job metadata
+        job_manager.update_job_metadata(job_id, {
+            'whisper_language': language,
+            'max_speakers': speakers
+        })
+        logger.info(f"Job settings - language: {language}, speakers: {speakers}")
 
         # Start download and processing in background
         thread = threading.Thread(target=download_and_process, args=(job_id, url))
@@ -838,6 +871,42 @@ def get_export_status(job_id: str, export_id: str):
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/api/open-folder/<job_id>', methods=['POST'])
+def open_folder(job_id: str):
+    """
+    Open the final output folder in file explorer.
+
+    Args:
+        job_id: Job identifier
+
+    Returns:
+        {'success': True} on success
+    """
+    import subprocess
+    import platform
+
+    job_dir = os.path.join(config.TEMP_DIR, job_id)
+    final_dir = os.path.join(job_dir, "final")
+
+    if not os.path.exists(final_dir):
+        return jsonify({'error': 'Final folder not found'}), 404
+
+    try:
+        system = platform.system()
+        if system == 'Windows':
+            os.startfile(final_dir)
+        elif system == 'Darwin':  # macOS
+            subprocess.run(['open', final_dir], check=True)
+        else:  # Linux
+            subprocess.run(['xdg-open', final_dir], check=True)
+
+        return jsonify({'success': True, 'path': final_dir})
+
+    except Exception as e:
+        logger.error(f"Error opening folder: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
 @app.route('/reprocess')
 def reprocess_page():
     """Serve reprocess UI page"""
@@ -956,6 +1025,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         all_clips = load_json(os.path.join(job_dir, 'clips.json'))
         metadata = load_json(os.path.join(job_dir, 'metadata.json'))
         source_channel = metadata.get('source_channel', '') if metadata else ''
+        language = metadata.get('whisper_language', config.WHISPER_LANGUAGE) if metadata else config.WHISPER_LANGUAGE
 
         if not all_clips:
             logger.error(f"No clips found for job {job_id}")
@@ -1044,7 +1114,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     style=config.CAPTION_STYLE,
                     clip_start=clip['start'],
                     clip_end=clip['end'],
-                    reframe_mode="crop"
+                    reframe_mode="crop",
+                    language=language
                 )
 
                 # Reframe with speaker tracking + burn caption
@@ -1100,6 +1171,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         if step == 'all':
             final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
             save_json(os.path.join(job_dir, "final_clips.json"), final_clips)
+            generate_captions_file(job_id, final_clips)
 
         # Complete
         job_manager.force_job_state(job_id, 'COMPLETED')
@@ -1162,7 +1234,7 @@ def generate_captions_for_clips(job_id: str, transcript: Dict, clips: list):
     logger.info("Caption generation complete")
 
 
-def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Dict, speaker_data: Dict, video_duration: float) -> list:
+def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Dict, speaker_data: Dict, video_duration: float, language: str = None) -> list:
     """
     Detect clips using AI or rule-based methods.
 
@@ -1173,12 +1245,13 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
         transcript_data: Transcript data from Whisper
         speaker_data: Speaker diarization data
         video_duration: Video duration in seconds
+        language: Language code for AI prompts (id, en, etc.)
 
     Returns:
         List of detected clips
     """
     if config.AI_CLIP_DETECTION_ENABLED:
-        clips = ai_clip_detector.detect_clips(transcript_data, video_duration, speaker_data)
+        clips = ai_clip_detector.detect_clips(transcript_data, video_duration, speaker_data, language=language)
         save_json(os.path.join(job_dir, 'clips_ai.json'), clips)
         logger.info(f"AI detected {len(clips)} quality clips")
     else:
@@ -1194,7 +1267,97 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
     return clips
 
 
-def process_clip_cutting(job_dir: str, video_path: str, clips: list, transcript_data: Dict):
+def generate_captions_file(job_id: str, clips: List[Dict], source_info: Dict = None):
+    """
+    Generate captions.md file with platform-specific titles, captions, and hashtags.
+
+    Args:
+        job_id: Job identifier
+        clips: List of clip dictionaries with platform metadata
+        source_info: Optional source video information (title, URL, language)
+    """
+    job_dir = get_job_dir(job_id)
+    final_dir = os.path.join(job_dir, "final")
+    os.makedirs(final_dir, exist_ok=True)
+
+    output_path = os.path.join(final_dir, "captions.md")
+
+    # Build markdown content
+    lines = []
+    lines.append("# Video Captions & Hashtags")
+    lines.append(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+
+    if source_info:
+        if source_info.get('title'):
+            lines.append(f"Source: {source_info['title']}")
+        if source_info.get('url'):
+            lines.append(f"URL: {source_info['url']}")
+        if source_info.get('language'):
+            lines.append(f"Language: {source_info['language']}")
+
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    for clip in clips:
+        clip_id = clip.get('clip_id', 0)
+        lines.append(f"## Clip {clip_id:02d}")
+        lines.append("")
+
+        # YouTube Shorts
+        youtube = clip.get('youtube', {})
+        if youtube:
+            lines.append("### YouTube Shorts")
+            lines.append(f"**Title:** {youtube.get('title', 'N/A')}")
+            lines.append("**Caption:**")
+            lines.append(youtube.get('caption', 'N/A'))
+            lines.append("")
+            hashtags = youtube.get('hashtags', [])
+            if hashtags:
+                lines.append(f"**Hashtags:** {' '.join(f'`{tag}`' for tag in hashtags)}")
+            lines.append("")
+            lines.append("---")
+            lines.append("")
+
+        # TikTok
+        tiktok = clip.get('tiktok', {})
+        if tiktok:
+            lines.append("### TikTok")
+            lines.append(f"**Title:** {tiktok.get('title', 'N/A')}")
+            lines.append("**Caption:**")
+            lines.append(tiktok.get('caption', 'N/A'))
+            lines.append("")
+            hashtags = tiktok.get('hashtags', [])
+            if hashtags:
+                lines.append(f"**Hashtags:** {' '.join(f'`{tag}`' for tag in hashtags)}")
+            lines.append("")
+            lines.append("---")
+            lines.append("")
+
+        # Instagram Reels
+        instagram = clip.get('instagram', {})
+        if instagram:
+            lines.append("### Instagram Reels")
+            lines.append(f"**Title:** {instagram.get('title', 'N/A')}")
+            lines.append("**Caption:**")
+            lines.append(instagram.get('caption', 'N/A'))
+            lines.append("")
+            hashtags = instagram.get('hashtags', [])
+            if hashtags:
+                lines.append(f"**Hashtags:** {' '.join(f'`{tag}`' for tag in hashtags)}")
+            lines.append("")
+            lines.append("---")
+            lines.append("")
+
+    # Write to file
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+
+    logger.info(f"Generated captions file: {output_path}")
+    return output_path
+
+
+def process_clip_cutting(job_dir: str, video_path: str, clips: list, transcript_data: Dict, language: str = None):
     """
     Cut clips from source video and generate captions.
 
@@ -1203,7 +1366,9 @@ def process_clip_cutting(job_dir: str, video_path: str, clips: list, transcript_
         video_path: Path to source video
         clips: List of clip dictionaries
         transcript_data: Transcript data for captions
+        language: Language code for caption word-breaking
     """
+    language = language or config.WHISPER_LANGUAGE
     for clip in clips:
         clip_path = os.path.join(job_dir, f"clip_{clip['clip_id']:03d}_16x9.mp4")
         clip_generator.cut_video(video_path, clip['start'], clip['end'], clip_path)
@@ -1228,7 +1393,8 @@ def process_clip_cutting(job_dir: str, video_path: str, clips: list, transcript_
                 style=config.CAPTION_STYLE,
                 clip_start=clip['start'],
                 clip_end=clip['end'],
-                reframe_mode=config.REFRAME_MODE
+                reframe_mode=config.REFRAME_MODE,
+                language=language
             )
             clip['caption_file'] = caption_path
             logger.info(f"Caption generated for clip {clip['clip_id']}")
@@ -1244,7 +1410,8 @@ def process_clip_with_dynamic_crop(
     job_dir: str,
     video_width: int,
     speaker_data: Dict = None,
-    source_channel: str = ""
+    source_channel: str = "",
+    language: str = None
 ) -> Dict:
     """
     Process a single clip with scene-based dynamic crop.
@@ -1355,7 +1522,8 @@ def process_clip_with_dynamic_crop(
         style=config.CAPTION_STYLE,
         clip_start=clip['start'],
         clip_end=clip['end'],
-        reframe_mode="crop"
+        reframe_mode="crop",
+        language=language
     )
     clip['caption_file'] = caption_path
 
@@ -1399,7 +1567,8 @@ def process_clip_with_scale_to_fit(
     video_path: str,
     transcript_data: Dict,
     job_dir: str,
-    source_channel: str = ""
+    source_channel: str = "",
+    language: str = None
 ) -> Dict:
     """
     Process a single clip with scale-to-fit mode (blurred background).
@@ -1411,6 +1580,7 @@ def process_clip_with_scale_to_fit(
         transcript_data: Full transcript data
         job_dir: Job directory
         source_channel: Source channel name for overlay
+        language: Language code for caption word-breaking
 
     Returns:
         Updated clip dict with paths
@@ -1451,7 +1621,8 @@ def process_clip_with_scale_to_fit(
         style=config.CAPTION_STYLE,
         clip_start=clip['start'],
         clip_end=clip['end'],
-        reframe_mode="scale_to_fit"
+        reframe_mode="scale_to_fit",
+        language=language
     )
     clip['caption_file'] = caption_path
 
@@ -1489,7 +1660,8 @@ def process_all_clips(
     job_dir: str,
     video_width: int,
     speaker_data: Dict = None,
-    source_channel: str = ""
+    source_channel: str = "",
+    language: str = None
 ) -> List[Dict]:
     """
     Process all clips with appropriate reframe mode.
@@ -1503,6 +1675,7 @@ def process_all_clips(
         video_width: Source video width
         speaker_data: Speaker diarization data for speaker selection in wide shots
         source_channel: Source channel name for overlay
+        language: Language code for caption word-breaking
 
     Returns:
         List of processed clips with updated paths
@@ -1521,7 +1694,8 @@ def process_all_clips(
                 job_dir=job_dir,
                 video_width=video_width,
                 speaker_data=speaker_data,
-                source_channel=source_channel
+                source_channel=source_channel,
+                language=language
             )
         else:
             processed_clip = process_clip_with_scale_to_fit(
@@ -1530,7 +1704,8 @@ def process_all_clips(
                 video_path=video_path,
                 transcript_data=transcript_data,
                 job_dir=job_dir,
-                source_channel=source_channel
+                source_channel=source_channel,
+                language=language
             )
 
         processed_clips.append(processed_clip)
@@ -1738,7 +1913,8 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
             clips = ai_clip_detector.detect_clips(
                 transcript=transcript_data,
                 video_duration_seconds=video_duration,
-                speaker_data=speaker_data
+                speaker_data=speaker_data,
+                language=whisper_language
             )
 
             save_json(os.path.join(job_dir, 'clips.json'), clips)
@@ -1790,7 +1966,8 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
                 job_dir=job_dir,
                 video_width=video_width,
                 speaker_data=speaker_data,
-                source_channel=source_channel
+                source_channel=source_channel,
+                language=whisper_language
             )
 
             update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')
@@ -1826,6 +2003,7 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
             # Build final metadata
             final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
             save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
+            generate_captions_file(job_id, final_clips)
 
             update_progress(job_id, 'COMPOSING', 100, started_at)
         finally:
@@ -1899,8 +2077,8 @@ def process_video(job_id: str, video_path: str):
         # Phase 2: ANALYZING (Clip Detection)
         job_manager.transition_job_state(job_id, 'ANALYZING')
         update_progress(job_id, 'ANALYZING', 0, started_at)
-        
-        clips = detect_clips(job_id, job_dir, video_path, transcript_data, speaker_data, video_duration)
+
+        clips = detect_clips(job_id, job_dir, video_path, transcript_data, speaker_data, video_duration, language=whisper_language)
         update_progress(job_id, 'ANALYZING', 100, started_at)
 
         # Phase 3: CLIPPING (now handled in process_all_clips)
@@ -1928,7 +2106,8 @@ def process_video(job_id: str, video_path: str):
             job_dir=job_dir,
             video_width=video_width,
             speaker_data=speaker_data,
-            source_channel=source_channel
+            source_channel=source_channel,
+            language=whisper_language
         )
 
         update_progress(job_id, 'COMPOSING', 60, started_at, 'Composing final clips...')
@@ -1969,6 +2148,7 @@ def process_video(job_id: str, video_path: str):
         # Phase 5: Metadata Assembly
         final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
         save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
+        generate_captions_file(job_id, final_clips)
         update_progress(job_id, 'COMPOSING', 100, started_at, 'Finalizing clips...')
 
         # Transition to COMPLETED
@@ -2086,6 +2266,11 @@ def process_reframe_job(
 
     all_clips = load_json(clip_ai_path)
 
+    # Load language from job metadata
+    metadata_path = os.path.join(config.TEMP_DIR, job_id, "metadata.json")
+    metadata = load_json(metadata_path) if os.path.exists(metadata_path) else {}
+    language = metadata.get('whisper_language', config.WHISPER_LANGUAGE)
+
     for clip_id in selected_clips:
         for resolution in resolutions:
             try:
@@ -2142,7 +2327,8 @@ def process_reframe_job(
                             style=config.CAPTION_STYLE,
                             clip_start=clip_start,
                             clip_end=clip_end,
-                            reframe_mode=config.REFRAME_MODE
+                            reframe_mode=config.REFRAME_MODE,
+                            language=language
                         )
                     else:
                         caption_file = None

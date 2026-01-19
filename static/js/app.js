@@ -10,10 +10,13 @@ let originalSegmentTexts = new Map();
 let reframeJobId = null;
 let reframeCheckInterval = null;
 
-// Smart Review UI State (Story 1.9)
+// Smart Review UI State (Story 1.9) - deprecated, kept for compatibility
 let isReviewGridExpanded = false;
 const AUTO_SELECT_COUNT = 5;
 let hoverPreviewTimer = null;
+
+// Completion UI State
+let completedJobId = null;
 
 // Batch Processing State
 let batchQueue = [];
@@ -44,12 +47,33 @@ document.addEventListener('DOMContentLoaded', function() {
 async function loadDefaultSettings() {
     try {
         const response = await fetch('/api/settings');
-        const settings = await response.json();
+        const data = await response.json();
+        const settings = data.settings || data;
         defaultSettings.language = settings.WHISPER_LANGUAGE || 'id';
         defaultSettings.speakers = settings.MAX_SPEAKERS || 2;
+
+        // Apply defaults to UI dropdowns
+        applyDefaultsToUI();
     } catch (error) {
         console.warn('Could not load default settings, using defaults');
     }
+}
+
+/**
+ * Apply default settings to UI dropdowns
+ */
+function applyDefaultsToUI() {
+    // Local File tab
+    const fileLanguageSelect = document.getElementById('fileLanguageSelect');
+    const fileSpeakersSelect = document.getElementById('fileSpeakersSelect');
+    if (fileLanguageSelect) fileLanguageSelect.value = defaultSettings.language;
+    if (fileSpeakersSelect) fileSpeakersSelect.value = defaultSettings.speakers;
+
+    // Single URL tab
+    const singleUrlLanguageSelect = document.getElementById('singleUrlLanguageSelect');
+    const singleUrlSpeakersSelect = document.getElementById('singleUrlSpeakersSelect');
+    if (singleUrlLanguageSelect) singleUrlLanguageSelect.value = defaultSettings.language;
+    if (singleUrlSpeakersSelect) singleUrlSpeakersSelect.value = defaultSettings.speakers;
 }
 
 /**
@@ -159,6 +183,10 @@ async function startSingleUrlProcessing() {
         return;
     }
 
+    // Get per-video settings
+    const language = document.getElementById('singleUrlLanguageSelect')?.value || defaultSettings.language;
+    const speakers = parseInt(document.getElementById('singleUrlSpeakersSelect')?.value) || defaultSettings.speakers;
+
     const processBtn = document.getElementById('processSingleBtn');
     processBtn.disabled = true;
     processBtn.textContent = 'Starting...';
@@ -170,7 +198,11 @@ async function startSingleUrlProcessing() {
         const response = await fetch('/api/download-video', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: url })
+            body: JSON.stringify({
+                url: url,
+                language: language,
+                speakers: speakers
+            })
         });
 
         const data = await response.json();
@@ -287,6 +319,12 @@ async function uploadFile(file) {
     if (sourceChannel) {
         formData.append('source_channel', sourceChannel);
     }
+
+    // Add per-video settings
+    const language = document.getElementById('fileLanguageSelect')?.value || defaultSettings.language;
+    const speakers = document.getElementById('fileSpeakersSelect')?.value || defaultSettings.speakers;
+    formData.append('language', language);
+    formData.append('speakers', speakers);
 
     try {
         showSection('progressSection');
@@ -499,6 +537,7 @@ function renderBatchQueue() {
                         <select class="batch-item-select lang-select" onchange="updateBatchItemSetting('${item.temp_id}', 'language', this.value)">
                             <option value="id" ${lang === 'id' ? 'selected' : ''}>ID</option>
                             <option value="en" ${lang === 'en' ? 'selected' : ''}>EN</option>
+                            <option value="auto" ${lang === 'auto' ? 'selected' : ''}>Auto</option>
                             <option value="ja" ${lang === 'ja' ? 'selected' : ''}>JA</option>
                             <option value="ko" ${lang === 'ko' ? 'selected' : ''}>KO</option>
                             <option value="zh" ${lang === 'zh' ? 'selected' : ''}>ZH</option>
@@ -720,6 +759,18 @@ function updateJobProgressUI(jobStatus) {
             infoEl.insertBefore(urlSpan, infoEl.firstChild);
         }
     }
+
+    // Add "Open Folder" button when completed
+    if (jobStatus.state === 'COMPLETED' && !jobElement.querySelector('.batch-job-open-folder')) {
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'batch-job-actions';
+        actionsDiv.innerHTML = `
+            <button onclick="openFinalFolder('${jobStatus.job_id}')" class="btn btn-sm btn-primary batch-job-open-folder">
+                📂 Open Folder
+            </button>
+        `;
+        jobElement.appendChild(actionsDiv);
+    }
 }
 
 /**
@@ -877,16 +928,10 @@ async function loadClips() {
 
         if (data.clips) {
             allClips = data.clips;
+            completedJobId = currentJobId;
 
-            // Sort clips by score (highest first) for smart review
-            allClips.sort((a, b) => {
-                const scoreA = a.quality_score || a.viral_score || 0;
-                const scoreB = b.quality_score || b.viral_score || 0;
-                return scoreB - scoreA;
-            });
-
-            // Show Smart Review UI instead of legacy clips selection
-            showSmartReviewUI(allClips);
+            // Show completion UI with clip count
+            showCompletionUI(allClips.length);
         } else {
             displayClips(data);
         }
@@ -895,6 +940,67 @@ async function loadClips() {
         console.error('Load clips error:', error);
         alert('Failed to load clips: ' + error.message);
     }
+}
+
+/**
+ * Show completion UI after processing
+ */
+function showCompletionUI(clipCount) {
+    document.getElementById('totalClipsGenerated').textContent = clipCount;
+
+    // Hide progress section and show completion
+    document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('completionSection').style.display = 'block';
+    document.getElementById('completionSection').scrollIntoView({ behavior: 'smooth' });
+}
+
+/**
+ * Open final folder in file explorer
+ */
+async function openFinalFolder(jobId = null) {
+    const targetJobId = jobId || completedJobId || currentJobId;
+    if (!targetJobId) {
+        alert('No job to open folder for');
+        return;
+    }
+
+    try {
+        const response = await fetch(`/api/open-folder/${targetJobId}`, {
+            method: 'POST'
+        });
+        const data = await response.json();
+
+        if (!data.success) {
+            alert('Failed to open folder: ' + (data.error || 'Unknown error'));
+        }
+    } catch (error) {
+        console.error('Open folder error:', error);
+        alert('Failed to open folder: ' + error.message);
+    }
+}
+
+/**
+ * Process another video - reset UI
+ */
+function processAnotherVideo() {
+    // Reset state
+    currentJobId = null;
+    completedJobId = null;
+    allClips = [];
+    selectedClipIds.clear();
+
+    // Hide completion section
+    document.getElementById('completionSection').style.display = 'none';
+
+    // Show upload section
+    document.getElementById('uploadSection').style.display = 'block';
+    document.getElementById('uploadSection').scrollIntoView({ behavior: 'smooth' });
+
+    // Reset file input
+    document.getElementById('fileInput').value = '';
+    document.getElementById('uploadPlaceholder').style.display = 'block';
+    document.getElementById('uploadReady').style.display = 'none';
+    document.getElementById('processButtonArea').style.display = 'none';
 }
 
 // ============================================

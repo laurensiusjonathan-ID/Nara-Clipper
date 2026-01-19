@@ -25,8 +25,10 @@ class AIClipDetector:
         self.api_url = config.get_llm_api_url()
         self.api_key = config.get_llm_api_key()
         self.model = config.LLM_MODEL
-        self.keywords = self._load_keywords()
+        self.keywords = {}  # Language -> keywords mapping
+        self._load_all_keywords()
         self.total_tokens_used = 0
+        self.language = 'id'  # Default language
         logger.info(f"AIClipDetector initialized (provider: {config.LLM_API_PROVIDER})")
 
     def _get_speaker_at_time(self, timestamp: float, speaker_segments: List[Dict]) -> str:
@@ -52,9 +54,19 @@ class AIClipDetector:
                     return "[GUEST]"
         return ""  # No speaker detected (silence/transition)
 
-    def _load_keywords(self) -> List[str]:
-        """Load high-value keywords from config for prompt hints"""
-        keywords_path = os.path.join(config.BASE_DIR, "config", "engagement_keywords.json")
+    def _load_all_keywords(self) -> None:
+        """Load keywords for all supported languages"""
+        # Load Indonesian keywords
+        self.keywords['id'] = self._load_keywords_for_language('id')
+        # Load English keywords
+        self.keywords['en'] = self._load_keywords_for_language('en')
+
+    def _load_keywords_for_language(self, lang: str) -> List[str]:
+        """Load high-value keywords from config for a specific language"""
+        if lang == 'en':
+            keywords_path = os.path.join(config.BASE_DIR, "config", "engagement_keywords_en.json")
+        else:
+            keywords_path = os.path.join(config.BASE_DIR, "config", "engagement_keywords.json")
 
         try:
             with open(keywords_path, 'r', encoding='utf-8') as f:
@@ -77,8 +89,17 @@ class AIClipDetector:
             return all_keywords[:30]
 
         except (FileNotFoundError, json.JSONDecodeError) as e:
-            logger.warning(f"Could not load keywords: {e}")
-            return []
+            logger.warning(f"Could not load keywords for {lang}: {e}")
+            # Fallback keywords
+            if lang == 'en':
+                return ["secret", "actually", "here's why", "the truth", "nobody talks about",
+                        "game changer", "mistake", "lesson", "breakthrough", "revealed"]
+            return ["rahasia", "ternyata", "tips", "kenapa"]
+
+    def _get_keywords_for_language(self) -> List[str]:
+        """Get keywords for current language with fallback"""
+        lang = self.language if self.language in self.keywords else 'en'
+        return self.keywords.get(lang, self.keywords.get('en', []))
 
     def calculate_target_clips(self, video_duration_seconds: float) -> int:
         """
@@ -96,7 +117,8 @@ class AIClipDetector:
         self,
         transcript: Dict,
         video_duration_seconds: float,
-        speaker_data: Dict = None
+        speaker_data: Dict = None,
+        language: str = None
     ) -> List[Dict]:
         """
         Detect optimal clips using single-pass AI approach.
@@ -105,11 +127,15 @@ class AIClipDetector:
             transcript: Whisper transcript with segments
             video_duration_seconds: Total video duration
             speaker_data: Optional speaker diarization data for Q&A context
+            language: Language code (id, en, etc.) for prompt selection
 
         Returns:
             List of clip candidates with start, end, score, and metadata
         """
         self._speaker_data = speaker_data
+        # Set language for prompt selection (default to config or 'id')
+        self.language = language or config.WHISPER_LANGUAGE or 'id'
+        logger.info(f"AI Clip Detection using language: {self.language}")
 
         if not transcript.get('segments'):
             logger.warning("No transcript segments provided")
@@ -174,9 +200,77 @@ class AIClipDetector:
             return self._fallback_detection(transcript)
 
     def _build_system_prompt(self) -> str:
-        """Build optimized system prompt for clip detection"""
-        keywords_hint = ", ".join(self.keywords[:15]) if self.keywords else "rahasia, ternyata, tips, kenapa"
+        """Build optimized system prompt for clip detection based on language"""
+        keywords = self._get_keywords_for_language()
+        keywords_hint = ", ".join(keywords[:15]) if keywords else "secret, actually, tips, why"
 
+        # Use English prompt for non-Indonesian languages
+        if self.language != 'id':
+            return self._build_english_system_prompt(keywords_hint)
+        else:
+            return self._build_indonesian_system_prompt(keywords_hint)
+
+    def _build_english_system_prompt(self, keywords_hint: str) -> str:
+        """Build English system prompt for clip detection"""
+        return f"""Expert content strategist for TikTok/Reels/Shorts.
+
+TASK: Identify viral moments from podcast interview transcript.
+
+TRANSCRIPT FORMAT: [MM:SS][H]=host, [MM:SS][G]=guest
+
+GOOD CLIP CRITERIA:
+1. Strong hook in first 3 seconds (shocking/question/emotional)
+2. Complete Q&A: full host question [H] + complete guest answer [G], NEVER cut mid-answer
+3. Single focused topic with payoff/insight at the end
+4. Duration {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} seconds (10-20 transcript lines)
+
+HOOK TEXT (max {config.HOOK_COVER_CONFIG['max_words']} words, for cover & VO):
+✓ "How did you become a TV host?" / "I slept on the streets for 3 months"
+✗ "An interesting question about work differences" (too descriptive)
+
+SCORING 0-100 (MUST BE CONSISTENT):
+hook_strength:
+- 90-100: Guaranteed scroll-stopper (shocking/unexpected)
+- 70-89: Very likely to stop scroll
+- 50-69: Average
+- <50: Skip
+
+emotional_intensity:
+- 90-100: Highly emotional (funny/inspiring/shocking/relatable)
+- 70-89: Makes you feel something
+- 50-69: Slightly emotional
+- <50: Flat
+
+shareability:
+- 90-100: Quotable, taggable, debate-worthy
+- 70-89: Likely to share with friends
+- 50-69: Save but not share
+- <50: Not shareable
+
+HOOK TYPES: shocking, question, controversial, emotional, quote, reaction
+
+PRIORITY KEYWORDS: {keywords_hint}
+
+TIME RULES:
+- Output in SECONDS (180.0 = 3 minutes)
+- CORRECT: start:180, end:285 = 105 seconds ✓
+- WRONG: start:3.6, end:4.5 = 0.9 seconds ✗ TOO SHORT!
+
+METADATA PER CLIP (for posting):
+Generate title, caption, hashtags for 3 platforms (ALL IN ENGLISH):
+1. youtube: title (SEO, <40 chars), caption (informative), hashtags (3-4, always include #Shorts)
+2. tiktok: title (casual/trendy), caption (conversational), hashtags (5-6 niche tags)
+3. instagram: title (polished, emoji OK), caption (include CTA), hashtags (5-8 mix)
+
+HASHTAG RULES:
+- AVOID: #fyp, #foryou, #viral, #trending (generic spam)
+- USE: niche-specific, content-descriptive, topic-relevant
+- Formula: [1 platform tag] + [2-3 niche] + [1-2 content-specific]
+
+Response: JSON only."""
+
+    def _build_indonesian_system_prompt(self, keywords_hint: str) -> str:
+        """Build Indonesian system prompt for clip detection"""
         return f"""Expert content strategist untuk TikTok/Reels/Shorts.
 
 TUGAS: Identifikasi momen viral dari transkrip podcast interview.
@@ -221,6 +315,17 @@ ATURAN WAKTU:
 - BENAR: start:180, end:285 = 105 detik ✓
 - SALAH: start:3.6, end:4.5 = 0.9 detik ✗ TERLALU PENDEK!
 
+METADATA PER CLIP (untuk posting):
+Generate title, caption, hashtags untuk 3 platform:
+1. youtube: title (SEO, <40 chars), caption (informative), hashtags (3-4, always include #Shorts)
+2. tiktok: title (casual/trendy), caption (conversational), hashtags (5-6 niche tags)
+3. instagram: title (polished, emoji OK), caption (include CTA), hashtags (5-8 mix)
+
+HASHTAG RULES:
+- AVOID: #fyp, #foryou, #viral, #trending (generic spam)
+- USE: niche-specific, content-descriptive, topic-relevant
+- Formula: [1 platform tag] + [2-3 niche] + [1-2 content-specific]
+
 Response: JSON only."""
 
     def _build_user_prompt(
@@ -229,13 +334,30 @@ Response: JSON only."""
         duration_minutes: int,
         target_count: int
     ) -> str:
-        """Build optimized user prompt"""
+        """Build optimized user prompt based on language"""
         formatted_transcript = self._format_transcript(transcript, getattr(self, '_speaker_data', None))
 
+        if self.language != 'id':
+            return self._build_english_user_prompt(formatted_transcript, duration_minutes, target_count)
+        else:
+            return self._build_indonesian_user_prompt(formatted_transcript, duration_minutes, target_count)
+
+    def _build_english_user_prompt(self, formatted_transcript: str, duration_minutes: int, target_count: int) -> str:
+        """Build English user prompt"""
+        return f"""Transcript {duration_minutes} minutes. Target: {target_count} clips (score >= {config.VIRAL_SCORE_THRESHOLD}).
+
+OUTPUT JSON:
+{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "hook": "How did you become a TV host?", "reason": "Complete Q&A with insight", "hook_type": "question", "youtube": {{"title": "Secret to becoming TV host", "caption": "The journey was longer than expected...", "hashtags": ["#Shorts", "#Career", "#Inspiration"]}}, "tiktok": {{"title": "POV: becoming a TV host", "caption": "I got rejected 50 times before...", "hashtags": ["#storytime", "#career", "#success", "#hosting", "#tips"]}}, "instagram": {{"title": "Journey to TV host 🎤", "caption": "Save for motivation! Real story...", "hashtags": ["#reels", "#hosting", "#career", "#inspiration", "#success", "#motivation"]}}}}]}}
+
+TRANSCRIPT:
+{formatted_transcript}"""
+
+    def _build_indonesian_user_prompt(self, formatted_transcript: str, duration_minutes: int, target_count: int) -> str:
+        """Build Indonesian user prompt"""
         return f"""Transkrip {duration_minutes} menit. Target: {target_count} clip (score >= {config.VIRAL_SCORE_THRESHOLD}).
 
 OUTPUT JSON:
-{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "hook": "Kok bisa jadi host TV?", "reason": "Q&A lengkap", "hook_type": "question"}}]}}
+{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "hook": "Kok bisa jadi host TV?", "reason": "Q&A lengkap", "hook_type": "question", "youtube": {{"title": "Rahasia jadi host TV", "caption": "Ternyata jalannya panjang...", "hashtags": ["#Shorts", "#Karir", "#Inspirasi"]}}, "tiktok": {{"title": "POV: jadi host TV", "caption": "Gue ditolak 50 kali sebelum...", "hashtags": ["#storytime", "#karir", "#sukses", "#hosting", "#tips"]}}, "instagram": {{"title": "Perjalanan jadi host TV 🎤", "caption": "Save buat motivasi! Kisah nyata...", "hashtags": ["#reels", "#hosting", "#karir", "#inspirasi", "#sukses", "#motivasi"]}}}}]}}
 
 TRANSKRIP:
 {formatted_transcript}"""
@@ -425,6 +547,10 @@ TRANSKRIP:
                     "hook_ssml": clip.get('hook_ssml', ''),  # SSML version for expressive TTS
                     "reason": clip.get('reason', 'AI detected'),
                     "hook_type": clip.get('hook_type', ''),
+                    # Platform metadata for captions
+                    "youtube": clip.get('youtube', {}),
+                    "tiktok": clip.get('tiktok', {}),
+                    "instagram": clip.get('instagram', {}),
                     # Legacy fields for backward compatibility
                     "llm_score": int(avg_score / 10),  # Convert to 1-10 scale
                     "llm_reason": clip.get('reason', '')

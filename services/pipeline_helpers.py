@@ -173,6 +173,11 @@ def determine_reframe_mode(
         logger.info("Using static face centering (no face positions available)")
         return False, None
 
+    # Check if diarization was skipped
+    if speaker_data.get('skipped'):
+        logger.warning("Diarization was skipped, using face clustering only")
+        logger.warning("Speaker tracking will be based on face positions, not voice")
+
     # Create matcher - it will handle missing speaker data gracefully
     logger.info("Using Speaker-Aware Centering mode")
     matcher = SpeakerFaceMatcher(video_width=video_width)
@@ -186,6 +191,7 @@ def determine_reframe_mode(
         logger.info(f"Speaker positions mapped: {matcher.speaker_positions}")
     else:
         # No speaker segments but have face positions - use face clusters directly
+        # This works even when diarization is skipped
         logger.warning("No speaker segments available, using face clusters for positioning")
         face_positions = face_data.get('positions', [])
         clusters = matcher._cluster_face_positions(face_positions)
@@ -218,12 +224,16 @@ def build_final_clip_metadata(
     """
     final_clips = []
     speaker_segments = (speaker_data or {}).get('segments', [])
+
+    # If diarization was skipped, mark all clips as having unknown speakers
+    diarization_skipped = (speaker_data or {}).get('skipped', False)
+
     for clip in clips:
         clip_speakers = speaker_detector.get_speakers_for_clip(
             clip['start'],
             clip['end'],
             speaker_segments
-        )
+        ) if not diarization_skipped else []
 
         final_clip = {
             'clip_id': clip['clip_id'],
@@ -233,12 +243,16 @@ def build_final_clip_metadata(
             'text': clip['text'],
             'quality_score': clip['quality_score'],
             'reason': clip['reason'],
-            'speakers': clip_speakers,
+            'speakers': clip_speakers if clip_speakers else ['Unknown'],
             'files': clip.get('files', {}),
             'keyword_score': clip.get('keyword_score', 0),
             'keyword_matches': clip.get('keyword_matches', {}),
             'llm_score': clip.get('llm_score', 0),
-            'llm_reason': clip.get('llm_reason', '')
+            'llm_reason': clip.get('llm_reason', ''),
+            # Platform metadata for captions.md
+            'youtube': clip.get('youtube', {}),
+            'tiktok': clip.get('tiktok', {}),
+            'instagram': clip.get('instagram', {}),
         }
         final_clips.append(final_clip)
 

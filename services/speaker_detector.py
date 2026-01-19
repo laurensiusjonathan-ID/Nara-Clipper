@@ -126,6 +126,18 @@ class SpeakerDetector:
         max_spk = max_speakers or config.MAX_SPEAKERS
         logger.info(f"Max speakers: {max_spk}")
 
+        # Check if we should skip diarization for 2-speaker videos
+        if config.SKIP_DIARIZATION_FOR_2_SPEAKERS and max_spk == 2:
+            logger.warning("SKIPPING speaker diarization (SKIP_DIARIZATION_FOR_2_SPEAKERS=True)")
+            logger.warning("Using face clustering for positioning instead (30+ min faster)")
+            logger.warning("Trade-off: Cannot distinguish which speaker is talking")
+            return {
+                "speakers": [],
+                "segments": [],
+                "total_speakers": 0,
+                "skipped": True  # Flag to indicate diarization was skipped
+            }
+
         try:
             # Extract audio to temporary WAV file (Pyannote works better with audio files)
             import tempfile
@@ -155,7 +167,17 @@ class SpeakerDetector:
 
             # Run diarization on audio file with max_speakers constraint
             logger.info(f"Running speaker diarization (max_speakers={max_spk})...")
+            logger.info("This may take 10-30 minutes on CPU depending on video length...")
+
+            # Track progress with time-based logging
+            import time
+            diarization_start = time.time()
+
+            # Run diarization
             diarization = self.pipeline(temp_audio_path, num_speakers=max_spk)
+
+            elapsed = time.time() - diarization_start
+            logger.info(f"Diarization processing completed in {elapsed:.1f}s")
 
             # Process results
             speaker_mapping = {}
