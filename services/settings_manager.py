@@ -16,6 +16,7 @@ DEFAULT_SETTINGS = {
     'CAPTION_STYLE': 'hormozi',
     'HOOK_TEXT_STYLE': 'viral_pop',
     'TARGET_FORMATS': ['9:16'],
+    'TTS_VOICE_SELECTION': {'id': 'male', 'en': 'male'},
     'AI_CLIP_DETECTION_ENABLED': True,
     'CAPTION_ENABLED': True,
     'REFRAMING_ENABLED': True,

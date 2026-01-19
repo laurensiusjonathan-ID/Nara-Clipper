@@ -50,7 +50,6 @@ class HookCoverGenerator:
         self.config = config.HOOK_COVER_CONFIG
         self.styles = config.HOOK_TYPE_STYLES
         self.ken_burns = config.KEN_BURNS_CONFIG
-        self.tts_voice = "id-ID-ArdiNeural"  # Indonesian male voice
 
     def generate_cover(
         self,
@@ -61,7 +60,8 @@ class HookCoverGenerator:
         crop_x: Optional[float] = None,
         video_width: int = 1920,
         reframed_clip_path: Optional[str] = None,
-        source_channel: Optional[str] = None
+        source_channel: Optional[str] = None,
+        language: Optional[str] = None
     ) -> Optional[str]:
         """
         Generate a hook cover video for a clip.
@@ -75,6 +75,7 @@ class HookCoverGenerator:
             video_width: Source video width (for calculating crop position)
             reframed_clip_path: Path to already-reframed 9:16 clip (faster approach)
             source_channel: Optional source channel name for overlay
+            language: Language code for TTS voice selection (id, en, etc.)
 
         Returns:
             Path to generated cover video, or None if failed
@@ -106,7 +107,7 @@ class HookCoverGenerator:
             # Generate TTS audio - uses same truncated text as display
             # Use original tts_hook_type for prosody settings (pitch, rate, volume)
             tts_output = os.path.join(output_dir, f"tts_{clip_id}.mp3")
-            tts_duration = self._generate_tts(hook_text, tts_output, hook_type=tts_hook_type)
+            tts_duration = self._generate_tts(hook_text, tts_output, hook_type=tts_hook_type, language=language)
 
             if tts_duration is None or tts_duration <= 0:
                 # Fallback to calculated duration if TTS fails
@@ -147,10 +148,14 @@ class HookCoverGenerator:
             logger.error(f"Error generating hook cover: {e}")
             return None
 
-    def _generate_tts(self, text: str, output_path: str, hook_type: str = "") -> Optional[float]:
-        """Generate TTS audio using edge-tts with voice presets based on hook type."""
+    def _generate_tts(self, text: str, output_path: str, hook_type: str = "", language: str = None) -> Optional[float]:
+        """Generate TTS audio using edge-tts with voice presets based on hook type and language."""
         try:
             import edge_tts
+
+            # Get TTS voice based on language
+            tts_voice = config.get_tts_voice(language)
+            logger.info(f"TTS voice selected: {tts_voice} (language={language})")
 
             # Map hook_type variations to normalized categories
             hook_type_aliases = {
@@ -183,7 +188,7 @@ class HookCoverGenerator:
             async def _generate():
                 communicate = edge_tts.Communicate(
                     text,
-                    self.tts_voice,
+                    tts_voice,
                     rate=prosody['rate'],
                     pitch=prosody['pitch'],
                     volume=prosody['volume']
@@ -961,7 +966,8 @@ class HookCoverGenerator:
         video_path: str,
         clips: List[Dict],
         output_dir: str,
-        job_id: str
+        job_id: str,
+        language: str = None
     ) -> List[Dict]:
         """
         Generate covers for multiple clips.
@@ -971,6 +977,7 @@ class HookCoverGenerator:
             clips: List of clip metadata
             output_dir: Output directory
             job_id: Job identifier
+            language: Language code for TTS voice selection
 
         Returns:
             List of clips with cover_path added
@@ -982,7 +989,8 @@ class HookCoverGenerator:
                 video_path=video_path,
                 clip_metadata=clip,
                 output_dir=output_dir,
-                job_id=job_id
+                job_id=job_id,
+                language=language
             )
             clip['cover_path'] = cover_path
 

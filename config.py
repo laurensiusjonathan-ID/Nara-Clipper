@@ -448,6 +448,43 @@ CAPTION_WORD_CONFIG = {
 # Legacy alias for backward compatibility
 HORMOZI_LONG_WORD_CONFIG = CAPTION_WORD_CONFIG["id"]
 
+# ============================================================
+# TTS Voice Configuration (Edge TTS)
+# ============================================================
+# Voice names from Microsoft Edge TTS
+# Full list: https://docs.microsoft.com/en-us/azure/cognitive-services/speech-service/language-support
+TTS_VOICES = {
+    "id": {
+        "male": "id-ID-ArdiNeural",
+        "female": "id-ID-GadisNeural",
+        "default": "male",  # Default gender for Indonesian
+    },
+    "en": {
+        "male": "en-US-GuyNeural",
+        "female": "en-US-JennyNeural",
+        "default": "male",  # Default gender for English
+    },
+}
+
+# Active voice selection per language (configurable via settings UI)
+TTS_VOICE_SELECTION = {
+    "id": "male",  # Options: "male", "female"
+    "en": "male",  # Options: "male", "female"
+}
+
+def get_tts_voice(language: str = None) -> str:
+    """Get TTS voice name based on language and gender selection."""
+    lang = language or WHISPER_LANGUAGE or "id"
+    # Normalize language code (e.g., "id-ID" -> "id")
+    lang = lang.split("-")[0].lower()
+
+    if lang not in TTS_VOICES:
+        lang = "id"  # Fallback to Indonesian
+
+    voice_config = TTS_VOICES[lang]
+    gender = TTS_VOICE_SELECTION.get(lang, voice_config.get("default", "male"))
+    return voice_config.get(gender, voice_config.get("male"))
+
 def get_caption_word_config(language: str = None) -> dict:
     """Get language-specific caption word config."""
     lang = language or WHISPER_LANGUAGE or "id"

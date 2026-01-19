@@ -94,6 +94,32 @@
                 </div>
             </section>
 
+            <!-- TTS Voice Settings -->
+            <section class="settings-section">
+                <div class="card">
+                    <h2>🎙️ TTS Voice (Hook Cover)</h2>
+                    <p class="section-hint">Voice for hook cover narration. Match language to video content.</p>
+
+                    <div class="setting-group">
+                        <label for="ttsVoiceId">Indonesian Voice</label>
+                        <select id="ttsVoiceId" name="TTS_VOICE_ID">
+                            <option value="male">Ardi (Male)</option>
+                            <option value="female">Gadis (Female)</option>
+                        </select>
+                        <span class="setting-hint">id-ID-ArdiNeural / id-ID-GadisNeural</span>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="ttsVoiceEn">English Voice</label>
+                        <select id="ttsVoiceEn" name="TTS_VOICE_EN">
+                            <option value="male">Guy (Male)</option>
+                            <option value="female">Jenny (Female)</option>
+                        </select>
+                        <span class="setting-hint">en-US-GuyNeural / en-US-JennyNeural</span>
+                    </div>
+                </div>
+            </section>
+
             <!-- Video Processing -->
             <section class="settings-section">
                 <div class="card">
@@ -431,6 +457,11 @@
                 setFieldValue('maxSpeakers', settings.MAX_SPEAKERS);
                 setFieldValue('serverPort', settings.PORT);
 
+                // TTS Voice settings
+                const ttsVoiceSelection = settings.TTS_VOICE_SELECTION || {};
+                setFieldValue('ttsVoiceId', ttsVoiceSelection.id || 'male');
+                setFieldValue('ttsVoiceEn', ttsVoiceSelection.en || 'male');
+
                 // Update hook style preview after loading
                 updateHookStylePreview();
 
@@ -531,6 +562,12 @@
             settings.AI_CLIP_MAX_COUNT = parseInt(formData.get('AI_CLIP_MAX_COUNT'));
             settings.MAX_SPEAKERS = parseInt(formData.get('MAX_SPEAKERS'));
             settings.PORT = parseInt(formData.get('PORT'));
+
+            // TTS Voice settings
+            settings.TTS_VOICE_SELECTION = {
+                id: formData.get('TTS_VOICE_ID') || 'male',
+                en: formData.get('TTS_VOICE_EN') || 'male'
+            };
 
             // Target Formats (checkboxes)
             const targetFormats = [];

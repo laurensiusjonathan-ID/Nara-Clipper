@@ -1025,7 +1025,12 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         all_clips = load_json(os.path.join(job_dir, 'clips.json'))
         metadata = load_json(os.path.join(job_dir, 'metadata.json'))
         source_channel = metadata.get('source_channel', '') if metadata else ''
-        language = metadata.get('whisper_language', config.WHISPER_LANGUAGE) if metadata else config.WHISPER_LANGUAGE
+        # Resolve language: use detected from transcript if setting is "auto"
+        language_setting = metadata.get('whisper_language', config.WHISPER_LANGUAGE) if metadata else config.WHISPER_LANGUAGE
+        if language_setting == 'auto' and transcript_data:
+            language = transcript_data.get('language', 'id')
+        else:
+            language = language_setting
 
         if not all_clips:
             logger.error(f"No clips found for job {job_id}")
@@ -1140,7 +1145,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     crop_x=first_crop_x,
                     video_width=clip_video_width,
                     reframed_clip_path=reframed_path,
-                    source_channel=source_channel
+                    source_channel=source_channel,
+                    language=language
                 )
                 clip['cover_path'] = cover_path
 
@@ -1553,7 +1559,8 @@ def process_clip_with_dynamic_crop(
         crop_x=first_crop_x,
         video_width=video_width,
         reframed_clip_path=reframed_path,
-        source_channel=source_channel
+        source_channel=source_channel,
+        language=language
     )
     clip['cover_path'] = cover_path
     logger.info(f"Clip {clip_id}: Generated hook cover with crop_x={first_crop_x}")
@@ -1645,7 +1652,8 @@ def process_clip_with_scale_to_fit(
         output_dir=covers_dir,
         job_id=job_id,
         reframed_clip_path=reframed_path,
-        source_channel=source_channel
+        source_channel=source_channel,
+        language=language
     )
     clip['cover_path'] = cover_path
 
@@ -2266,10 +2274,16 @@ def process_reframe_job(
 
     all_clips = load_json(clip_ai_path)
 
-    # Load language from job metadata
+    # Load language from job metadata (with auto-detect fallback)
     metadata_path = os.path.join(config.TEMP_DIR, job_id, "metadata.json")
     metadata = load_json(metadata_path) if os.path.exists(metadata_path) else {}
-    language = metadata.get('whisper_language', config.WHISPER_LANGUAGE)
+    language_setting = metadata.get('whisper_language', config.WHISPER_LANGUAGE)
+    if language_setting == 'auto':
+        transcript_path = os.path.join(config.TEMP_DIR, job_id, "transcript.json")
+        transcript_data = load_json(transcript_path) if os.path.exists(transcript_path) else {}
+        language = transcript_data.get('language', 'id')
+    else:
+        language = language_setting
 
     for clip_id in selected_clips:
         for resolution in resolutions:
