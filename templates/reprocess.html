@@ -172,6 +172,25 @@
             overflow-y: auto;
             border-radius: 4px;
         }
+        .ai-clip-section {
+            margin-bottom: 20px;
+            padding: 15px;
+            background: #fff3cd;
+            border: 1px solid #ffc107;
+            border-radius: 8px;
+        }
+        .btn-warning {
+            background: #ffc107;
+            color: #000;
+        }
+        .btn-warning:hover {
+            background: #e0a800;
+        }
+        .btn-warning:disabled {
+            background: #ffc107;
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
     </style>
 </head>
 <body>
@@ -195,6 +214,17 @@
             <div id="jobInfo" class="job-info" style="display: none;">
                 <h3>Job Data Status</h3>
                 <div id="dataStatus"></div>
+
+                <!-- AI Clip Re-detect Section -->
+                <div class="ai-clip-section">
+                    <h3 style="margin-top: 0;">AI Clip Detection</h3>
+                    <button id="btn-redetect-ai" class="btn btn-warning" disabled>
+                        Re-detect AI Clips
+                    </button>
+                    <small class="text-muted d-block mt-2">
+                        Re-run AI clip detection (deletes all existing clips)
+                    </small>
+                </div>
 
                 <h3 style="margin-top: 20px;">Clips</h3>
                 <div>
@@ -306,7 +336,16 @@
             }
         }
 
+        function updateRedetectButton(jobInfo) {
+            const btn = document.getElementById('btn-redetect-ai');
+            const hasTranscript = jobInfo.available_steps.includes('ai_clip');
+            btn.disabled = !hasTranscript;
+        }
+
         function displayJobInfo(data) {
+            // Update re-detect button state
+            updateRedetectButton(data);
+
             // Show status
             const statusHtml = `
                 <div class="status-item">
@@ -359,6 +398,45 @@
             document.querySelectorAll('.clip-checkbox').forEach(cb => cb.checked = checked);
         }
 
+        async function reprocessJob(step, clipIds = null) {
+            currentJobId = currentJobId;
+            const body = { step: step };
+            if (clipIds) {
+                body.clip_ids = clipIds;
+            }
+
+            try {
+                const response = await fetch(`/api/reprocess/${currentJobId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+
+                const data = await response.json();
+                addLog('Server: ' + data.message);
+
+                // Start polling for status
+                if (pollInterval) clearInterval(pollInterval);
+                pollInterval = setInterval(pollStatus, 2000);
+
+            } catch (err) {
+                addLog('Error: ' + err.message);
+                document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
+            }
+        }
+
+        // Re-detect AI Clips button handler
+        document.getElementById('btn-redetect-ai').addEventListener('click', async () => {
+            if (!confirm('This will DELETE all existing clips and re-detect using AI.\n\nContinue?')) {
+                return;
+            }
+            document.getElementById('btn-redetect-ai').disabled = true;
+            document.getElementById('progressSection').style.display = 'block';
+            document.getElementById('logOutput').innerHTML = '';
+            addLog('Starting: AI clip re-detection');
+            await reprocessJob('ai_clip');
+        });
+
         async function runStep(step) {
             const selectedClips = [];
             document.querySelectorAll('.clip-checkbox:checked').forEach(cb => {
@@ -401,7 +479,7 @@
 
             } catch (err) {
                 addLog('Error: ' + err.message);
-                document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+                document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
             }
         }
 
@@ -413,7 +491,9 @@
                 if (!response.ok) {
                     clearInterval(pollInterval);
                     addLog('Job completed or not found, stopped polling');
-                    document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+                    document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
+                    // Reload job info to update re-detect button state
+                    if (currentJobId) loadJobInfo(currentJobId);
                     return;
                 }
 
@@ -429,11 +509,13 @@
                 if (data.state === 'COMPLETED' || data.state === 'FAILED' ||
                     data.status === 'COMPLETED' || data.status === 'FAILED') {
                     clearInterval(pollInterval);
-                    document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+                    document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
 
                     if (data.state === 'COMPLETED' || data.status === 'COMPLETED') {
                         addLog('Done!');
                         alert('Processing complete!');
+                        // Reload job info to show new clips
+                        if (currentJobId) loadJobInfo(currentJobId);
                     } else {
                         addLog('Failed');
                     }
@@ -442,7 +524,7 @@
             } catch (err) {
                 clearInterval(pollInterval);
                 addLog('Poll error: ' + err.message + ' - stopped polling');
-                document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = false);
+                document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
             }
         }
 

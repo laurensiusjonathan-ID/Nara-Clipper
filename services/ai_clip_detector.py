@@ -12,6 +12,11 @@ import config
 from utils import logger
 
 
+class AIClipDetectionError(Exception):
+    """Raised when AI clip detection fails and should not fallback."""
+    pass
+
+
 class AIClipDetector:
     """
     AI-powered clip detection that identifies viral-worthy moments.
@@ -142,8 +147,7 @@ class AIClipDetector:
             return []
 
         if not self.api_key:
-            logger.warning("LLM API key not configured, falling back to rule-based")
-            return self._fallback_detection(transcript)
+            raise AIClipDetectionError("LLM API key not configured")
 
         target_count = self.calculate_target_clips(video_duration_seconds)
         duration_minutes = int(video_duration_seconds / 60)
@@ -190,14 +194,24 @@ class AIClipDetector:
                 logger.info(f"Total tokens used: {self.total_tokens_used:,}")
                 logger.info(f"Tokens per clip: {self.total_tokens_used // len(clips) if clips else 0:,}")
 
+                # Check for 0 clips detected
+                if len(clips) == 0:
+                    raise AIClipDetectionError("AI detected 0 clips")
+
                 return clips
             else:
-                logger.warning("No response from LLM, falling back to rule-based")
-                return self._fallback_detection(transcript)
+                raise AIClipDetectionError("No response from LLM API")
 
+        except AIClipDetectionError:
+            raise
+        except requests.exceptions.Timeout:
+            raise AIClipDetectionError("LLM API timeout")
+        except requests.exceptions.RequestException as e:
+            raise AIClipDetectionError(f"LLM API request failed: {e}")
+        except json.JSONDecodeError as e:
+            raise AIClipDetectionError(f"Failed to parse LLM response: {e}")
         except Exception as e:
-            logger.error(f"AI clip detection failed: {e}")
-            return self._fallback_detection(transcript)
+            raise AIClipDetectionError(f"AI clip detection failed: {e}")
 
     def _build_system_prompt(self) -> str:
         """Build optimized system prompt for clip detection based on language"""
@@ -653,40 +667,3 @@ TRANSKRIP:
 
         return valid_clips
 
-    def _fallback_detection(self, transcript: Dict) -> List[Dict]:
-        """Fallback to simple rule-based detection if AI fails"""
-        logger.info("Using fallback rule-based detection")
-
-        segments = transcript.get('segments', [])
-        if not segments:
-            return []
-
-        clips = []
-        clip_id = 1
-        current_start = 0
-        current_text = []
-
-        for i, seg in enumerate(segments):
-            current_text.append(seg.get('text', ''))
-            current_end = seg.get('end', 0)
-            duration = current_end - current_start
-
-            # Simple rule: create clip every 45-60 seconds at sentence end
-            is_sentence_end = seg.get('text', '').strip().endswith(('.', '!', '?'))
-            is_last = i == len(segments) - 1
-
-            if (duration >= 45 and is_sentence_end) or (is_last and duration >= 30):
-                clips.append({
-                    "clip_id": clip_id,
-                    "start": current_start,
-                    "end": current_end,
-                    "duration": duration,
-                    "text": " ".join(current_text).strip(),
-                    "quality_score": 0.5,
-                    "reason": "Fallback detection"
-                })
-                clip_id += 1
-                current_start = current_end
-                current_text = []
-
-        return clips

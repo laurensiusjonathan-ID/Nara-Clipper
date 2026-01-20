@@ -4,6 +4,10 @@ Contains all settings for video processing, AI models, and server configuration
 """
 
 import os
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 # Base paths
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))

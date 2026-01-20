@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 import threading
 import uuid
 import os
+import shutil
 import cv2
 from typing import Dict, List
 from datetime import datetime
@@ -30,7 +31,7 @@ from services.reframer import VideoReframer
 from services.downloader import VideoDownloader
 from services.speaker_face_matcher import SpeakerFaceMatcher
 from services.clip_scorer import ClipScorer
-from services.ai_clip_detector import AIClipDetector
+from services.ai_clip_detector import AIClipDetector, AIClipDetectionError
 from services.caption_generator import CaptionGenerator
 from services.hook_cover_generator import HookCoverGenerator
 from services.clip_composer import ClipComposer
@@ -942,6 +943,8 @@ def get_reprocess_info(job_id: str):
 
     # Determine available steps
     if info['has_video']:
+        if info['has_transcript']:
+            info['available_steps'].append('ai_clip')  # AI clip re-detection
         if info['has_transcript'] and info['has_speaker_data']:
             info['available_steps'].append('compose_clips')  # Scene detection + reframe
         if info['has_clips']:
@@ -1018,6 +1021,49 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         started_at = datetime.now()
 
         logger.info(f"Reprocessing job {job_id}, step: {step}, clips: {clip_ids}")
+
+        # Handle ai_clip step - re-detect clips using AI
+        if step == 'ai_clip':
+            logger.info(f"Job {job_id}: Re-detecting AI clips...")
+
+            # Load transcript and speaker data
+            transcript_data = load_json(os.path.join(job_dir, 'transcript.json'))
+            speaker_data = load_json(os.path.join(job_dir, 'speaker_data.json'))
+            metadata = load_json(os.path.join(job_dir, 'metadata.json'))
+
+            # Resolve language
+            language_setting = metadata.get('whisper_language', config.WHISPER_LANGUAGE) if metadata else config.WHISPER_LANGUAGE
+            if language_setting == 'auto' and transcript_data:
+                language = transcript_data.get('language', 'id')
+            else:
+                language = language_setting
+
+            # Get video duration
+            video_duration, video_width, video_fps = get_video_properties(video_path)
+
+            # Run AI clip detection first (before deleting existing data)
+            try:
+                clips = detect_clips(job_id, job_dir, video_path,
+                                    transcript_data, speaker_data,
+                                    video_duration, language=language)
+            except AIClipDetectionError as e:
+                update_progress(job_id, 'FAILED', 0, started_at, str(e))
+                logger.error(f"Job {job_id}: AI clip detection failed - {e}")
+                return
+
+            # Only delete existing outputs after successful detection
+            shutil.rmtree(clips_dir, ignore_errors=True)
+            shutil.rmtree(covers_dir, ignore_errors=True)
+            shutil.rmtree(final_dir, ignore_errors=True)
+            os.makedirs(clips_dir, exist_ok=True)
+            os.makedirs(covers_dir, exist_ok=True)
+            os.makedirs(final_dir, exist_ok=True)
+
+            save_json(os.path.join(job_dir, 'clips.json'), clips)
+            update_progress(job_id, 'COMPLETED', 100, started_at,
+                          f'Re-detected {len(clips)} clips')
+            logger.info(f"Job {job_id}: Re-detected {len(clips)} clips")
+            return
 
         # Load existing data
         transcript_data = load_json(os.path.join(job_dir, 'transcript.json'))
@@ -1257,9 +1303,13 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
         List of detected clips
     """
     if config.AI_CLIP_DETECTION_ENABLED:
-        clips = ai_clip_detector.detect_clips(transcript_data, video_duration, speaker_data, language=language)
-        save_json(os.path.join(job_dir, 'clips_ai.json'), clips)
-        logger.info(f"AI detected {len(clips)} quality clips")
+        try:
+            clips = ai_clip_detector.detect_clips(transcript_data, video_duration, speaker_data, language=language)
+            save_json(os.path.join(job_dir, 'clips_ai.json'), clips)
+            logger.info(f"AI detected {len(clips)} quality clips")
+        except AIClipDetectionError as e:
+            logger.error(f"AI clip detection failed: {e}")
+            raise
     else:
         clips = clip_generator.generate(video_path, transcript_data)
         save_json(os.path.join(job_dir, 'clips_raw.json'), clips)
@@ -2197,6 +2247,7 @@ def update_progress(job_id: str, state: str, phase_progress: int, started_at, me
     
     # Update metadata.json
     updates = {
+        'state': state,
         'phase_progress': phase_progress,
         'overall_progress': overall_progress,
         'message': message,
