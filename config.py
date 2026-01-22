@@ -29,12 +29,22 @@ SUPPORTED_FORMATS = ['mp4', 'mov', 'avi', 'mkv', 'webm']
 MAX_FILE_SIZE = 5 * 1024**3  # 5GB
 
 # Whisper settings
-WHISPER_MODEL = "medium"  # tiny, base, small, medium, large
-# Recommended for Indonesian: "small" (balanced) or "medium" (best quality)
-# "base" model has 70-80% accuracy for Indonesian (many errors)
-# "small" model has 85-90% accuracy for Indonesian (recommended)
-# "medium" model has 90-95% accuracy for Indonesian (production quality)
+WHISPER_MODEL = "medium"  # Default fallback: tiny, base, small, medium, large
 WHISPER_LANGUAGE = "id"  # Indonesian default, auto-detect available
+
+# Language-specific Whisper models (optimized speed vs accuracy)
+# Indonesian needs medium for good accuracy, English works well with small
+WHISPER_MODEL_BY_LANGUAGE = {
+    "id": "medium",  # Indonesian: 90-95% accuracy (medium required)
+    "en": "small",   # English: 92-95% accuracy (small sufficient, 2x faster)
+    "default": "medium",  # Fallback for other languages
+}
+
+def get_whisper_model(language: str = None) -> str:
+    """Get optimal Whisper model for the detected/specified language."""
+    lang = language or WHISPER_LANGUAGE or "id"
+    lang = lang.split("-")[0].lower()  # Normalize: "en-US" -> "en"
+    return WHISPER_MODEL_BY_LANGUAGE.get(lang, WHISPER_MODEL_BY_LANGUAGE["default"])
 
 # Language-specific optimizations
 # English videos generate 50%+ more segments → slower diarization

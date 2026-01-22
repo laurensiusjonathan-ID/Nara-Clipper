@@ -6,6 +6,25 @@ Maps Pyannote speaker labels to physical screen positions using YOLO face data
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from utils import logger
+from services.lip_sync_validator import LipSyncValidator
+
+
+def is_closeup_scene(scene: Dict) -> Tuple[bool, Optional[str]]:
+    """
+    Determine if scene is a close-up (only one face visible) and which side.
+
+    Returns:
+        (is_closeup, side) where side is "LEFT", "RIGHT", or None
+    """
+    has_left = scene.get("left_face_x") is not None
+    has_right = scene.get("right_face_x") is not None
+
+    if has_left and not has_right:
+        return True, "LEFT"
+    elif has_right and not has_left:
+        return True, "RIGHT"
+    else:
+        return False, None
 
 
 class SpeakerFaceMatcher:
@@ -26,6 +45,9 @@ class SpeakerFaceMatcher:
         self.video_width = video_width
         self.speaker_positions: Dict[str, Dict] = {}
         self.face_cluster_centers: List[float] = []  # Dominant face positions
+        self.lip_sync_validator = LipSyncValidator()
+        self._cached_audio = None
+        self._cached_video_path = None
         logger.info("SpeakerFaceMatcher initialized")
 
     def build_mapping(
@@ -679,91 +701,59 @@ class SpeakerFaceMatcher:
         scenes: List[Dict],
         video_width: int = 1920,
         speaker_segments: List[Dict] = None,
-        clip_start_time: float = 0.0
+        clip_start_time: float = 0.0,
+        video_path: str = None
     ) -> List[Dict]:
         """
         Generate crop timeline based on PySceneDetect scene boundaries.
 
-        This provides frame-accurate transitions by using actual scene cuts
-        detected in the video rather than sparse face sampling.
-
-        Priority logic for each scene:
-        1. Diarization data → active speaker position mapping
-        2. Left/right face data → face-based positioning
-        3. Fallback → detected face_x
+        Uses CLOSE-UP scenes only to build reliable speaker-to-side mapping,
+        then applies that mapping to all scenes (including wide shots).
 
         Args:
             scenes: Enhanced scene list from detect_faces_per_scene()
-                   Each scene has: start_time, end_time, is_wide_shot, face_x, left_face_x, right_face_x
             video_width: Video width in pixels
-            speaker_segments: Speaker diarization segments with start, end, speaker
-            clip_start_time: Start time of clip in original video (for diarization lookup)
+            speaker_segments: Speaker diarization segments
+            clip_start_time: Start time of clip in original video
+            video_path: Path to video for lip sync validation
 
         Returns:
-            List of {time, x, speaker} keyframes with frame-accurate timing
+            List of {time, x, speaker} keyframes
         """
         if not scenes:
             center_x = video_width / 2
             return [{"time": 0.0, "x": center_x, "speaker": "unknown"}]
 
-        center = video_width / 2
-
-        # Collect left and right face positions from ALL scenes that have both
-        # (not just wide_shot - detection can be inconsistent)
-        all_left_positions = []
-        all_right_positions = []
-        for s in scenes:
-            left_x = s.get("left_face_x")
-            right_x = s.get("right_face_x")
-            # Only count if BOTH positions detected (confirms 2 speakers)
-            if left_x is not None and right_x is not None:
-                all_left_positions.append(left_x)
-                all_right_positions.append(right_x)
-
-        left_cluster = float(np.median(all_left_positions)) if all_left_positions else None
-        right_cluster = float(np.median(all_right_positions)) if all_right_positions else None
-
-        logger.info(f"Speaker clusters: left={left_cluster}, right={right_cluster} (from {len(all_left_positions)} scenes with both faces)")
-
-        # Build speaker-to-position mapping from diarization if available
-        speaker_position_map = {}
-        if speaker_segments and left_cluster is not None and right_cluster is not None:
-            speaker_position_map = self._build_speaker_position_map(
-                speaker_segments, left_cluster, right_cluster, clip_start_time
+        # Step 1: Build speaker-side mapping from CLOSE-UP scenes only
+        speaker_side_mapping = {}
+        if speaker_segments:
+            speaker_side_mapping = self._build_speaker_side_mapping(
+                scenes, speaker_segments, clip_start_time, video_path
             )
-            logger.info(f"Speaker position map: {speaker_position_map}")
+            logger.info(f"Speaker-side mapping (from close-ups): {speaker_side_mapping}")
 
-        logger.info(f"Scene-based timeline: center={center:.0f}")
+        if not speaker_side_mapping:
+            logger.warning("No close-up mapping available, will use face_x fallback")
 
         keyframes = []
 
         for scene in scenes:
-            left_x = scene.get("left_face_x")
-            right_x = scene.get("right_face_x")
-            has_both_faces = left_x is not None and right_x is not None
+            # Step 2: Find dominant speaker for this scene
+            scene_start = clip_start_time + scene["start_time"]
+            scene_end = clip_start_time + scene["end_time"]
+            active_speaker = self._get_dominant_speaker_for_scene(
+                scene_start, scene_end, speaker_segments
+            )
 
-            # Priority logic:
-            # 1. Diarization data (speaker_segments) → active speaker position
-            # 2. Left/right face data → face-based positioning
-            # 3. Fallback → scene["face_x"]
+            # Step 3: Get crop target using new simplified logic
+            target_x = self._get_crop_target_x(scene, active_speaker, speaker_side_mapping)
 
-            scene_time = clip_start_time + scene["start_time"]
-            active_speaker = self._get_active_speaker_at_time(scene_time, speaker_segments)
-
-            if active_speaker and active_speaker in speaker_position_map:
-                # Priority 1: Use diarization data
-                target_x = speaker_position_map[active_speaker]
-                speaker_label = f"speaker_{active_speaker}"
-                logger.info(f"Scene {scene['scene_num']}: {active_speaker} speaking -> x={target_x:.0f}")
-            elif has_both_faces:
-                # Priority 2: Use left/right face data
-                target_x = left_x
-                speaker_label = "face_based_left"
-                logger.info(f"Scene {scene['scene_num']}: face-based (left={left_x:.0f})")
+            # Determine label for debugging
+            if active_speaker and active_speaker in speaker_side_mapping:
+                side = speaker_side_mapping[active_speaker]
+                speaker_label = f"{active_speaker}_{side}"
             else:
-                # Priority 3: Fallback to detected face position
-                target_x = scene["face_x"]
-                speaker_label = "fallback_face_x"
+                speaker_label = "fallback"
 
             # Add keyframe at exact scene start
             keyframes.append({
@@ -772,7 +762,7 @@ class SpeakerFaceMatcher:
                 "speaker": speaker_label
             })
 
-            logger.info(f"Scene {scene['scene_num']}: {scene['start_time']:.2f}s x={target_x:.0f} ({speaker_label})")
+            logger.info(f"Scene {scene.get('scene_num', '?')}: {scene['start_time']:.2f}s x={target_x:.0f} ({speaker_label})")
 
         # Add final keyframe at last scene end
         if scenes:
@@ -790,45 +780,272 @@ class SpeakerFaceMatcher:
         speaker_segments: List[Dict],
         left_cluster: float,
         right_cluster: float,
-        clip_start_time: float
+        clip_start_time: float,
+        scenes: List[Dict] = None
     ) -> Dict[str, float]:
         """
-        Build mapping from speaker ID to screen position based on speaking time.
+        Build mapping from speaker ID to screen position by correlating
+        speaker segments with actual face positions per scene.
 
-        Analyzes which speaker talks more from left vs right position.
+        For each scene where a speaker is talking, check if face_x is closer
+        to left or right cluster. Accumulate votes and assign based on majority.
         """
         speakers = list(set(seg["speaker"] for seg in speaker_segments))
         if len(speakers) != 2:
             return {}
 
-        # For 2-speaker setup, assign based on typical interview format:
-        # Speaker 1 (talks more) = usually guest on left
-        # Speaker 2 (talks less) = usually host on right
-        speaker_durations = {s: 0.0 for s in speakers}
-        for seg in speaker_segments:
-            speaker_durations[seg["speaker"]] += seg.get("duration", seg["end"] - seg["start"])
+        # If no scene data, fall back to empty map (Priority 2 will handle it)
+        if not scenes:
+            logger.warning("No scenes provided to _build_speaker_position_map, returning empty")
+            return {}
 
-        sorted_speakers = sorted(speakers, key=lambda s: speaker_durations[s], reverse=True)
-        main_speaker = sorted_speakers[0]  # Talks more
-        other_speaker = sorted_speakers[1]  # Talks less
+        # Accumulate left/right votes for each speaker
+        speaker_left_votes = {s: 0.0 for s in speakers}
+        speaker_right_votes = {s: 0.0 for s in speakers}
 
-        # Main speaker (talks more) typically on left in Indonesian podcasts
-        return {
-            main_speaker: left_cluster,
-            other_speaker: right_cluster
-        }
+        for scene in scenes:
+            scene_start = clip_start_time + scene["start_time"]
+            scene_end = clip_start_time + scene["end_time"]
+            face_x = scene.get("face_x")
 
-    def _get_active_speaker_at_time(
+            if face_x is None:
+                continue
+
+            # Determine which cluster this face is closer to
+            dist_left = abs(face_x - left_cluster)
+            dist_right = abs(face_x - right_cluster)
+            is_left = dist_left < dist_right
+
+            # Find which speaker is active during most of this scene
+            for seg in speaker_segments:
+                # Calculate overlap between speaker segment and scene
+                overlap_start = max(seg["start"], scene_start)
+                overlap_end = min(seg["end"], scene_end)
+                overlap = max(0, overlap_end - overlap_start)
+
+                if overlap > 0:
+                    # Weight vote by overlap duration
+                    if is_left:
+                        speaker_left_votes[seg["speaker"]] += overlap
+                    else:
+                        speaker_right_votes[seg["speaker"]] += overlap
+
+        # Assign each speaker to their dominant cluster
+        result = {}
+        for speaker in speakers:
+            left_v = speaker_left_votes[speaker]
+            right_v = speaker_right_votes[speaker]
+
+            if left_v > right_v:
+                result[speaker] = left_cluster
+                logger.info(f"Speaker '{speaker}' -> LEFT (votes: L={left_v:.1f}s, R={right_v:.1f}s)")
+            elif right_v > left_v:
+                result[speaker] = right_cluster
+                logger.info(f"Speaker '{speaker}' -> RIGHT (votes: L={left_v:.1f}s, R={right_v:.1f}s)")
+            else:
+                # Equal votes - skip this speaker (let Priority 2 handle)
+                logger.warning(f"Speaker '{speaker}' has equal votes L={left_v:.1f}s R={right_v:.1f}s, skipping")
+
+        # Verify no collision (both speakers assigned to same cluster)
+        positions = list(result.values())
+        if len(positions) == 2 and positions[0] == positions[1]:
+            logger.warning(f"Speaker collision detected - both assigned to {positions[0]}, clearing map")
+            return {}
+
+        return result
+
+    def _get_dominant_speaker_for_scene(
         self,
-        timestamp: float,
+        scene_start: float,
+        scene_end: float,
         speaker_segments: List[Dict]
     ) -> Optional[str]:
-        """Find which speaker is active at a given timestamp."""
+        """
+        Find which speaker talks most during a scene's duration.
+
+        Instead of just checking who speaks at scene start, this calculates
+        the total speaking time for each speaker within the scene window
+        and returns the one with most coverage.
+        """
         if not speaker_segments:
             return None
 
-        for seg in speaker_segments:
-            if seg["start"] <= timestamp <= seg["end"]:
-                return seg["speaker"]
+        speaker_durations = {}
 
-        return None
+        for seg in speaker_segments:
+            # Calculate overlap between segment and scene
+            overlap_start = max(seg["start"], scene_start)
+            overlap_end = min(seg["end"], scene_end)
+            overlap = max(0, overlap_end - overlap_start)
+
+            if overlap > 0:
+                speaker = seg["speaker"]
+                speaker_durations[speaker] = speaker_durations.get(speaker, 0) + overlap
+
+        if not speaker_durations:
+            return None
+
+        # Return speaker with most speaking time in this scene
+        return max(speaker_durations, key=speaker_durations.get)
+
+    def _get_face_bbox_for_scene(
+        self,
+        video_path: str,
+        scene: Dict,
+        side: str
+    ) -> Optional[Tuple[int, int, int, int]]:
+        """
+        Get face bounding box for a close-up scene using YOLO detection.
+
+        Args:
+            video_path: Path to video file
+            scene: Scene dictionary with face data
+            side: "LEFT" or "RIGHT"
+
+        Returns:
+            (x, y, width, height) or None if not available
+        """
+        from services.face_detector import FaceDetector
+
+        # Sample from middle of scene for most stable detection
+        mid_time = (scene["start_time"] + scene["end_time"]) / 2
+
+        detector = FaceDetector()
+        return detector.get_face_bbox_at_time(video_path, mid_time, side)
+
+    def _build_speaker_side_mapping(
+        self,
+        scenes: List[Dict],
+        speaker_segments: List[Dict],
+        clip_start_time: float,
+        video_path: str = None
+    ) -> Dict[str, str]:
+        """
+        Build speaker to side mapping from close-up scenes ONLY,
+        validated by lip sync correlation.
+
+        Close-up scenes have only 1 face visible (high confidence).
+        Lip sync validation filters out reaction shots where the
+        visible face is not the one speaking.
+
+        Args:
+            scenes: Scene list with face data
+            speaker_segments: Pyannote diarization segments
+            clip_start_time: Clip start time in original video
+            video_path: Path to video for lip sync analysis
+
+        Returns:
+            {"Speaker 1": "LEFT", "Speaker 2": "RIGHT"}
+        """
+        if not scenes or not speaker_segments:
+            return {}
+
+        # Track duration per speaker per side (only from validated close-ups)
+        speaker_left_duration: Dict[str, float] = {}
+        speaker_right_duration: Dict[str, float] = {}
+
+        # Load audio once for lip sync validation
+        audio_data = None
+        if video_path:
+            try:
+                audio_data = self.lip_sync_validator.load_audio_from_video(video_path)
+            except Exception as e:
+                logger.warning(f"Could not load audio for lip sync: {e}")
+
+        for scene in scenes:
+            is_closeup, side = is_closeup_scene(scene)
+
+            if not is_closeup:
+                continue  # Skip wide shots
+
+            # Find dominant speaker during this scene
+            scene_start = clip_start_time + scene["start_time"]
+            scene_end = clip_start_time + scene["end_time"]
+            dominant_speaker = self._get_dominant_speaker_for_scene(
+                scene_start, scene_end, speaker_segments
+            )
+
+            if not dominant_speaker:
+                continue
+
+            # === LIP SYNC VALIDATION ===
+            if audio_data is not None and video_path:
+                face_bbox = self._get_face_bbox_for_scene(video_path, scene, side)
+
+                if face_bbox:
+                    # Get video FPS
+                    import cv2
+                    cap = cv2.VideoCapture(video_path)
+                    video_fps = cap.get(cv2.CAP_PROP_FPS)
+                    cap.release()
+
+                    sync_score = self.lip_sync_validator.validate_speaker_sync(
+                        video_path=video_path,
+                        audio_data=audio_data,
+                        face_bbox=face_bbox,
+                        start_time=scene_start,
+                        end_time=scene_end,
+                        video_fps=video_fps
+                    )
+
+                    if not self.lip_sync_validator.is_speaking(sync_score):
+                        logger.info(f"Scene {scene.get('scene_num', '?')}: "
+                                   f"REJECTED (lip_sync={sync_score:.2f}, side={side})")
+                        continue  # Skip this scene - it's a reaction shot
+
+                    logger.info(f"Scene {scene.get('scene_num', '?')}: "
+                               f"VALIDATED (lip_sync={sync_score:.2f}, side={side})")
+
+            # Accumulate duration
+            duration = scene["end_time"] - scene["start_time"]
+
+            if side == "LEFT":
+                speaker_left_duration[dominant_speaker] = \
+                    speaker_left_duration.get(dominant_speaker, 0) + duration
+            else:
+                speaker_right_duration[dominant_speaker] = \
+                    speaker_right_duration.get(dominant_speaker, 0) + duration
+
+        # Determine final mapping based on dominant side
+        mapping = {}
+        all_speakers = set(speaker_left_duration.keys()) | set(speaker_right_duration.keys())
+
+        for speaker in all_speakers:
+            left_dur = speaker_left_duration.get(speaker, 0)
+            right_dur = speaker_right_duration.get(speaker, 0)
+
+            if left_dur > right_dur:
+                mapping[speaker] = "LEFT"
+                logger.info(f"Speaker '{speaker}' -> LEFT (dur: L={left_dur:.1f}s, R={right_dur:.1f}s)")
+            elif right_dur > left_dur:
+                mapping[speaker] = "RIGHT"
+                logger.info(f"Speaker '{speaker}' -> RIGHT (dur: L={left_dur:.1f}s, R={right_dur:.1f}s)")
+            else:
+                logger.warning(f"Speaker '{speaker}' has equal duration L={left_dur:.1f}s R={right_dur:.1f}s, skipping")
+
+        return mapping
+
+    def _get_crop_target_x(
+        self,
+        scene: Dict,
+        active_speaker: Optional[str],
+        speaker_side_mapping: Dict[str, str]
+    ) -> float:
+        """
+        Get the X position to center crop on.
+
+        Priority:
+        1. Speaker mapping (if available) → use scene's left_face_x or right_face_x
+        2. face_x fallback
+        """
+        # Priority 1: Use speaker mapping
+        if active_speaker and active_speaker in speaker_side_mapping:
+            side = speaker_side_mapping[active_speaker]
+
+            if side == "LEFT" and scene.get("left_face_x") is not None:
+                return scene["left_face_x"]
+            elif side == "RIGHT" and scene.get("right_face_x") is not None:
+                return scene["right_face_x"]
+
+        # Priority 2: Fallback to face_x
+        return scene.get("face_x") or scene.get("left_face_x") or scene.get("right_face_x") or self.video_width / 2

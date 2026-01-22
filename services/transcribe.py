@@ -22,15 +22,30 @@ class TranscribeService:
         """
         self.model_name = model_name or config.WHISPER_MODEL
         self.model = None
+        self.loaded_model_name = None  # Track which model is actually loaded
         self.language = config.WHISPER_LANGUAGE
-        logger.info(f"TranscribeService initialized with model: {self.model_name}")
+        logger.info(f"TranscribeService initialized with default model: {self.model_name}")
 
-    def _load_model(self) -> None:
-        """Lazy load Whisper model (only when needed)"""
-        if self.model is None:
-            logger.info(f"Loading Whisper model: {self.model_name}")
-            self.model = whisper.load_model(self.model_name)
-            logger.info("Whisper model loaded successfully")
+    def _load_model(self, language: str = None) -> None:
+        """
+        Lazy load Whisper model, selecting optimal size based on language.
+
+        Args:
+            language: Language code for model selection (e.g., 'id', 'en')
+        """
+        # Determine optimal model for this language
+        target_model = config.get_whisper_model(language) if language else self.model_name
+
+        # Check if we need to load/reload
+        if self.model is None or self.loaded_model_name != target_model:
+            if self.model is not None:
+                logger.info(f"Switching Whisper model: {self.loaded_model_name} -> {target_model}")
+                del self.model  # Free memory before loading new model
+
+            logger.info(f"Loading Whisper model: {target_model} (for language: {language or 'default'})")
+            self.model = whisper.load_model(target_model)
+            self.loaded_model_name = target_model
+            logger.info(f"Whisper model '{target_model}' loaded successfully")
 
     def transcribe(self, video_path: str, language: Optional[str] = None) -> Dict:
         """
@@ -63,11 +78,11 @@ class TranscribeService:
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"Video file not found: {video_path}")
 
-        # Load model if not already loaded
-        self._load_model()
-
         # Use provided language or default
         lang = language or self.language
+
+        # Load optimal model for this language
+        self._load_model(lang)
 
         logger.info(f"Starting transcription for: {video_path}")
         logger.info(f"Language: {lang if lang else 'auto-detect'}")

@@ -19,6 +19,10 @@ class FaceDetector:
     MIN_FACE_WIDTH = 100
     MIN_FACE_HEIGHT = 100
 
+    # Lower threshold for wide shots (faces appear smaller when zoomed out)
+    MIN_FACE_WIDTH_WIDE = 80
+    MIN_FACE_HEIGHT_WIDE = 80
+
     def __init__(self, model_path: str = None):
         """
         Initialize face detection service
@@ -60,33 +64,17 @@ class FaceDetector:
                 self.model = YOLO('yolov8n.pt')
                 logger.info("Using standard YOLOv8n model")
 
-    def detect_positions(self, video_path: str, sample_frames: int = 10) -> Dict:
+    def detect_positions(self, video_path: str, sample_frames: int = 50) -> Dict:
         """
-        Detect face positions at sampled frames throughout the video
+        Detect face positions at sampled frames throughout the video.
+        Uses direct frame seeking for fast processing.
 
         Args:
             video_path: Path to video file
             sample_frames: Number of frames to sample for face detection
 
         Returns:
-            Dictionary containing face positions:
-            {
-                "positions": [
-                    {
-                        "frame": 0,
-                        "x": 100.0,
-                        "y": 50.0,
-                        "width": 200.0,
-                        "height": 250.0,
-                        "center_x": 200.0,
-                        "center_y": 175.0,
-                        "confidence": 0.95
-                    },
-                    ...
-                ],
-                "average_center_x": 960.0,
-                "average_center_y": 540.0
-            }
+            Dictionary containing face positions and clustering data
 
         Raises:
             FileNotFoundError: If video file doesn't exist
@@ -94,76 +82,86 @@ class FaceDetector:
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"Video file not found: {video_path}")
 
-        # Load model if not already loaded
         self._load_model()
 
         logger.info(f"Detecting faces in video: {video_path}")
-        logger.info(f"Sampling {sample_frames} frames")
+        logger.info(f"Sampling {sample_frames} frames (direct seek)")
 
         cap = cv2.VideoCapture(video_path)
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        sample_interval = max(total_frames // sample_frames, 1)
+
+        # Calculate target frame positions (evenly distributed)
+        if total_frames <= sample_frames:
+            target_frames = list(range(total_frames))
+        else:
+            step = total_frames / sample_frames
+            target_frames = [int(i * step) for i in range(sample_frames)]
 
         face_positions = []
-        frame_count = 0
-        wide_shot_frames = 0  # Frames with 2+ faces visible
-        close_up_frames = 0   # Frames with 1 face visible
+        wide_shot_frames = 0
+        close_up_frames = 0
 
         try:
-            while True:
+            for target_frame in target_frames:
+                # Direct seek to target frame (fast!)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
                 ret, frame = cap.read()
                 if not ret:
-                    break
+                    continue
 
-                # Only process sampled frames
-                if frame_count % sample_interval == 0:
-                    # Detect faces
-                    results = self.model(frame, verbose=False)
+                results = self.model(frame, verbose=False)
 
-                    if results and len(results) > 0 and results[0].boxes is not None:
-                        boxes = results[0].boxes
-                        num_faces = len(boxes)
+                if results and len(results) > 0 and results[0].boxes is not None:
+                    boxes = results[0].boxes
+                    num_faces = len(boxes)
 
-                        if num_faces >= 2:
+                    if num_faces > 0:
+                        # PASS 1: Detect faces with LOW threshold (for wide shot detection)
+                        faces_low_threshold = []
+                        for i in range(num_faces):
+                            box = boxes.xyxy[i].cpu().numpy()
+                            w = box[2] - box[0]
+                            h = box[3] - box[1]
+                            if w >= self.MIN_FACE_WIDTH_WIDE and h >= self.MIN_FACE_HEIGHT_WIDE:
+                                faces_low_threshold.append((i, w, h))
+
+                        # PASS 2: Adaptive threshold based on face count
+                        is_wide_shot_frame = len(faces_low_threshold) >= 2
+
+                        if is_wide_shot_frame:
                             wide_shot_frames += 1
-                        elif num_faces == 1:
-                            close_up_frames += 1
+                            valid_indices = [f[0] for f in faces_low_threshold]
+                        else:
+                            if len(faces_low_threshold) == 1:
+                                close_up_frames += 1
+                            # Close-up: re-filter with HIGH threshold
+                            valid_indices = [
+                                f[0] for f in faces_low_threshold
+                                if f[1] >= self.MIN_FACE_WIDTH and f[2] >= self.MIN_FACE_HEIGHT
+                            ]
 
-                        if num_faces > 0:
-                            # Filter out small faces (logos, thumbnails, PiP windows)
-                            valid_indices = []
-                            for i in range(num_faces):
-                                box = boxes.xyxy[i].cpu().numpy()
-                                w = box[2] - box[0]
-                                h = box[3] - box[1]
-                                if w >= self.MIN_FACE_WIDTH and h >= self.MIN_FACE_HEIGHT:
-                                    valid_indices.append(i)
+                        if valid_indices:
+                            valid_confidences = [boxes.conf[i].cpu().numpy() for i in valid_indices]
+                            best_valid_idx = valid_indices[np.argmax(valid_confidences)]
+                            best_box = boxes.xyxy[best_valid_idx].cpu().numpy()
 
-                            if valid_indices:
-                                # Get the valid face with highest confidence
-                                valid_confidences = [boxes.conf[i].cpu().numpy() for i in valid_indices]
-                                best_valid_idx = valid_indices[np.argmax(valid_confidences)]
-                                best_box = boxes.xyxy[best_valid_idx].cpu().numpy()
+                            x1, y1, x2, y2 = best_box
+                            width = x2 - x1
+                            height = y2 - y1
+                            center_x = (x1 + x2) / 2
+                            center_y = (y1 + y2) / 2
 
-                                x1, y1, x2, y2 = best_box
-                                width = x2 - x1
-                                height = y2 - y1
-                                center_x = (x1 + x2) / 2
-                                center_y = (y1 + y2) / 2
-
-                                face_positions.append({
-                                    "frame": frame_count,
-                                    "x": float(x1),
-                                    "y": float(y1),
-                                    "width": float(width),
-                                    "height": float(height),
-                                    "center_x": float(center_x),
-                                    "center_y": float(center_y),
-                                    "confidence": float(valid_confidences[np.argmax(valid_confidences)]),
-                                    "num_faces_in_frame": len(valid_indices)
-                                })
-
-                frame_count += 1
+                            face_positions.append({
+                                "frame": target_frame,
+                                "x": float(x1),
+                                "y": float(y1),
+                                "width": float(width),
+                                "height": float(height),
+                                "center_x": float(center_x),
+                                "center_y": float(center_y),
+                                "confidence": float(valid_confidences[np.argmax(valid_confidences)]),
+                                "num_faces_in_frame": len(valid_indices)
+                            })
 
         finally:
             cap.release()
@@ -426,16 +424,29 @@ class FaceDetector:
                     num_faces = len(boxes)
 
                     if num_faces > 0:
-                        # Filter out small faces (logos, thumbnails, PiP windows)
-                        valid_faces = []
+                        # PASS 1: Detect faces with LOW threshold (for wide shot detection)
+                        faces_low_threshold = []
                         for i in range(num_faces):
                             box = boxes.xyxy[i].cpu().numpy()
                             w = box[2] - box[0]
                             h = box[3] - box[1]
-                            if w >= self.MIN_FACE_WIDTH and h >= self.MIN_FACE_HEIGHT:
+                            if w >= self.MIN_FACE_WIDTH_WIDE and h >= self.MIN_FACE_HEIGHT_WIDE:
                                 center_x = (box[0] + box[2]) / 2
                                 conf = boxes.conf[i].cpu().numpy()
-                                valid_faces.append((i, box, center_x, conf))
+                                faces_low_threshold.append((i, box, center_x, conf, w, h))
+
+                        # PASS 2: Adaptive threshold based on face count
+                        is_wide_shot_frame = len(faces_low_threshold) >= 2
+
+                        if is_wide_shot_frame:
+                            # Wide shot: use all faces from low threshold
+                            valid_faces = [(f[0], f[1], f[2], f[3]) for f in faces_low_threshold]
+                        else:
+                            # Close-up: re-filter with HIGH threshold
+                            valid_faces = [
+                                (f[0], f[1], f[2], f[3]) for f in faces_low_threshold
+                                if f[4] >= self.MIN_FACE_WIDTH and f[5] >= self.MIN_FACE_HEIGHT
+                            ]
 
                         num_valid_faces = len(valid_faces)
                         face_counts.append(num_valid_faces)
@@ -489,3 +500,71 @@ class FaceDetector:
         logger.info(f"Scene analysis complete: {wide_count} wide-shot, {close_count} close-up")
 
         return enhanced_scenes
+
+    def get_face_bbox_at_time(
+        self,
+        video_path: str,
+        timestamp: float,
+        expected_side: str = None
+    ) -> "Optional[tuple]":
+        """
+        Get precise face bounding box at a specific timestamp.
+
+        Args:
+            video_path: Path to video file
+            timestamp: Time in seconds
+            expected_side: "LEFT" or "RIGHT" to filter by position
+
+        Returns:
+            (x, y, width, height) or None
+        """
+        self._load_model()
+
+        cap = cv2.VideoCapture(video_path)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        video_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+
+        target_frame = int(timestamp * fps)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
+
+        ret, frame = cap.read()
+        cap.release()
+
+        if not ret:
+            return None
+
+        results = self.model(frame, verbose=False)
+
+        if not results or len(results) == 0 or results[0].boxes is None:
+            return None
+
+        boxes = results[0].boxes
+        center_threshold = video_width / 2
+
+        best_box = None
+        best_conf = 0
+
+        for i in range(len(boxes)):
+            box = boxes.xyxy[i].cpu().numpy()
+            conf = float(boxes.conf[i].cpu().numpy())
+
+            x1, y1, x2, y2 = box
+            center_x = (x1 + x2) / 2
+            width = x2 - x1
+            height = y2 - y1
+
+            # Filter by minimum size
+            if width < self.MIN_FACE_WIDTH_WIDE or height < self.MIN_FACE_HEIGHT_WIDE:
+                continue
+
+            # Filter by side if specified
+            if expected_side == "LEFT" and center_x > center_threshold:
+                continue
+            if expected_side == "RIGHT" and center_x < center_threshold:
+                continue
+
+            if conf > best_conf:
+                best_conf = conf
+                best_box = (int(x1), int(y1), int(width), int(height))
+
+        return best_box

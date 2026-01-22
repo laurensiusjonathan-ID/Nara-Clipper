@@ -70,6 +70,71 @@ reframer = VideoReframer()
 downloader = VideoDownloader()
 
 
+def sanitize_channel_name(name: str) -> str:
+    """Sanitize channel name for folder/file naming."""
+    name = os.path.splitext(name)[0]
+    sanitized = ''.join(c for c in name if c.isalnum() or c == ' ')
+    sanitized = sanitized.replace(' ', '')
+    return sanitized[:30] if sanitized else 'Unknown'
+
+
+def copy_to_organized_output(job_id: str) -> str:
+    """
+    Copy final videos and captions.md to organized output folder.
+    Structure: output/{lang}/{channel}_{date}/
+    """
+    job_dir = get_job_dir(job_id)
+    metadata = load_json(os.path.join(job_dir, 'metadata.json'))
+
+    lang = (metadata.get('whisper_language') or 'id').split('-')[0].lower()
+
+    channel = metadata.get('source_channel', '')
+    if not channel:
+        source = metadata.get('source', 'Unknown')
+        channel = sanitize_channel_name(source)
+    else:
+        channel = sanitize_channel_name(channel)
+
+    created_at = metadata.get('created_at', '')
+    date_str = created_at[:10] if created_at else datetime.now().strftime('%Y-%m-%d')
+
+    folder_name = f"{channel}_{date_str}"
+    output_dir = os.path.join(config.OUTPUT_DIR, lang, folder_name)
+
+    if os.path.exists(output_dir):
+        suffix = 2
+        while os.path.exists(f"{output_dir}_{suffix:02d}"):
+            suffix += 1
+        output_dir = f"{output_dir}_{suffix:02d}"
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    final_dir = os.path.join(job_dir, 'final')
+    final_clips_path = os.path.join(job_dir, 'final_clips.json')
+
+    if os.path.exists(final_clips_path):
+        final_clips = load_json(final_clips_path)
+    else:
+        final_clips = []
+
+    for clip in sorted(final_clips, key=lambda x: x.get('clip_id', 0)):
+        clip_id = clip.get('clip_id', 0)
+        score = int(clip.get('quality_score', 0))
+        duration = int(clip.get('duration', 0))
+
+        src = os.path.join(final_dir, f"final_{clip_id:02d}.mp4")
+        if os.path.exists(src):
+            dst_name = f"{channel}_clip{clip_id:02d}_score{score}_{duration}s.mp4"
+            shutil.copy2(src, os.path.join(output_dir, dst_name))
+
+    captions_src = os.path.join(final_dir, 'captions.md')
+    if os.path.exists(captions_src):
+        shutil.copy2(captions_src, os.path.join(output_dir, 'captions.md'))
+
+    logger.info(f"Copied final output to: {output_dir}")
+    return output_dir
+
+
 @app.route('/')
 def index():
     """Serve main UI"""
@@ -1124,20 +1189,13 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     logger.error(f"Clip {clip_id}: Raw clip not found, run extract first")
                     continue
 
-                # Try to load cached enhanced_scenes, fallback to YOLO if not available
+                # Always regenerate scene detection for accurate results
                 scenes_cache_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_scenes.json")
-                enhanced_scenes = None
-                if os.path.exists(scenes_cache_path):
-                    enhanced_scenes = load_json(scenes_cache_path)
-
-                if enhanced_scenes:
-                    logger.info(f"Clip {clip_id}: Loaded {len(enhanced_scenes)} scenes from cache (skipping YOLO)")
-                else:
-                    logger.info(f"Clip {clip_id}: No cache found, running scene detection + YOLO...")
-                    scenes = face_detector.detect_scene_cuts(raw_clip_path)
-                    enhanced_scenes = face_detector.detect_faces_per_scene(raw_clip_path, scenes, samples_per_scene=3)
-                    # Save for future reprocess
-                    save_json(scenes_cache_path, enhanced_scenes)
+                logger.info(f"Clip {clip_id}: Running scene detection + YOLO face analysis...")
+                scenes = face_detector.detect_scene_cuts(raw_clip_path)
+                enhanced_scenes = face_detector.detect_faces_per_scene(raw_clip_path, scenes, samples_per_scene=5)
+                save_json(scenes_cache_path, enhanced_scenes)
+                logger.info(f"Clip {clip_id}: Detected {len(enhanced_scenes)} scenes")
 
                 # Get clip video width
                 cap = cv2.VideoCapture(raw_clip_path)
@@ -1151,7 +1209,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                     scenes=enhanced_scenes,
                     video_width=clip_video_width,
                     speaker_segments=speaker_segments,
-                    clip_start_time=clip['start']
+                    clip_start_time=clip['start'],
+                    video_path=raw_clip_path
                 )
                 logger.info(f"Clip {clip_id}: Generated {len(crop_timeline)} keyframes")
 
@@ -1224,6 +1283,8 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
             final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
             save_json(os.path.join(job_dir, "final_clips.json"), final_clips)
             generate_captions_file(job_id, final_clips)
+            output_folder = copy_to_organized_output(job_id)
+            update_job_metadata(job_id, {'output_folder': output_folder})
 
         # Complete
         job_manager.force_job_state(job_id, 'COMPLETED')
@@ -1355,7 +1416,10 @@ def generate_captions_file(job_id: str, clips: List[Dict], source_info: Dict = N
     lines.append("---")
     lines.append("")
 
-    for clip in clips:
+    # Sort clips by clip_id for consistent ordering
+    sorted_clips = sorted(clips, key=lambda x: x.get('clip_id', 0))
+
+    for clip in sorted_clips:
         clip_id = clip.get('clip_id', 0)
         lines.append(f"## Clip {clip_id:02d}")
         lines.append("")
@@ -1557,7 +1621,8 @@ def process_clip_with_dynamic_crop(
         scenes=enhanced_scenes,
         video_width=clip_video_width,
         speaker_segments=speaker_segments,
-        clip_start_time=clip['start']
+        clip_start_time=clip['start'],
+        video_path=raw_clip_path
     )
     logger.info(f"Clip {clip_id}: Generated {len(crop_timeline)} crop keyframes")
 
@@ -2062,6 +2127,8 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
             final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
             save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
             generate_captions_file(job_id, final_clips)
+            output_folder = copy_to_organized_output(job_id)
+            update_job_metadata(job_id, {'output_folder': output_folder})
 
             update_progress(job_id, 'COMPOSING', 100, started_at)
         finally:
@@ -2207,6 +2274,8 @@ def process_video(job_id: str, video_path: str):
         final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
         save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
         generate_captions_file(job_id, final_clips)
+        output_folder = copy_to_organized_output(job_id)
+        update_job_metadata(job_id, {'output_folder': output_folder})
         update_progress(job_id, 'COMPOSING', 100, started_at, 'Finalizing clips...')
 
         # Transition to COMPLETED
