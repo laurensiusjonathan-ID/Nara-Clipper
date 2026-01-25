@@ -131,9 +131,13 @@ def ensure_video_in_job_dir(video_path: str, job_dir: str) -> str:
     Returns:
         Path to video in job directory
     """
-    job_video_path = os.path.join(job_dir, "video.mp4")
-    if not os.path.exists(job_video_path):
-        shutil.copy(video_path, job_video_path)
+    job_video_path = os.path.join(job_dir, "source.mp4")
+    legacy_video_path = os.path.join(job_dir, "video.mp4")
+    if os.path.exists(job_video_path):
+        return job_video_path
+    if os.path.exists(legacy_video_path):
+        return legacy_video_path
+    shutil.copy(video_path, job_video_path)
     return job_video_path
 
 

@@ -134,13 +134,13 @@ function switchTab(tab) {
     if (tab === 'file') {
         fileTab.classList.add('active');
         urlTab.classList.remove('active');
-        tabButtons[0].classList.add('active');
-        tabButtons[1].classList.remove('active');
+        tabButtons[0].classList.remove('active');
+        tabButtons[1].classList.add('active');
     } else {
         fileTab.classList.remove('active');
         urlTab.classList.add('active');
-        tabButtons[0].classList.remove('active');
-        tabButtons[1].classList.add('active');
+        tabButtons[0].classList.add('active');
+        tabButtons[1].classList.remove('active');
     }
 }
 

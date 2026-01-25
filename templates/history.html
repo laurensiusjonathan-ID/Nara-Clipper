@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>History - Video Clipper</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/history.css') }}">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header>
+            <div class="header-top">
+                <h1>📜 History</h1>
+                <div class="header-links">
+                    <a href="/" class="header-link">🏠 Home</a>
+                    <a href="/reprocess" class="header-link">🔄 Reprocess</a>
+                    <a href="/settings" class="header-link">⚙️ Settings</a>
+                </div>
+            </div>
+            <p class="subtitle">View all your processed video clips</p>
+        </header>
+
+        <!-- Loading State -->
+        <div id="loadingState" class="loading-state">
+            <div class="spinner"></div>
+            <p>Loading history...</p>
+        </div>
+
+        <!-- Empty State -->
+        <div id="emptyState" class="empty-state" style="display: none;">
+            <span class="empty-icon">📭</span>
+            <h2>No clips yet</h2>
+            <p>Start processing videos to see them here!</p>
+            <a href="/" class="btn btn-primary">Start Processing</a>
+        </div>
+
+        <!-- History List -->
+        <div id="historyList" class="history-list" style="display: none;">
+            <!-- Jobs will be rendered here -->
+        </div>
+    </div>
+
+    <script>
+        // Format duration (seconds to human readable)
+        function formatDuration(seconds) {
+            if (!seconds) return '-';
+            const mins = Math.floor(seconds / 60);
+            const secs = seconds % 60;
+            if (mins >= 60) {
+                const hours = Math.floor(mins / 60);
+                const remainingMins = mins % 60;
+                return `${hours}h ${remainingMins}m`;
+            }
+            return `${mins}m ${secs}s`;
+        }
+
+        // Format date
+        function formatDate(dateString) {
+            if (!dateString) return '-';
+            const date = new Date(dateString);
+            const now = new Date();
+            const diffMs = now - date;
+            const diffMins = Math.floor(diffMs / 60000);
+            const diffHours = Math.floor(diffMs / 3600000);
+            const diffDays = Math.floor(diffMs / 86400000);
+
+            if (diffMins < 1) return 'Just now';
+            if (diffMins < 60) return `${diffMins}m ago`;
+            if (diffHours < 24) return `${diffHours}h ago`;
+            if (diffDays < 7) return `${diffDays}d ago`;
+
+            return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+        }
+
+        // Open folder
+        async function openFolder(jobId) {
+            try {
+                const response = await fetch(`/api/open-folder/${jobId}`, {
+                    method: 'POST'
+                });
+                const data = await response.json();
+                if (data.error) {
+                    alert('Error: ' + data.error);
+                }
+            } catch (error) {
+                console.error('Failed to open folder:', error);
+                alert('Failed to open folder');
+            }
+        }
+
+        // Render job card
+        function renderJobCard(job) {
+            const title = job.video_title || 'Unknown';
+            const channel = job.channel_name || '';
+            const clipsCount = job.clips_count || 0;
+            const date = formatDate(job.processing_date);
+            const duration = formatDuration(job.processing_duration_seconds);
+
+            // Handle thumbnail with inline fallback
+            const thumbnailHtml = job.thumbnail_path
+                ? `<img src="${job.thumbnail_path}" alt="${title}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+                   <div class="job-thumbnail-placeholder" style="display:none;">🎬</div>`
+                : `<div class="job-thumbnail-placeholder">🎬</div>`;
+
+            return `
+                <div class="job-card" onclick="openFolder('${job.job_id}')">
+                    <div class="job-thumbnail">
+                        ${thumbnailHtml}
+                        <div class="job-badge">${clipsCount} clips</div>
+                    </div>
+                    <div class="job-info">
+                        <h3 class="job-title">${title}</h3>
+                        ${channel ? `<p class="job-channel">${channel}</p>` : ''}
+                        <div class="job-meta">
+                            <span class="meta-item">📅 ${date}</span>
+                            <span class="meta-item">⏱️ ${duration}</span>
+                        </div>
+                    </div>
+                    <div class="job-actions">
+                        <button class="btn-icon" onclick="event.stopPropagation(); openFolder('${job.job_id}')" title="Open folder">
+                            📂
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Load history
+        async function loadHistory() {
+            const loadingState = document.getElementById('loadingState');
+            const emptyState = document.getElementById('emptyState');
+            const historyList = document.getElementById('historyList');
+
+            try {
+                const response = await fetch('/api/history');
+                const jobs = await response.json();
+
+                loadingState.style.display = 'none';
+
+                if (jobs.length === 0) {
+                    emptyState.style.display = 'block';
+                    return;
+                }
+
+                historyList.style.display = 'block';
+                historyList.innerHTML = jobs.map(renderJobCard).join('');
+
+            } catch (error) {
+                console.error('Failed to load history:', error);
+                loadingState.innerHTML = '<p class="error">Failed to load history</p>';
+            }
+        }
+
+        // Load history on page load
+        loadHistory();
+    </script>
+</body>
+</html>

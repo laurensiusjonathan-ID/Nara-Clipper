@@ -118,3 +118,6 @@ def load_settings_on_startup() -> None:
     user_config = load_user_config()
     if user_config:
         apply_settings_to_config(user_config)
+        # Log applied settings
+        import config as app_config
+        print(f"[Settings] Loaded user config. VIRAL_SCORE_THRESHOLD={getattr(app_config, 'VIRAL_SCORE_THRESHOLD', 'NOT SET')}")

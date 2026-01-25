@@ -28,6 +28,9 @@ MAX_CLIP_DURATION = 120  # seconds
 SUPPORTED_FORMATS = ['mp4', 'mov', 'avi', 'mkv', 'webm']
 MAX_FILE_SIZE = 5 * 1024**3  # 5GB
 
+# Thumbnail file names to search for in output folders
+THUMBNAIL_NAMES = ["thumbnail.jpg", "thumbnail.png", "cover.jpg", "cover.png"]
+
 # Whisper settings
 WHISPER_MODEL = "medium"  # Default fallback: tiny, base, small, medium, large
 WHISPER_LANGUAGE = "id"  # Indonesian default, auto-detect available

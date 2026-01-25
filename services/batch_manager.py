@@ -209,22 +209,43 @@ class BatchManager:
                     url_entry['speakers'] = item.get('speakers')
 
         # Create jobs for all pending URLs
+        # First, get video info for each URL to support new job ID format
+        from services.downloader import VideoDownloader
+        temp_downloader = VideoDownloader()
+
         job_ids = []
         job_url_map = {}
         job_settings_map = {}
 
         for url_entry in self.pending_urls:
-            job_metadata = create_job_func('url', url_entry["url"])
+            url = url_entry["url"]
+
+            # Get video info for channel/title
+            try:
+                video_info = temp_downloader.get_video_info(url)
+                channel = video_info.get('uploader', '')
+                title = video_info.get('title', '')
+            except Exception as e:
+                logger.warning(f"Could not get video info for {url}: {e}")
+                channel = ''
+                title = ''
+
+            job_metadata = create_job_func('url', url, channel=channel, title=title)
             job_id = job_metadata['job_id']
             job_ids.append(job_id)
-            job_url_map[job_id] = url_entry["url"]
+            job_url_map[job_id] = url
             job_settings_map[job_id] = {
                 'language': url_entry.get('language'),
                 'speakers': url_entry.get('speakers')
             }
 
-            # Update job metadata with batch info and source URL
-            self._update_job_for_batch(job_id, url_entry["url"], url_entry.get('language'), url_entry.get('speakers'))
+            # Update job metadata with batch info, source URL, and video info
+            self._update_job_for_batch(job_id, url, url_entry.get('language'), url_entry.get('speakers'))
+            from services.job_manager import update_job_metadata
+            update_job_metadata(job_id, {
+                'source_channel': channel,
+                'video_title': title
+            })
 
         # Create batch
         batch_id = self.create_batch(job_ids)

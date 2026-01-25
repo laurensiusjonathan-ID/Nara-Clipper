@@ -12,7 +12,7 @@ import os
 import shutil
 import cv2
 from typing import Dict, List
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Load environment variables BEFORE importing config
 load_dotenv()
@@ -78,61 +78,113 @@ def sanitize_channel_name(name: str) -> str:
     return sanitized[:30] if sanitized else 'Unknown'
 
 
-def copy_to_organized_output(job_id: str) -> str:
+def sanitize_for_id(text: str, max_len: int) -> str:
+    """Sanitize text for use in job ID."""
+    clean = ''.join(c for c in text if c.isalnum() or c == ' ')
+    clean = ''.join(word.capitalize() for word in clean.split())
+    return clean[:max_len] if clean else 'Unknown'
+
+
+def generate_job_id(channel: str = None, title: str = None) -> str:
+    """Generate readable job ID: yyyymmdd-channel-title-shortuuid"""
+    date_str = datetime.now().strftime('%Y%m%d')
+    channel_clean = sanitize_for_id(channel or 'Unknown', max_len=30)
+    title_clean = sanitize_for_id(title or 'video', max_len=20)
+    short_uuid = uuid.uuid4().hex[:6]
+    return f"{date_str}-{channel_clean}-{title_clean}-{short_uuid}"
+
+
+def get_output_dir_for_job(job_id: str) -> str:
+    """Get output directory path for a job based on language."""
+    job_dir = get_job_dir(job_id)
+    metadata = load_json(os.path.join(job_dir, 'metadata.json'))
+    lang = (metadata.get('whisper_language') or 'id').split('-')[0].lower()
+    return os.path.join(config.OUTPUT_DIR, lang, job_id)
+
+
+def write_final_output(job_id: str, final_clips: List[Dict]) -> str:
     """
-    Copy final videos and captions.md to organized output folder.
-    Structure: output/{lang}/{channel}_{date}/
+    Write final videos to output folder, sorted by score.
+
+    Args:
+        job_id: Job identifier
+        final_clips: List of final clip metadata
+
+    Returns:
+        Path to output folder
     """
     job_dir = get_job_dir(job_id)
     metadata = load_json(os.path.join(job_dir, 'metadata.json'))
 
-    lang = (metadata.get('whisper_language') or 'id').split('-')[0].lower()
-
-    channel = metadata.get('source_channel', '')
-    if not channel:
-        source = metadata.get('source', 'Unknown')
-        channel = sanitize_channel_name(source)
-    else:
-        channel = sanitize_channel_name(channel)
-
-    created_at = metadata.get('created_at', '')
-    date_str = created_at[:10] if created_at else datetime.now().strftime('%Y-%m-%d')
-
-    folder_name = f"{channel}_{date_str}"
-    output_dir = os.path.join(config.OUTPUT_DIR, lang, folder_name)
-
-    if os.path.exists(output_dir):
-        suffix = 2
-        while os.path.exists(f"{output_dir}_{suffix:02d}"):
-            suffix += 1
-        output_dir = f"{output_dir}_{suffix:02d}"
-
+    # Get output directory
+    output_dir = get_output_dir_for_job(job_id)
     os.makedirs(output_dir, exist_ok=True)
 
-    final_dir = os.path.join(job_dir, 'final')
-    final_clips_path = os.path.join(job_dir, 'final_clips.json')
+    # Sort clips by quality_score DESC
+    sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
 
-    if os.path.exists(final_clips_path):
-        final_clips = load_json(final_clips_path)
-    else:
-        final_clips = []
+    # Assign final clip IDs based on score ranking
+    for idx, clip in enumerate(sorted_clips, 1):
+        clip['final_clip_id'] = idx
 
-    for clip in sorted(final_clips, key=lambda x: x.get('clip_id', 0)):
-        clip_id = clip.get('clip_id', 0)
-        score = int(clip.get('quality_score', 0))
+    # Save sorted clips back to job dir
+    save_json(os.path.join(job_dir, 'final_clips.json'), sorted_clips)
+
+    # Copy metadata.json to output folder for history scanner
+    import shutil
+    metadata_src = os.path.join(job_dir, 'metadata.json')
+    metadata_dst = os.path.join(output_dir, 'metadata.json')
+    if os.path.exists(metadata_src):
+        shutil.copy2(metadata_src, metadata_dst)
+
+    # Copy thumbnail to output folder
+    for thumb_name in ['thumbnail.jpg', 'thumbnail.png']:
+        thumb_src = os.path.join(job_dir, thumb_name)
+        if os.path.exists(thumb_src):
+            shutil.copy2(thumb_src, os.path.join(output_dir, thumb_name))
+            break
+
+    # Write summary.json
+    generate_summary_json(output_dir, job_id, sorted_clips, metadata)
+
+    logger.info(f"Wrote final output to: {output_dir}")
+    return output_dir
+
+
+def generate_summary_json(output_dir: str, job_id: str, sorted_clips: List[Dict], metadata: Dict):
+    """Generate summary.json in output folder."""
+    created_at = metadata.get('created_at', '')
+    completed_at = metadata.get('processing_completed_at', datetime.now().isoformat())
+
+    # Calculate processing duration
+    processing_duration = metadata.get('processing_duration_seconds', 0)
+
+    summary = {
+        "job_id": job_id,
+        "source": metadata.get('source', ''),
+        "source_channel": metadata.get('source_channel', ''),
+        "language": (metadata.get('whisper_language') or 'id').split('-')[0].lower(),
+        "total_clips": len(sorted_clips),
+        "processed_at": completed_at,
+        "processing_duration_seconds": processing_duration,
+        "clips": []
+    }
+
+    for clip in sorted_clips:
+        final_id = clip.get('final_clip_id', clip.get('clip_id', 0))
+        score = int(clip.get('quality_score', 0) * 100)
         duration = int(clip.get('duration', 0))
 
-        src = os.path.join(final_dir, f"final_{clip_id:02d}.mp4")
-        if os.path.exists(src):
-            dst_name = f"{channel}_clip{clip_id:02d}_score{score}_{duration}s.mp4"
-            shutil.copy2(src, os.path.join(output_dir, dst_name))
+        summary["clips"].append({
+            "file": f"clip_{final_id:02d}_score{score}_{duration}s.mp4",
+            "score": score,
+            "duration": duration,
+            "start": clip.get('start', 0),
+            "end": clip.get('end', 0)
+        })
 
-    captions_src = os.path.join(final_dir, 'captions.md')
-    if os.path.exists(captions_src):
-        shutil.copy2(captions_src, os.path.join(output_dir, 'captions.md'))
-
-    logger.info(f"Copied final output to: {output_dir}")
-    return output_dir
+    save_json(os.path.join(output_dir, 'summary.json'), summary)
+    logger.info(f"Generated summary.json in {output_dir}")
 
 
 @app.route('/')
@@ -148,22 +200,45 @@ def settings_page():
 
 @app.route('/api/jobs', methods=['GET'])
 def list_jobs():
-    """List all available jobs with basic metadata."""
+    """List all available jobs with rich metadata."""
+    from services.history_scanner import scan_output_folder, get_job_details
+
+    # Get completed jobs from output folder (with thumbnails, titles, etc.)
+    completed_jobs = scan_output_folder()
+
+    # Also include jobs from TEMP_DIR (in-progress or newly created)
     jobs_list = []
     try:
         if os.path.exists(config.TEMP_DIR):
             for job_id in os.listdir(config.TEMP_DIR):
+                # Skip if already in completed jobs
+                if any(j['job_id'] == job_id for j in completed_jobs):
+                    continue
+
                 job_dir = os.path.join(config.TEMP_DIR, job_id)
                 metadata_path = os.path.join(job_dir, 'metadata.json')
                 if os.path.isdir(job_dir) and os.path.exists(metadata_path):
                     metadata = load_json(metadata_path)
                     jobs_list.append({
                         'job_id': job_id,
+                        'video_title': metadata.get('title') or metadata.get('source', 'Unknown'),
+                        'channel_name': metadata.get('source_channel', ''),
+                        'thumbnail_path': None,  # No thumbnail for in-progress jobs
+                        'clips_count': 0,  # Will be updated when clips are generated
+                        'processing_date': metadata.get('created_at', ''),
+                        'processing_duration_seconds': metadata.get('processing_duration_seconds'),
                         'created_at': metadata.get('created_at', ''),
-                        'source': metadata.get('source', '')
+                        'state': metadata.get('state', 'QUEUED'),
+                        'source_type': metadata.get('source_type', 'file')
                     })
-        jobs_list.sort(key=lambda x: x['created_at'], reverse=True)
-        return jsonify({'jobs': jobs_list})
+
+        # Combine completed and in-progress jobs
+        all_jobs = completed_jobs + jobs_list
+
+        # Sort by processing date (newest first)
+        all_jobs.sort(key=lambda x: x.get('processing_date') or x.get('created_at') or '', reverse=True)
+
+        return jsonify({'jobs': all_jobs})
     except Exception as e:
         logger.error(f"Error listing jobs: {e}")
         return jsonify({'error': str(e)}), 500
@@ -340,8 +415,13 @@ def download_video():
         except (ValueError, TypeError):
             speakers = config.MAX_SPEAKERS
 
-        # Create job with proper directory structure (AC5)
-        job_metadata = create_job('url', url)
+        # Get video info first (for channel/title in job ID)
+        video_info = downloader.get_video_info(url)
+        source_channel = video_info.get('uploader', '')
+        video_title = video_info.get('title', '')
+
+        # Create job with channel/title for readable job ID
+        job_metadata = create_job('url', url, channel=source_channel, title=video_title)
         job_id = job_metadata['job_id']
 
         logger.info(f"Starting download: {job_id} - {url}")
@@ -354,12 +434,22 @@ def download_video():
             'message': 'Starting download...'
         }
 
-        # Save per-video settings to job metadata
+        # Save per-video settings and source info to job metadata
         job_manager.update_job_metadata(job_id, {
             'whisper_language': language,
-            'max_speakers': speakers
+            'max_speakers': speakers,
+            'source_channel': source_channel,
+            'video_title': video_title
         })
         logger.info(f"Job settings - language: {language}, speakers: {speakers}")
+
+        # Download thumbnail to job folder
+        thumbnail_url = video_info.get('thumbnail', '')
+        if thumbnail_url:
+            job_dir = get_job_dir(job_id)
+            thumb_path = downloader.download_thumbnail(thumbnail_url, os.path.join(job_dir, 'thumbnail'))
+            if thumb_path:
+                job_manager.update_job_metadata(job_id, {'thumbnail_path': thumb_path})
 
         # Start download and processing in background
         thread = threading.Thread(target=download_and_process, args=(job_id, url))
@@ -504,7 +594,8 @@ def batch_status():
 
 
 @app.route('/api/status/<job_id>', methods=['GET'])
-def get_status(job_id: str):
+@app.route('/api/batch/progress/<job_id>', methods=['GET'])
+def batch_progress(job_id: str):
     """
     Get job status with full progress tracking information.
     
@@ -810,6 +901,25 @@ def serve_temp_file(job_id: str, filepath: str):
     return send_file(file_path)
 
 
+@app.route('/output/<path:filepath>', methods=['GET'])
+def serve_output_file(filepath: str):
+    """Serve static files from output directory (for history thumbnails/videos)"""
+    if '..' in filepath or filepath.startswith('/'):
+        return jsonify({'error': 'Invalid file path'}), 400
+
+    output_base = os.path.abspath(config.OUTPUT_DIR)
+    file_path = os.path.abspath(os.path.join(output_base, filepath))
+
+    if not file_path.startswith(output_base):
+        logger.warning(f"Path traversal attempt: {filepath}")
+        return jsonify({'error': 'Access denied'}), 403
+
+    if not os.path.exists(file_path):
+        return jsonify({'error': 'File not found'}), 404
+
+    return send_file(file_path)
+
+
 @app.route('/api/download/<job_id>', methods=['GET'])
 def download_reframed_clips(job_id: str):
     """
@@ -940,7 +1050,7 @@ def get_export_status(job_id: str, export_id: str):
 @app.route('/api/open-folder/<job_id>', methods=['POST'])
 def open_folder(job_id: str):
     """
-    Open the final output folder in file explorer.
+    Open the output folder in file explorer.
 
     Args:
         job_id: Job identifier
@@ -952,21 +1062,27 @@ def open_folder(job_id: str):
     import platform
 
     job_dir = os.path.join(config.TEMP_DIR, job_id)
-    final_dir = os.path.join(job_dir, "final")
+    metadata_path = os.path.join(job_dir, 'metadata.json')
 
-    if not os.path.exists(final_dir):
-        return jsonify({'error': 'Final folder not found'}), 404
+    if not os.path.exists(metadata_path):
+        return jsonify({'error': 'Job not found'}), 404
+
+    metadata = load_json(metadata_path)
+    output_folder = metadata.get('output_folder')
+
+    if not output_folder or not os.path.exists(output_folder):
+        return jsonify({'error': 'Output folder not found'}), 404
 
     try:
         system = platform.system()
         if system == 'Windows':
-            os.startfile(final_dir)
+            os.startfile(output_folder)
         elif system == 'Darwin':  # macOS
-            subprocess.run(['open', final_dir], check=True)
+            subprocess.run(['open', output_folder], check=True)
         else:  # Linux
-            subprocess.run(['xdg-open', final_dir], check=True)
+            subprocess.run(['xdg-open', output_folder], check=True)
 
-        return jsonify({'success': True, 'path': final_dir})
+        return jsonify({'success': True, 'path': output_folder})
 
     except Exception as e:
         logger.error(f"Error opening folder: {e}")
@@ -995,7 +1111,7 @@ def get_reprocess_info(job_id: str):
         'has_speaker_data': os.path.exists(os.path.join(job_dir, 'speaker_data.json')),
         'has_face_data': os.path.exists(os.path.join(job_dir, 'face_positions.json')),
         'has_clips': os.path.exists(os.path.join(job_dir, 'clips.json')),
-        'has_video': os.path.exists(os.path.join(job_dir, 'video.mp4')),
+        'has_video': os.path.exists(os.path.join(job_dir, 'source.mp4')) or os.path.exists(os.path.join(job_dir, 'video.mp4')),
         'clips': [],
         'available_steps': []
     }
@@ -1058,6 +1174,37 @@ def reprocess_job(job_id: str):
     })
 
 
+# ============================================================
+# History Routes
+# ============================================================
+
+@app.route('/history')
+def history_page():
+    """Render history page."""
+    return render_template('history.html')
+
+
+@app.route('/api/history', methods=['GET'])
+def get_history():
+    """Get list of all completed jobs."""
+    from services.history_scanner import scan_output_folder
+
+    jobs = scan_output_folder()
+    return jsonify(jobs)
+
+
+@app.route('/api/history/<job_id>', methods=['GET'])
+def get_history_job_details(job_id: str):
+    """Get details for a specific job in history."""
+    from services.history_scanner import get_job_details
+
+    details = get_job_details(job_id)
+    if not details:
+        return jsonify({'error': 'Job not found'}), 404
+
+    return jsonify(details)
+
+
 def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None):
     """
     Background task to reprocess a job using existing data.
@@ -1070,7 +1217,9 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
     """
     try:
         job_dir = os.path.join(config.TEMP_DIR, job_id)
-        video_path = os.path.join(job_dir, 'video.mp4')
+        video_path = os.path.join(job_dir, 'source.mp4')
+        if not os.path.exists(video_path):
+            video_path = os.path.join(job_dir, 'video.mp4')
         clips_dir = os.path.join(job_dir, "clips")
         covers_dir = os.path.join(job_dir, "covers")
         final_dir = os.path.join(job_dir, "final")
@@ -1083,7 +1232,13 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
             jobs[job_id] = {'state': 'COMPOSING', 'message': 'Reprocessing...'}
 
         from datetime import datetime
-        started_at = datetime.now()
+        import time
+        started_at = datetime.now(timezone.utc)
+        processing_start_timestamp = time.time()
+        job_manager.update_job_metadata(job_id, {
+            'started_at': started_at.isoformat(),
+            'processing_started_at': started_at.isoformat()
+        })
 
         logger.info(f"Reprocessing job {job_id}, step: {step}, clips: {clip_ids}")
 
@@ -1097,7 +1252,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
             metadata = load_json(os.path.join(job_dir, 'metadata.json'))
 
             # Resolve language
-            language_setting = metadata.get('whisper_language', config.WHISPER_LANGUAGE) if metadata else config.WHISPER_LANGUAGE
+            language_setting = metadata.get('whisper_language') if metadata else config.WHISPER_LANGUAGE
             if language_setting == 'auto' and transcript_data:
                 language = transcript_data.get('language', 'id')
             else:
@@ -1125,9 +1280,16 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
             os.makedirs(final_dir, exist_ok=True)
 
             save_json(os.path.join(job_dir, 'clips.json'), clips)
+            processing_end = datetime.now(timezone.utc)
+            processing_duration_seconds = int(processing_end.timestamp() - processing_start_timestamp)
+            job_manager.force_job_state(job_id, 'COMPLETED')
+            update_job_metadata(job_id, {
+                'processing_completed_at': processing_end.isoformat(),
+                'processing_duration_seconds': processing_duration_seconds
+            })
             update_progress(job_id, 'COMPLETED', 100, started_at,
                           f'Re-detected {len(clips)} clips')
-            logger.info(f"Job {job_id}: Re-detected {len(clips)} clips")
+            logger.info(f"Job {job_id}: Re-detected {len(clips)} clips (duration: {processing_duration_seconds}s)")
             return
 
         # Load existing data
@@ -1137,7 +1299,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         metadata = load_json(os.path.join(job_dir, 'metadata.json'))
         source_channel = metadata.get('source_channel', '') if metadata else ''
         # Resolve language: use detected from transcript if setting is "auto"
-        language_setting = metadata.get('whisper_language', config.WHISPER_LANGUAGE) if metadata else config.WHISPER_LANGUAGE
+        language_setting = metadata.get('whisper_language') if metadata else config.WHISPER_LANGUAGE
         if language_setting == 'auto' and transcript_data:
             language = transcript_data.get('language', 'id')
         else:
@@ -1159,7 +1321,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         job_manager.force_job_state(job_id, 'COMPOSING')
 
         for i, clip in enumerate(clips):
-            clip_id = clip['clip_id']
+            clip_id = clip.get('clip_id', 1)
             progress = int((i / len(clips)) * 100)
             update_progress(job_id, 'COMPOSING', progress, started_at, f'Processing clip {clip_id}...')
 
@@ -1183,7 +1345,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                 raw_clip_path = extract_result['output_path']
                 logger.info(f"Clip {clip_id}: Extracted to {raw_clip_path}")
 
-            # STEP 2: Reframe (scene detection + crop + reframe)
+            # STEP 2: Reframe (scene detection + crop timeline + reframe)
             if step in ['reframe', 'all']:
                 if not os.path.exists(raw_clip_path):
                     logger.error(f"Clip {clip_id}: Raw clip not found, run extract first")
@@ -1276,20 +1438,57 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
 
                 if result['success']:
                     clip['final_path'] = result['output_path']
-                    logger.info(f"Clip {clip_id}: Final clip at {result['output_path']}")
+                    logger.info(f"Composed final clip {clip_id}: {result['output_path']}")
+                else:
+                    logger.warning(f"Composition failed for clip {clip_id}: {result.get('issues')}")
 
         # Save updated clips metadata
         if step == 'all':
             final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
-            save_json(os.path.join(job_dir, "final_clips.json"), final_clips)
-            generate_captions_file(job_id, final_clips)
-            output_folder = copy_to_organized_output(job_id)
-            update_job_metadata(job_id, {'output_folder': output_folder})
+
+            # Sort clips by quality_score DESC and assign final_clip_id
+            sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
+            for idx, clip in enumerate(sorted_clips, 1):
+                clip['final_clip_id'] = idx
+
+            save_json(os.path.join(job_dir, 'final_clips.json'), sorted_clips)
+
+            # Get output directory
+            output_dir = get_output_dir_for_job(job_id)
+            os.makedirs(output_dir, exist_ok=True)
+
+            # Move final videos to output folder with new naming
+            for clip in sorted_clips:
+                original_clip_id = clip.get('clip_id', 0)
+                final_id = clip.get('final_clip_id', original_clip_id)
+                score = int(clip.get('quality_score', 0) * 100)
+                duration = int(clip.get('duration', 0))
+
+                src = os.path.join(final_dir, f"final_{original_clip_id:02d}.mp4")
+                dst = os.path.join(output_dir, f"clip_{final_id:02d}_score{score}_{duration}s.mp4")
+
+                if os.path.exists(src):
+                    shutil.move(src, dst)
+                    clip['final_path'] = dst
+                    logger.info(f"Moved clip {original_clip_id} -> clip_{final_id:02d} (score {score})")
+
+            # Generate captions and summary in output folder
+            generate_captions_file(job_id, sorted_clips, output_dir=output_dir)
+            generate_summary_json(output_dir, job_id, sorted_clips, load_json(os.path.join(job_dir, 'metadata.json')))
+
+            # Save output folder to metadata
+            update_job_metadata(job_id, {'output_folder': output_dir})
 
         # Complete
-        job_manager.force_job_state(job_id, 'COMPLETED')
+        processing_end = datetime.now(timezone.utc)
+        processing_duration_seconds = int(processing_end.timestamp() - processing_start_timestamp)
+        job_manager.transition_job_state(job_id, 'COMPLETED')
+        update_job_metadata(job_id, {
+            'processing_completed_at': processing_end.isoformat(),
+            'processing_duration_seconds': processing_duration_seconds
+        })
         update_progress(job_id, 'COMPLETED', 100, started_at, f'Done: {step}')
-        logger.info(f"Reprocessing complete for job {job_id}, step: {step}")
+        logger.info(f"Reprocessing complete for job {job_id}, step: {step} (duration: {processing_duration_seconds}s)")
 
     except Exception as e:
         logger.error(f"Error reprocessing job {job_id}: {e}")
@@ -1314,7 +1513,7 @@ def generate_captions_for_clips(job_id: str, transcript: Dict, clips: list):
     clip_extractor = ClipExtractor()
 
     # Get source video path
-    source_video = os.path.join(config.TEMP_DIR, job_id, "video.mp4")
+    source_video = os.path.join(config.TEMP_DIR, job_id, "source.mp4")
 
     logger.info(f"Generating captions for {len(clips)} clips")
 
@@ -1384,20 +1583,21 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
     return clips
 
 
-def generate_captions_file(job_id: str, clips: List[Dict], source_info: Dict = None):
+def generate_captions_file(job_id: str, clips: List[Dict], source_info: Dict = None, output_dir: str = None):
     """
     Generate captions.md file with platform-specific titles, captions, and hashtags.
 
     Args:
         job_id: Job identifier
-        clips: List of clip dictionaries with platform metadata
+        clips: List of clip dictionaries with platform metadata (should be pre-sorted by score)
         source_info: Optional source video information (title, URL, language)
+        output_dir: Output directory (defaults to job's output folder)
     """
-    job_dir = get_job_dir(job_id)
-    final_dir = os.path.join(job_dir, "final")
-    os.makedirs(final_dir, exist_ok=True)
+    if output_dir is None:
+        output_dir = get_output_dir_for_job(job_id)
+    os.makedirs(output_dir, exist_ok=True)
 
-    output_path = os.path.join(final_dir, "captions.md")
+    output_path = os.path.join(output_dir, "captions.md")
 
     # Build markdown content
     lines = []
@@ -1416,12 +1616,12 @@ def generate_captions_file(job_id: str, clips: List[Dict], source_info: Dict = N
     lines.append("---")
     lines.append("")
 
-    # Sort clips by clip_id for consistent ordering
-    sorted_clips = sorted(clips, key=lambda x: x.get('clip_id', 0))
-
-    for clip in sorted_clips:
-        clip_id = clip.get('clip_id', 0)
-        lines.append(f"## Clip {clip_id:02d}")
+    # Clips should already be sorted by score, use final_clip_id for display
+    for clip in clips:
+        final_id = clip.get('final_clip_id', clip.get('clip_id', 0))
+        score = int(clip.get('quality_score', 0) * 100)
+        duration = int(clip.get('duration', 0))
+        lines.append(f"## Clip {final_id:02d} (score: {score}, {duration}s)")
         lines.append("")
 
         # YouTube Shorts
@@ -1850,37 +2050,30 @@ def download_and_process(job_id: str, url: str):
             'message': 'Downloading video...',
             'progress': 5
         })
-        
+
         if job_id in jobs:
             jobs[job_id].update({
                 'message': 'Downloading video...',
                 'progress': 5
             })
 
-        # Get video info first (for source channel)
-        video_info = downloader.get_video_info(url)
-        source_channel = video_info.get('uploader', '')
+        # Download video directly to temp/{job_id}/source.mp4
+        job_dir = os.path.join(config.TEMP_DIR, job_id)
+        video_path = downloader.download(url, output_dir=job_dir, filename='source')
 
-        # Download video
-        video_path = downloader.download(url, filename=job_id)
-
-        # Update job with video path and source channel
-        jobs[job_id]['video_path'] = video_path
-        jobs[job_id]['source_channel'] = source_channel
-
-        # Save source_channel to job metadata
-        job_manager.update_job_metadata(job_id, {'source_channel': source_channel})
-        logger.info(f"Source channel: {source_channel}")
+        # Update job with video path
+        if job_id in jobs:
+            jobs[job_id]['video_path'] = video_path
 
         # Start processing (will transition to TRANSCRIBING)
         process_video(job_id, video_path)
 
     except Exception as e:
         logger.error(f"Download and process error: {str(e)}")
-        
+
         # Transition to FAILED state
         job_manager.transition_job_state(job_id, 'FAILED', error=str(e))
-        
+
         if job_id in jobs:
             jobs[job_id].update({
                 'state': 'FAILED',
@@ -1913,23 +2106,17 @@ def batch_download_and_process(job_id: str, url: str, gpu_lock_callback=None):
                 'progress': 5
             })
 
-        # Get video info first (for source channel)
-        video_info = downloader.get_video_info(url)
-        source_channel = video_info.get('uploader', '')
+        # Download video directly to temp/{job_id}/source.mp4
+        job_dir = os.path.join(config.TEMP_DIR, job_id)
+        video_path = downloader.download(url, output_dir=job_dir, filename='source')
 
-        # Download video
-        video_path = downloader.download(url, filename=job_id)
-
-        # Update job with video path and source channel
+        # Update job with video path
         if job_id in jobs:
             jobs[job_id]['video_path'] = video_path
-            jobs[job_id]['source_channel'] = source_channel
 
         job_manager.update_job_metadata(job_id, {
-            'source_channel': source_channel,
             'stage_progress': 100
         })
-        logger.info(f"Source channel: {source_channel}")
 
         # Process video with GPU lock callback
         process_video_batch(job_id, video_path, gpu_lock_callback)
@@ -1976,8 +2163,12 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
     max_speakers = job_metadata.get('max_speakers')
 
     from datetime import datetime
-    started_at = datetime.now()
-    job_manager.update_job_metadata(job_id, {'started_at': started_at.isoformat()})
+    started_at = datetime.now(timezone.utc)
+    processing_start_timestamp = started_at.timestamp()
+    job_manager.update_job_metadata(job_id, {
+        'started_at': started_at.isoformat(),
+        'processing_started_at': started_at.isoformat()
+    })
 
     transcript_data = None
     face_data = None
@@ -2111,7 +2302,7 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
                         job_id=job_id,
                         clip_id=clip_id,
                         main_clip_path=reframed_path,
-                        hook_cover_path=hook_cover_path,
+                        hook_cover_path=hook_cover_path if os.path.exists(hook_cover_path) else None,
                         output_dir=final_dir
                     )
 
@@ -2125,10 +2316,39 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
 
             # Build final metadata
             final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
-            save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
-            generate_captions_file(job_id, final_clips)
-            output_folder = copy_to_organized_output(job_id)
-            update_job_metadata(job_id, {'output_folder': output_folder})
+
+            # Sort clips by quality_score DESC and assign final_clip_id
+            sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
+            for idx, clip in enumerate(sorted_clips, 1):
+                clip['final_clip_id'] = idx
+
+            save_json(os.path.join(job_dir, 'final_clips.json'), sorted_clips)
+
+            # Get output directory
+            output_dir = get_output_dir_for_job(job_id)
+            os.makedirs(output_dir, exist_ok=True)
+
+            # Move final videos to output folder with new naming
+            for clip in sorted_clips:
+                original_clip_id = clip.get('clip_id', 0)
+                final_id = clip.get('final_clip_id', original_clip_id)
+                score = int(clip.get('quality_score', 0) * 100)
+                duration = int(clip.get('duration', 0))
+
+                src = os.path.join(final_dir, f"final_{original_clip_id:02d}.mp4")
+                dst = os.path.join(output_dir, f"clip_{final_id:02d}_score{score}_{duration}s.mp4")
+
+                if os.path.exists(src):
+                    shutil.move(src, dst)
+                    clip['final_path'] = dst
+                    logger.info(f"Moved clip {original_clip_id} -> clip_{final_id:02d} (score {score})")
+
+            # Generate captions and summary in output folder
+            generate_captions_file(job_id, sorted_clips, output_dir=output_dir)
+            generate_summary_json(output_dir, job_id, sorted_clips, load_json(os.path.join(job_dir, 'metadata.json')))
+
+            # Save output folder to metadata
+            update_job_metadata(job_id, {'output_folder': output_dir})
 
             update_progress(job_id, 'COMPOSING', 100, started_at)
         finally:
@@ -2142,8 +2362,17 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
     # ============================================================
     # Complete
     # ============================================================
+    # Calculate processing duration
+    processing_end = datetime.now(timezone.utc)
+    processing_duration_seconds = int(processing_end.timestamp() - processing_start_timestamp)
+
     job_manager.transition_job_state(job_id, 'COMPLETED')
+    update_job_metadata(job_id, {
+        'processing_completed_at': processing_end.isoformat(),
+        'processing_duration_seconds': processing_duration_seconds
+    })
     update_progress(job_id, 'COMPLETED', 100, started_at)
+    logger.info(f"Batch job {job_id} completed with {len(final_clips)} clips (duration: {processing_duration_seconds}s)")
 
     if job_id in jobs:
         jobs[job_id].update({
@@ -2172,10 +2401,15 @@ def process_video(job_id: str, video_path: str):
         # Get source channel from job data
         source_channel = jobs.get(job_id, {}).get('source_channel', '')
 
-        # Store start time for ETA calculation
+        # Store start time for ETA calculation and processing duration
         from datetime import datetime
-        started_at = datetime.now()
-        job_manager.update_job_metadata(job_id, {'started_at': started_at.isoformat()})
+        import time
+        started_at = datetime.now(timezone.utc)
+        processing_start_timestamp = time.time()
+        job_manager.update_job_metadata(job_id, {
+            'started_at': started_at.isoformat(),
+            'processing_started_at': started_at.isoformat()
+        })
 
         # Get per-job settings from metadata (if any)
         job_metadata = job_manager.get_job_metadata(job_id)
@@ -2258,7 +2492,7 @@ def process_video(job_id: str, video_path: str):
                     job_id=job_id,
                     clip_id=clip_id,
                     main_clip_path=reframed_path,
-                    hook_cover_path=hook_cover_path,
+                    hook_cover_path=hook_cover_path if os.path.exists(hook_cover_path) else None,
                     output_dir=final_dir
                 )
 
@@ -2272,16 +2506,53 @@ def process_video(job_id: str, video_path: str):
 
         # Phase 5: Metadata Assembly
         final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
-        save_json(os.path.join(job_dir, 'final_clips.json'), final_clips)
-        generate_captions_file(job_id, final_clips)
-        output_folder = copy_to_organized_output(job_id)
-        update_job_metadata(job_id, {'output_folder': output_folder})
+
+        # Sort clips by quality_score DESC and assign final_clip_id
+        sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
+        for idx, clip in enumerate(sorted_clips, 1):
+            clip['final_clip_id'] = idx
+
+        save_json(os.path.join(job_dir, 'final_clips.json'), sorted_clips)
+
+        # Get output directory
+        output_dir = get_output_dir_for_job(job_id)
+        os.makedirs(output_dir, exist_ok=True)
+
+        # Move final videos to output folder with new naming
+        for clip in sorted_clips:
+            original_clip_id = clip.get('clip_id', 0)
+            final_id = clip.get('final_clip_id', original_clip_id)
+            score = int(clip.get('quality_score', 0) * 100)
+            duration = int(clip.get('duration', 0))
+
+            src = os.path.join(final_dir, f"final_{original_clip_id:02d}.mp4")
+            dst = os.path.join(output_dir, f"clip_{final_id:02d}_score{score}_{duration}s.mp4")
+
+            if os.path.exists(src):
+                shutil.move(src, dst)
+                clip['final_path'] = dst
+                logger.info(f"Moved clip {original_clip_id} -> clip_{final_id:02d} (score {score})")
+
+        # Generate captions and summary in output folder
+        generate_captions_file(job_id, sorted_clips, output_dir=output_dir)
+        generate_summary_json(output_dir, job_id, sorted_clips, load_json(os.path.join(job_dir, 'metadata.json')))
+
+        # Save output folder to metadata
+        update_job_metadata(job_id, {'output_folder': output_dir})
         update_progress(job_id, 'COMPOSING', 100, started_at, 'Finalizing clips...')
+
+        # Calculate processing duration before COMPLETED transition
+        processing_end = datetime.now(timezone.utc)
+        processing_duration_seconds = int(processing_end.timestamp() - processing_start_timestamp)
 
         # Transition to COMPLETED
         job_manager.transition_job_state(job_id, 'COMPLETED')
+        update_job_metadata(job_id, {
+            'processing_completed_at': processing_end.isoformat(),
+            'processing_duration_seconds': processing_duration_seconds
+        })
         update_progress(job_id, 'COMPLETED', 100, started_at, f'Selesai! Generated {len(final_clips)} clips')
-        logger.info(f"Processing complete for job: {job_id}")
+        logger.info(f"Processing complete for job: {job_id} (duration: {processing_duration_seconds}s)")
 
     except Exception as e:
         logger.error(f"Processing error for job {job_id}: {str(e)}")
@@ -2290,7 +2561,7 @@ def process_video(job_id: str, video_path: str):
         
         # Transition to FAILED state with error
         job_manager.transition_job_state(job_id, 'FAILED', error=str(e))
-        update_progress(job_id, 'FAILED', 0, datetime.now(), f'Error: {str(e)}')
+        update_progress(job_id, 'FAILED', 0, datetime.now(timezone.utc), f'Error: {str(e)}')
 
 
 def update_progress(job_id: str, state: str, phase_progress: int, started_at, message: str = None):
@@ -2367,7 +2638,7 @@ def process_reframe_job(
     caption_manager = CaptionManager()
     video_reframer = VideoReframer()
 
-    source_video = os.path.join(config.TEMP_DIR, job_id, "video.mp4")
+    source_video = os.path.join(config.TEMP_DIR, job_id, "source.mp4")
     output_dir = os.path.join(config.TEMP_DIR, job_id, "final")
     os.makedirs(output_dir, exist_ok=True)
 

@@ -179,8 +179,14 @@ class AIClipDetector:
             if response:
                 clips = self._parse_response(response)
 
+                # Debug: log threshold being used
+                logger.info(f"Filtering clips with viral_score >= {config.VIRAL_SCORE_THRESHOLD}")
+                before_count = len(clips)
+
                 # Filter by minimum viral score (0-100 scale)
                 clips = [c for c in clips if c.get('viral_score', 0) >= config.VIRAL_SCORE_THRESHOLD]
+
+                logger.info(f"Filtered: {before_count} -> {len(clips)} clips (threshold={config.VIRAL_SCORE_THRESHOLD})")
 
                 # Validate and fix timestamps
                 clips = self._validate_clips(clips, video_duration_seconds)

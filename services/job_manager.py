@@ -6,26 +6,29 @@ Story 1.1 - AC5: Job Creation
 """
 
 import os
-import uuid
-from datetime import datetime
-from typing import Dict
+from datetime import datetime, timezone
+from typing import Dict, Optional
 
 import config
 from utils import save_json, logger
 
 
-def create_job(source_type: str, source: str) -> Dict:
+def create_job(source_type: str, source: str, channel: Optional[str] = None, title: Optional[str] = None) -> Dict:
     """
     Create a new job with proper initialization.
 
     Args:
         source_type: 'file' or 'url'
         source: Filename or URL
+        channel: Optional channel name for job ID
+        title: Optional title for job ID
 
     Returns:
         Job metadata dict with job_id
     """
-    job_id = str(uuid.uuid4())
+    from main import generate_job_id
+    job_id = generate_job_id(channel=channel, title=title)
+
 
     # Initialize job directory structure
     job_dir = os.path.join(config.TEMP_DIR, job_id)
@@ -226,7 +229,7 @@ def calculate_eta(started_at: datetime, overall_progress: int) -> int:
     if overall_progress == 0:
         return None
 
-    elapsed = datetime.now() - started_at
+    elapsed = datetime.now(timezone.utc) - started_at
     elapsed_seconds = elapsed.total_seconds()
 
     # Estimate total time based on progress

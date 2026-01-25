@@ -148,3 +148,41 @@ class VideoDownloader:
         except Exception as e:
             logger.error(f"Failed to get video info: {str(e)}")
             raise
+
+    def download_thumbnail(self, thumbnail_url: str, output_path: str) -> Optional[str]:
+        """
+        Download thumbnail image from URL.
+
+        Args:
+            thumbnail_url: URL to thumbnail image
+            output_path: Path to save thumbnail (without extension)
+
+        Returns:
+            Path to downloaded thumbnail, or None if failed
+        """
+        if not thumbnail_url:
+            return None
+
+        import requests
+
+        try:
+            response = requests.get(thumbnail_url, timeout=10)
+            response.raise_for_status()
+
+            # Determine extension from content type
+            content_type = response.headers.get('content-type', '')
+            if 'png' in content_type:
+                ext = '.png'
+            else:
+                ext = '.jpg'
+
+            filepath = f"{output_path}{ext}"
+            with open(filepath, 'wb') as f:
+                f.write(response.content)
+
+            logger.info(f"Thumbnail downloaded: {filepath}")
+            return filepath
+
+        except Exception as e:
+            logger.warning(f"Failed to download thumbnail: {e}")
+            return None

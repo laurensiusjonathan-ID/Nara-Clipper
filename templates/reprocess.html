@@ -27,35 +27,79 @@
             font-size: 16px;
         }
         .jobs-list {
-            background: #fff;
-            border: 1px solid #ddd;
-            border-radius: 8px;
-            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
             margin-bottom: 20px;
         }
         .job-row {
             display: flex;
-            justify-content: space-between;
             align-items: center;
-            padding: 12px 16px;
-            border-bottom: 1px solid #eee;
+            gap: 12px;
+            padding: 12px;
+            background: white;
+            border: 1px solid #ddd;
+            border-radius: 8px;
             cursor: pointer;
-            transition: background 0.2s;
-        }
-        .job-row:last-child {
-            border-bottom: none;
+            transition: all 0.2s;
         }
         .job-row:hover {
             background: #f5f5f5;
+            transform: translateX(4px);
         }
-        .job-id {
-            font-family: monospace;
+        .job-thumbnail {
+            width: 80px;
+            height: 45px;
+            flex-shrink: 0;
+            border-radius: 6px;
+            overflow: hidden;
+            background: #f0f0f0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .job-thumbnail img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        .job-thumbnail-placeholder {
+            font-size: 20px;
+            opacity: 0.3;
+        }
+        .job-content {
+            flex: 1;
+            min-width: 0;
+        }
+        .job-title {
+            margin: 0 0 4px 0;
             font-size: 14px;
+            font-weight: 600;
             color: #333;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
-        .job-date {
-            font-size: 13px;
+        .job-channel {
+            margin: 0 0 4px 0;
+            font-size: 12px;
             color: #666;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .job-meta {
+            font-size: 12px;
+            color: #888;
+        }
+        .job-badge {
+            background: #e3f2fd;
+            color: #1976d2;
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 600;
+            white-space: nowrap;
         }
         .job-arrow {
             color: #999;
@@ -272,6 +316,24 @@
         // Load jobs list on page load
         document.addEventListener('DOMContentLoaded', loadJobsList);
 
+        // Format date for display
+        function formatDate(dateString) {
+            if (!dateString) return '-';
+            const date = new Date(dateString);
+            const now = new Date();
+            const diffMs = now - date;
+            const diffMins = Math.floor(diffMs / 60000);
+            const diffHours = Math.floor(diffMs / 3600000);
+            const diffDays = Math.floor(diffMs / 86400000);
+
+            if (diffMins < 1) return 'Just now';
+            if (diffMins < 60) return `${diffMins}m ago`;
+            if (diffHours < 24) return `${diffHours}h ago`;
+            if (diffDays < 7) return `${diffDays}d ago`;
+
+            return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+        }
+
         async function loadJobsList() {
             try {
                 const response = await fetch('/api/jobs');
@@ -292,14 +354,29 @@
 
                 let html = '';
                 for (const job of jobs) {
-                    const date = new Date(job.created_at);
-                    const dateStr = date.toLocaleDateString('id-ID') + ' ' +
-                                   date.toLocaleTimeString('id-ID', {hour: '2-digit', minute: '2-digit'});
-                    const shortId = job.job_id.substring(0, 8) + '...';
+                    const thumbnail = job.thumbnail_path ?
+                        `<img src="${job.thumbnail_path}" alt="thumbnail" onerror="this.parentElement.innerHTML='<span class=\\'job-thumbnail-placeholder\\'>🎬</span>'">` :
+                        '<span class="job-thumbnail-placeholder">🎬</span>';
+
+                    const title = job.video_title || 'Unknown';
+                    const channel = job.channel_name || '';
+                    const clipsCount = job.clips_count || 0;
+                    const date = formatDate(job.processing_date || job.created_at);
+                    const stateBadge = job.state === 'COMPLETED' ?
+                        `<span class="job-badge">✓ ${clipsCount} clips</span>` :
+                        `<span class="job-badge" style="background: #fff3cd; color: #856404;">${job.state || 'QUEUED'}</span>`;
+
                     html += `
                         <div class="job-row" onclick="loadJobInfo('${job.job_id}')">
-                            <span class="job-id">${shortId}</span>
-                            <span class="job-date">${dateStr}</span>
+                            <div class="job-thumbnail">${thumbnail}</div>
+                            <div class="job-content">
+                                <h4 class="job-title">${title}</h4>
+                                ${channel ? `<p class="job-channel">${channel}</p>` : ''}
+                                <div class="job-meta">
+                                    ${stateBadge}
+                                    <span style="margin-left: 8px;">📅 ${date}</span>
+                                </div>
+                            </div>
                             <span class="job-arrow">→</span>
                         </div>
                     `;
@@ -307,6 +384,7 @@
                 document.getElementById('jobsList').innerHTML = html;
 
             } catch (err) {
+                console.error('Error loading jobs:', err);
                 document.getElementById('jobsList').innerHTML =
                     '<div class="empty-state">Failed to load jobs</div>';
             }

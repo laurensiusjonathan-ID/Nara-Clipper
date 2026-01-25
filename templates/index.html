@@ -15,6 +15,7 @@
             <div class="header-top">
                 <h1>✂️ Video Clipper</h1>
                 <div class="header-links">
+                    <a href="/history" class="header-link">📜 History</a>
                     <a href="/reprocess" class="header-link">🔄 Reprocess</a>
                     <a href="/settings" class="header-link">⚙️ Settings</a>
                 </div>
@@ -29,12 +30,12 @@
 
                 <!-- Tab buttons -->
                 <div class="tab-buttons">
-                    <button class="tab-btn active" onclick="switchTab('file')">📁 Local File</button>
-                    <button class="tab-btn" onclick="switchTab('url')">🔗 URL</button>
+                    <button class="tab-btn active" onclick="switchTab('url')">🔗 URL</button>
+                    <button class="tab-btn" onclick="switchTab('file')">📁 Local File</button>
                 </div>
 
                 <!-- File upload tab -->
-                <div class="tab-content active" id="fileTab">
+                <div class="tab-content" id="fileTab">
                     <div class="upload-area" id="uploadArea">
                         <input type="file" id="fileInput" accept="video/*" style="display: none;">
                         <div class="upload-placeholder" id="uploadPlaceholder" onclick="document.getElementById('fileInput').click()">
@@ -87,7 +88,7 @@
                 </div>
 
                 <!-- URL download tab -->
-                <div class="tab-content" id="urlTab">
+                <div class="tab-content active" id="urlTab">
                     <!-- Mode toggle: Single vs Batch -->
                     <div class="mode-toggle" style="margin-bottom: 12px;">
                         <button class="mode-btn active" id="singleModeBtn" onclick="switchUrlMode('single')">🎯 Single URL</button>
