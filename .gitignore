@@ -59,4 +59,5 @@ user_config.json
 scripts/
 nul
 
+.planning/
 output/
