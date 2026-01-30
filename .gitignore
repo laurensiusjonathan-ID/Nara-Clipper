@@ -61,3 +61,9 @@ nul
 
 .planning/
 output/
+# Debug/test files
+debug_*.jpg
+debug_*.png
+test_*.mp4
+test_*.png
+*.mp4.part
