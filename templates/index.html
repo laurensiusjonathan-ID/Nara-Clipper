@@ -13,7 +13,13 @@
         <!-- Header -->
         <header>
             <div class="header-top">
-                <h1>✂️ Video Clipper</h1>
+                <h1>✂️ Video Clipper
+                    {% if app_mode == 'lite' %}
+                    <span class="mode-badge mode-lite">LITE</span>
+                    {% else %}
+                    <span class="mode-badge mode-full">FULL</span>
+                    {% endif %}
+                </h1>
                 <div class="header-links">
                     <a href="/history" class="header-link">📜 History</a>
                     <a href="/reprocess" class="header-link">🔄 Reprocess</a>

@@ -3,308 +3,1168 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Reprocess Job - Video Clipper</title>
+    <title>Reprocess — Video Clipper</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        .reprocess-container {
-            max-width: 800px;
-            margin: 0 auto;
-            padding: 20px;
+        /* ============================================================
+           REPROCESS PAGE — CONTROL ROOM AESTHETIC
+           ============================================================ */
+
+        .reprocess-page {
+            min-height: 100vh;
+            position: relative;
         }
-        .input-group {
-            margin-bottom: 20px;
+
+        /* Ambient background grid */
+        .reprocess-page::before {
+            content: '';
+            position: fixed;
+            inset: 0;
+            background-image:
+                linear-gradient(rgba(59, 130, 246, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(59, 130, 246, 0.03) 1px, transparent 1px);
+            background-size: 40px 40px;
+            pointer-events: none;
+            z-index: -1;
         }
-        .input-group label {
-            display: block;
-            margin-bottom: 8px;
-            font-weight: 600;
+
+        /* Header Refinements */
+        .reprocess-header {
+            display: flex;
+            align-items: center;
+            gap: var(--spacing-md);
+            margin-bottom: var(--spacing-lg);
+            padding-bottom: var(--spacing-md);
+            border-bottom: 1px solid var(--border-color-subtle);
+            position: relative;
         }
-        .input-group input {
-            width: 100%;
-            padding: 12px;
-            border: 1px solid #ddd;
-            border-radius: 8px;
-            font-size: 16px;
+
+        .reprocess-header::after {
+            content: '';
+            position: absolute;
+            bottom: -1px;
+            left: 0;
+            width: 200px;
+            height: 2px;
+            background: var(--gradient-primary);
         }
-        .jobs-list {
+
+        .back-btn {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 16px;
+            background: var(--color-bg-tertiary);
+            border: 1px solid var(--border-color-subtle);
+            border-radius: var(--border-radius-sm);
+            color: var(--color-text-secondary);
+            text-decoration: none;
+            font-family: var(--font-family-mono);
+            font-size: 0.85rem;
+            transition: all 0.3s ease;
+        }
+
+        .back-btn:hover {
+            color: var(--color-accent-primary);
+            border-color: var(--color-accent-primary);
+            background: var(--color-bg-accent);
+            transform: translateX(-4px);
+        }
+
+        .back-btn svg {
+            width: 16px;
+            height: 16px;
+            transition: transform 0.3s ease;
+        }
+
+        .back-btn:hover svg {
+            transform: translateX(-3px);
+        }
+
+        .header-content {
+            flex: 1;
+        }
+
+        .header-content h1 {
+            font-size: 2.2rem;
+            margin-bottom: 4px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .header-content h1::before {
+            content: '';
+            display: inline-block;
+            width: 8px;
+            height: 32px;
+            background: var(--gradient-primary);
+            border-radius: 2px;
+        }
+
+        .header-subtitle {
+            color: var(--color-text-secondary);
+            font-family: var(--font-family-mono);
+            font-size: 0.9rem;
+            margin: 0;
+        }
+
+        /* Main Layout */
+        .reprocess-layout {
+            display: grid;
+            grid-template-columns: 340px 1fr;
+            gap: var(--spacing-md);
+            min-height: calc(100vh - 200px);
+        }
+
+        @media (max-width: 1024px) {
+            .reprocess-layout {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        /* Sidebar — Job Selector */
+        .job-selector {
+            background: var(--color-bg-secondary);
+            border-radius: var(--border-radius-md);
+            border: 1px solid var(--border-color-subtle);
+            overflow: hidden;
             display: flex;
             flex-direction: column;
-            gap: 12px;
-            margin-bottom: 20px;
+            max-height: calc(100vh - 200px);
         }
+
+        .selector-header {
+            padding: var(--spacing-sm);
+            border-bottom: 1px solid var(--border-color-subtle);
+            background: var(--color-bg-tertiary);
+        }
+
+        .selector-title {
+            font-family: var(--font-family-mono);
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--color-text-tertiary);
+            margin: 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .selector-title::before {
+            content: '';
+            width: 6px;
+            height: 6px;
+            background: var(--color-accent-primary);
+            border-radius: 50%;
+            animation: selectorPulse 2s ease-in-out infinite;
+        }
+
+        @keyframes selectorPulse {
+            0%, 100% { opacity: 0.5; box-shadow: 0 0 4px var(--color-accent-primary); }
+            50% { opacity: 1; box-shadow: 0 0 12px var(--color-accent-primary); }
+        }
+
+        .jobs-list {
+            flex: 1;
+            overflow-y: auto;
+            padding: 8px;
+        }
+
         .job-row {
             display: flex;
             align-items: center;
             gap: 12px;
             padding: 12px;
-            background: white;
-            border: 1px solid #ddd;
-            border-radius: 8px;
+            background: var(--color-bg-main);
+            border: 1px solid transparent;
+            border-radius: var(--border-radius-sm);
             cursor: pointer;
-            transition: all 0.2s;
-        }
-        .job-row:hover {
-            background: #f5f5f5;
-            transform: translateX(4px);
-        }
-        .job-thumbnail {
-            width: 80px;
-            height: 45px;
-            flex-shrink: 0;
-            border-radius: 6px;
+            transition: all 0.25s ease;
+            margin-bottom: 6px;
+            position: relative;
             overflow: hidden;
-            background: #f0f0f0;
+        }
+
+        .job-row::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 0;
+            height: 100%;
+            width: 3px;
+            background: transparent;
+            transition: background 0.25s ease;
+        }
+
+        .job-row:hover {
+            background: var(--color-bg-tertiary);
+            border-color: var(--border-color-accent);
+        }
+
+        .job-row:hover::before {
+            background: var(--color-accent-primary);
+        }
+
+        .job-row.selected {
+            background: var(--color-bg-accent);
+            border-color: var(--color-accent-primary);
+            box-shadow: var(--box-shadow-glow);
+        }
+
+        .job-row.selected::before {
+            background: var(--gradient-primary);
+        }
+
+        .job-thumbnail {
+            width: 64px;
+            height: 36px;
+            flex-shrink: 0;
+            border-radius: 4px;
+            overflow: hidden;
+            background: var(--color-bg-tertiary);
             display: flex;
             align-items: center;
             justify-content: center;
+            border: 1px solid var(--border-color-subtle);
         }
+
         .job-thumbnail img {
             width: 100%;
             height: 100%;
             object-fit: cover;
         }
+
         .job-thumbnail-placeholder {
-            font-size: 20px;
-            opacity: 0.3;
+            font-size: 18px;
+            opacity: 0.4;
         }
+
         .job-content {
             flex: 1;
             min-width: 0;
         }
+
         .job-title {
             margin: 0 0 4px 0;
-            font-size: 14px;
+            font-size: 0.85rem;
             font-weight: 600;
-            color: #333;
+            color: var(--color-text-primary);
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
+            line-height: 1.3;
         }
-        .job-channel {
-            margin: 0 0 4px 0;
-            font-size: 12px;
-            color: #666;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
+
         .job-meta {
-            font-size: 12px;
-            color: #888;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.75rem;
         }
+
         .job-badge {
-            background: #e3f2fd;
-            color: #1976d2;
-            padding: 3px 8px;
-            border-radius: 12px;
-            font-size: 11px;
+            background: rgba(59, 130, 246, 0.15);
+            color: var(--color-accent-primary);
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 0.7rem;
             font-weight: 600;
-            white-space: nowrap;
+            font-family: var(--font-family-mono);
         }
-        .job-arrow {
-            color: #999;
-            font-size: 18px;
+
+        .job-badge.completed {
+            background: rgba(16, 185, 129, 0.15);
+            color: var(--color-accent-tertiary);
         }
-        .empty-state {
-            padding: 40px;
+
+        .job-date {
+            color: var(--color-text-tertiary);
+            font-family: var(--font-family-mono);
+        }
+
+        .empty-state, .loading-state {
+            padding: var(--spacing-lg);
             text-align: center;
-            color: #666;
+            color: var(--color-text-tertiary);
+            font-family: var(--font-family-mono);
+            font-size: 0.9rem;
         }
+
         .loading-state {
-            padding: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+        }
+
+        .loading-spinner {
+            width: 20px;
+            height: 20px;
+            border: 2px solid var(--border-color-subtle);
+            border-top-color: var(--color-accent-primary);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        /* Main Panel */
+        .main-panel {
+            display: flex;
+            flex-direction: column;
+            gap: var(--spacing-md);
+        }
+
+        /* Empty State for Main Panel */
+        .panel-empty {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: var(--color-bg-secondary);
+            border-radius: var(--border-radius-md);
+            border: 1px dashed var(--border-color-subtle);
+            padding: var(--spacing-lg);
             text-align: center;
-            color: #666;
         }
-        .btn {
-            padding: 12px 24px;
+
+        .panel-empty-icon {
+            font-size: 4rem;
+            opacity: 0.2;
+            margin-bottom: var(--spacing-sm);
+        }
+
+        .panel-empty h3 {
+            color: var(--color-text-secondary);
+            margin-bottom: 8px;
+            font-size: 1.2rem;
+        }
+
+        .panel-empty p {
+            color: var(--color-text-tertiary);
+            font-family: var(--font-family-mono);
+            font-size: 0.9rem;
+        }
+
+        /* Job Control Panel */
+        .job-panel {
+            display: none;
+            flex-direction: column;
+            gap: var(--spacing-md);
+        }
+
+        .job-panel.active {
+            display: flex;
+        }
+
+        /* Status Dashboard */
+        .status-dashboard {
+            background: var(--color-bg-secondary);
+            border-radius: var(--border-radius-md);
+            border: 1px solid var(--border-color-subtle);
+            overflow: hidden;
+        }
+
+        .dashboard-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: var(--spacing-sm);
+            background: var(--color-bg-tertiary);
+            border-bottom: 1px solid var(--border-color-subtle);
+        }
+
+        .dashboard-title {
+            font-family: var(--font-family-mono);
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--color-text-tertiary);
+            margin: 0;
+        }
+
+        .status-grid {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 1px;
+            background: var(--border-color-subtle);
+            padding: 1px;
+        }
+
+        @media (max-width: 768px) {
+            .status-grid {
+                grid-template-columns: repeat(3, 1fr);
+            }
+        }
+
+        .status-cell {
+            background: var(--color-bg-main);
+            padding: 16px 12px;
+            text-align: center;
+            transition: all 0.25s ease;
+        }
+
+        .status-cell:hover {
+            background: var(--color-bg-tertiary);
+        }
+
+        .status-icon {
+            font-size: 1.5rem;
+            margin-bottom: 8px;
+            display: block;
+            filter: grayscale(1) opacity(0.4);
+            transition: all 0.25s ease;
+        }
+
+        .status-cell.available .status-icon {
+            filter: none;
+        }
+
+        .status-label {
+            font-family: var(--font-family-mono);
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--color-text-tertiary);
+            display: block;
+        }
+
+        .status-cell.available .status-label {
+            color: var(--color-accent-tertiary);
+        }
+
+        /* AI Re-detect Section */
+        .ai-section {
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), rgba(244, 63, 94, 0.05));
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            border-radius: var(--border-radius-md);
+            padding: var(--spacing-sm);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .ai-section::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 4px;
+            height: 100%;
+            background: linear-gradient(to bottom, var(--color-accent-warning), var(--color-accent-quaternary));
+        }
+
+        .ai-section-content {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--spacing-sm);
+            padding-left: 12px;
+        }
+
+        .ai-section-text h4 {
+            font-size: 0.95rem;
+            margin: 0 0 4px 0;
+            color: var(--color-accent-warning);
+        }
+
+        .ai-section-text p {
+            font-size: 0.8rem;
+            color: var(--color-text-secondary);
+            margin: 0;
+            font-family: var(--font-family-mono);
+        }
+
+        .btn-redetect {
+            background: linear-gradient(135deg, var(--color-accent-warning), #d97706);
+            color: #000;
+            padding: 10px 20px;
             border: none;
-            border-radius: 8px;
+            border-radius: var(--border-radius-sm);
+            font-family: var(--font-family-display);
+            font-weight: 600;
+            font-size: 0.85rem;
             cursor: pointer;
-            font-size: 16px;
-            margin-right: 10px;
+            transition: all 0.25s ease;
+            white-space: nowrap;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
         }
-        .btn-primary {
-            background: #007bff;
-            color: white;
+
+        .btn-redetect:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 20px rgba(245, 158, 11, 0.4);
         }
-        .btn-success {
-            background: #28a745;
-            color: white;
-        }
-        .btn:disabled {
-            opacity: 0.5;
+
+        .btn-redetect:disabled {
+            opacity: 0.4;
             cursor: not-allowed;
         }
-        .job-info {
-            background: #f8f9fa;
-            padding: 20px;
-            border-radius: 8px;
-            margin: 20px 0;
+
+        /* Clip Selection */
+        .clip-selection {
+            background: var(--color-bg-secondary);
+            border-radius: var(--border-radius-md);
+            border: 1px solid var(--border-color-subtle);
+            overflow: hidden;
         }
-        .job-info h3 {
-            margin-top: 0;
-        }
-        .status-item {
+
+        .clip-header {
             display: flex;
             align-items: center;
-            margin: 8px 0;
+            justify-content: space-between;
+            padding: var(--spacing-sm);
+            background: var(--color-bg-tertiary);
+            border-bottom: 1px solid var(--border-color-subtle);
         }
-        .status-icon {
-            margin-right: 10px;
-            font-size: 18px;
+
+        .clip-header-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
         }
+
+        .clip-count {
+            font-family: var(--font-family-mono);
+            font-size: 0.8rem;
+            color: var(--color-text-secondary);
+        }
+
+        .clip-count span {
+            color: var(--color-accent-primary);
+            font-weight: 600;
+        }
+
+        .select-all-label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            font-family: var(--font-family-mono);
+            font-size: 0.8rem;
+            color: var(--color-text-secondary);
+            transition: color 0.2s ease;
+        }
+
+        .select-all-label:hover {
+            color: var(--color-text-primary);
+        }
+
+        .custom-checkbox {
+            width: 18px;
+            height: 18px;
+            border: 2px solid var(--border-color-subtle);
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+            background: var(--color-bg-main);
+        }
+
+        .select-all-label input:checked + .custom-checkbox {
+            background: var(--color-accent-primary);
+            border-color: var(--color-accent-primary);
+        }
+
+        .select-all-label input {
+            display: none;
+        }
+
+        .custom-checkbox svg {
+            width: 12px;
+            height: 12px;
+            stroke: white;
+            stroke-width: 3;
+            opacity: 0;
+            transition: opacity 0.2s ease;
+        }
+
+        .select-all-label input:checked + .custom-checkbox svg {
+            opacity: 1;
+        }
+
         .clip-list {
-            max-height: 400px;
+            max-height: 320px;
             overflow-y: auto;
-            border: 1px solid #ddd;
-            border-radius: 8px;
-            margin: 15px 0;
         }
+
         .clip-item {
-            padding: 12px 15px;
-            border-bottom: 1px solid #eee;
             display: flex;
             align-items: center;
+            gap: 12px;
+            padding: 14px 16px;
+            border-bottom: 1px solid var(--border-color-subtle);
+            transition: all 0.2s ease;
+            cursor: pointer;
         }
+
         .clip-item:last-child {
             border-bottom: none;
         }
-        .clip-item input[type="checkbox"] {
-            margin-right: 12px;
-            transform: scale(1.3);
+
+        .clip-item:hover {
+            background: var(--color-bg-tertiary);
         }
-        .clip-text {
-            flex: 1;
+
+        .clip-item.selected {
+            background: rgba(59, 130, 246, 0.08);
         }
-        .clip-time {
-            color: #666;
-            font-size: 14px;
+
+        .clip-checkbox-wrapper {
+            flex-shrink: 0;
         }
-        .btn-step {
-            background: #6c757d;
-            color: white;
-        }
-        .btn-step:hover {
-            background: #5a6268;
-        }
-        .progress-section {
-            margin-top: 20px;
-            padding: 20px;
-            background: #e9ecef;
-            border-radius: 8px;
+
+        .clip-checkbox-wrapper input {
             display: none;
         }
-        .progress-bar {
+
+        .clip-checkbox {
+            width: 20px;
             height: 20px;
-            background: #ddd;
-            border-radius: 10px;
-            overflow: hidden;
-        }
-        .progress-fill {
-            height: 100%;
-            background: #28a745;
-            transition: width 0.3s;
-        }
-        .log-output {
-            margin-top: 15px;
-            padding: 10px;
-            background: #1e1e1e;
-            color: #0f0;
-            font-family: monospace;
-            font-size: 12px;
-            max-height: 200px;
-            overflow-y: auto;
+            border: 2px solid var(--border-color-subtle);
             border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+            background: var(--color-bg-main);
         }
-        .ai-clip-section {
-            margin-bottom: 20px;
-            padding: 15px;
-            background: #fff3cd;
-            border: 1px solid #ffc107;
-            border-radius: 8px;
+
+        .clip-checkbox-wrapper input:checked + .clip-checkbox {
+            background: var(--color-accent-primary);
+            border-color: var(--color-accent-primary);
+            box-shadow: 0 0 10px rgba(59, 130, 246, 0.3);
         }
-        .btn-warning {
-            background: #ffc107;
-            color: #000;
+
+        .clip-checkbox svg {
+            width: 12px;
+            height: 12px;
+            stroke: white;
+            stroke-width: 3;
+            opacity: 0;
         }
-        .btn-warning:hover {
-            background: #e0a800;
+
+        .clip-checkbox-wrapper input:checked + .clip-checkbox svg {
+            opacity: 1;
         }
-        .btn-warning:disabled {
-            background: #ffc107;
+
+        .clip-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .clip-id {
+            font-family: var(--font-family-mono);
+            font-size: 0.7rem;
+            font-weight: 600;
+            color: var(--color-accent-primary);
+            text-transform: uppercase;
+            margin-bottom: 4px;
+        }
+
+        .clip-text-preview {
+            font-size: 0.85rem;
+            color: var(--color-text-secondary);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            line-height: 1.4;
+        }
+
+        .clip-time {
+            font-family: var(--font-family-mono);
+            font-size: 0.75rem;
+            color: var(--color-text-tertiary);
+            background: var(--color-bg-main);
+            padding: 4px 10px;
+            border-radius: 12px;
+            border: 1px solid var(--border-color-subtle);
+            white-space: nowrap;
+        }
+
+        /* Action Pipeline */
+        .action-section {
+            background: var(--color-bg-secondary);
+            border-radius: var(--border-radius-md);
+            border: 1px solid var(--border-color-subtle);
+            padding: var(--spacing-md);
+        }
+
+        .action-header {
+            margin-bottom: var(--spacing-sm);
+        }
+
+        .action-title {
+            font-family: var(--font-family-mono);
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--color-text-tertiary);
+            margin: 0 0 4px 0;
+        }
+
+        .action-subtitle {
+            font-size: 0.85rem;
+            color: var(--color-text-secondary);
+            margin: 0;
+        }
+
+        .action-pipeline {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: var(--spacing-md);
+            position: relative;
+        }
+
+        .pipeline-connector {
+            flex: 1;
+            height: 2px;
+            background: var(--border-color-subtle);
+            position: relative;
+        }
+
+        .pipeline-connector::after {
+            content: '';
+            position: absolute;
+            right: -6px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 0;
+            height: 0;
+            border-left: 6px solid var(--border-color-subtle);
+            border-top: 4px solid transparent;
+            border-bottom: 4px solid transparent;
+        }
+
+        .step-btn {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            padding: 16px 20px;
+            background: var(--color-bg-tertiary);
+            border: 1px solid var(--border-color-subtle);
+            border-radius: var(--border-radius-sm);
+            cursor: pointer;
+            transition: all 0.25s ease;
+            min-width: 100px;
+        }
+
+        .step-btn:hover:not(:disabled) {
+            border-color: var(--color-accent-primary);
+            background: var(--color-bg-accent);
+            transform: translateY(-2px);
+        }
+
+        .step-btn:disabled {
             opacity: 0.5;
             cursor: not-allowed;
         }
+
+        .step-number {
+            width: 28px;
+            height: 28px;
+            background: var(--color-bg-main);
+            border: 2px solid var(--border-color-subtle);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: var(--font-family-mono);
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--color-text-secondary);
+            transition: all 0.25s ease;
+        }
+
+        .step-btn:hover:not(:disabled) .step-number {
+            background: var(--color-accent-primary);
+            border-color: var(--color-accent-primary);
+            color: white;
+        }
+
+        .step-label {
+            font-family: var(--font-family-mono);
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--color-text-secondary);
+        }
+
+        .run-all-btn {
+            padding: 14px 32px;
+            background: var(--gradient-primary);
+            border: none;
+            border-radius: var(--border-radius-sm);
+            color: white;
+            font-family: var(--font-family-display);
+            font-size: 0.95rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            cursor: pointer;
+            transition: all 0.25s ease;
+            box-shadow: var(--box-shadow-glow);
+            margin-left: auto;
+        }
+
+        .run-all-btn:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: var(--box-shadow-glow-hover);
+        }
+
+        .run-all-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        @media (max-width: 768px) {
+            .action-pipeline {
+                flex-wrap: wrap;
+            }
+            .pipeline-connector {
+                display: none;
+            }
+            .run-all-btn {
+                width: 100%;
+                margin-top: var(--spacing-sm);
+            }
+        }
+
+        /* Progress Terminal */
+        .progress-terminal {
+            background: var(--color-bg-secondary);
+            border-radius: var(--border-radius-md);
+            border: 1px solid var(--border-color-subtle);
+            overflow: hidden;
+            display: none;
+        }
+
+        .progress-terminal.active {
+            display: block;
+            animation: terminalSlideIn 0.4s ease;
+        }
+
+        @keyframes terminalSlideIn {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .terminal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 16px;
+            background: var(--color-bg-tertiary);
+            border-bottom: 1px solid var(--border-color-subtle);
+        }
+
+        .terminal-title {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .terminal-dots {
+            display: flex;
+            gap: 6px;
+        }
+
+        .terminal-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: var(--color-bg-main);
+            border: 1px solid var(--border-color-subtle);
+        }
+
+        .terminal-dot.active {
+            background: var(--color-accent-tertiary);
+            border-color: var(--color-accent-tertiary);
+            box-shadow: 0 0 8px var(--color-accent-tertiary);
+            animation: terminalPulse 1.5s ease-in-out infinite;
+        }
+
+        @keyframes terminalPulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .terminal-label {
+            font-family: var(--font-family-mono);
+            font-size: 0.8rem;
+            color: var(--color-text-secondary);
+        }
+
+        .terminal-status {
+            font-family: var(--font-family-mono);
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--color-accent-primary);
+        }
+
+        .terminal-progress {
+            padding: 16px;
+            background: var(--color-bg-main);
+        }
+
+        .progress-bar-container {
+            margin-bottom: 12px;
+        }
+
+        .progress-bar-label {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+            font-family: var(--font-family-mono);
+            font-size: 0.8rem;
+        }
+
+        .progress-bar-status {
+            color: var(--color-text-secondary);
+        }
+
+        .progress-bar-percent {
+            color: var(--color-accent-primary);
+            font-weight: 600;
+        }
+
+        .progress-bar-track {
+            height: 8px;
+            background: var(--color-bg-tertiary);
+            border-radius: 4px;
+            overflow: hidden;
+            border: 1px solid var(--border-color-subtle);
+        }
+
+        .progress-bar-fill {
+            height: 100%;
+            background: var(--gradient-primary);
+            border-radius: 4px;
+            transition: width 0.3s ease;
+            box-shadow: var(--box-shadow-glow);
+        }
+
+        .terminal-output {
+            background: #0d0d14;
+            border-radius: var(--border-radius-sm);
+            padding: 12px;
+            max-height: 200px;
+            overflow-y: auto;
+            font-family: var(--font-family-mono);
+            font-size: 0.8rem;
+            line-height: 1.6;
+            color: var(--color-accent-tertiary);
+            border: 1px solid var(--border-color-subtle);
+        }
+
+        .log-line {
+            margin-bottom: 2px;
+        }
+
+        .log-time {
+            color: var(--color-text-tertiary);
+            margin-right: 8px;
+        }
+
+        .log-message {
+            color: var(--color-text-secondary);
+        }
+
+        .log-line.success .log-message {
+            color: var(--color-accent-tertiary);
+        }
+
+        .log-line.error .log-message {
+            color: var(--color-accent-quaternary);
+        }
+
+        .log-line.info .log-message {
+            color: var(--color-accent-primary);
+        }
     </style>
 </head>
-<body>
+<body class="reprocess-page">
     <div class="container">
-        <header>
-            <div class="header-nav">
-                <a href="/" class="back-link">← Back to Clipper</a>
+        <!-- Header -->
+        <header class="reprocess-header">
+            <a href="/" class="back-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M19 12H5M12 19l-7-7 7-7"/>
+                </svg>
+                <span>Back</span>
+            </a>
+            <div class="header-content">
+                <h1>Reprocess</h1>
+                <p class="header-subtitle">Re-run processing steps on existing jobs</p>
             </div>
-            <h1>Reprocess Job</h1>
-            <p class="subtitle">Re-run processing steps without re-analyzing</p>
         </header>
 
-        <div class="reprocess-container">
-            <!-- Job List -->
-            <h3>Select a Job</h3>
-            <div id="jobsList" class="jobs-list">
-                <div class="loading-state">Loading jobs...</div>
-            </div>
+        <!-- Main Layout -->
+        <div class="reprocess-layout">
+            <!-- Sidebar: Job Selector -->
+            <aside class="job-selector">
+                <div class="selector-header">
+                    <h3 class="selector-title">Select Job</h3>
+                </div>
+                <div id="jobsList" class="jobs-list">
+                    <div class="loading-state">
+                        <div class="loading-spinner"></div>
+                        <span>Loading jobs...</span>
+                    </div>
+                </div>
+            </aside>
 
-            <!-- Job Info (hidden until loaded) -->
-            <div id="jobInfo" class="job-info" style="display: none;">
-                <h3>Job Data Status</h3>
-                <div id="dataStatus"></div>
-
-                <!-- AI Clip Re-detect Section -->
-                <div class="ai-clip-section">
-                    <h3 style="margin-top: 0;">AI Clip Detection</h3>
-                    <button id="btn-redetect-ai" class="btn btn-warning" disabled>
-                        Re-detect AI Clips
-                    </button>
-                    <small class="text-muted d-block mt-2">
-                        Re-run AI clip detection (deletes all existing clips)
-                    </small>
+            <!-- Main Panel -->
+            <main class="main-panel">
+                <!-- Empty State -->
+                <div id="emptyState" class="panel-empty">
+                    <div class="panel-empty-icon">📂</div>
+                    <h3>Select a job to begin</h3>
+                    <p>Choose a completed job from the list to reprocess clips</p>
                 </div>
 
-                <h3 style="margin-top: 20px;">Clips</h3>
-                <div>
-                    <label>
-                        <input type="checkbox" id="selectAll" onchange="toggleSelectAll()"> Select All
-                    </label>
-                </div>
-                <div id="clipList" class="clip-list"></div>
+                <!-- Job Control Panel -->
+                <div id="jobPanel" class="job-panel">
+                    <!-- Status Dashboard -->
+                    <section class="status-dashboard">
+                        <div class="dashboard-header">
+                            <h3 class="dashboard-title">Data Availability</h3>
+                        </div>
+                        <div id="dataStatus" class="status-grid">
+                            <div class="status-cell" data-status="video">
+                                <span class="status-icon">🎬</span>
+                                <span class="status-label">Video</span>
+                            </div>
+                            <div class="status-cell" data-status="transcript">
+                                <span class="status-icon">📝</span>
+                                <span class="status-label">Transcript</span>
+                            </div>
+                            <div class="status-cell" data-status="speaker">
+                                <span class="status-icon">🎤</span>
+                                <span class="status-label">Speakers</span>
+                            </div>
+                            <div class="status-cell" data-status="face">
+                                <span class="status-icon">👤</span>
+                                <span class="status-label">Faces</span>
+                            </div>
+                            <div class="status-cell" data-status="clips">
+                                <span class="status-icon">✂️</span>
+                                <span class="status-label">Clips</span>
+                            </div>
+                        </div>
+                    </section>
 
-                <h3 style="margin-top: 20px;">Actions</h3>
-                <p style="color: #666; margin-bottom: 15px;">Run steps individually or all at once</p>
-                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                    <button class="btn btn-step" id="extractBtn" onclick="runStep('extract')">
-                        1. Extract Clips
-                    </button>
-                    <button class="btn btn-step" id="reframeBtn" onclick="runStep('reframe')">
-                        2. Reframe (9:16)
-                    </button>
-                    <button class="btn btn-step" id="composeBtn" onclick="runStep('compose')">
-                        3. Compose Final
-                    </button>
-                    <button class="btn btn-success" id="allBtn" onclick="runStep('all')">
-                        Run All Steps
-                    </button>
-                </div>
-            </div>
+                    <!-- AI Re-detect Section -->
+                    <section class="ai-section">
+                        <div class="ai-section-content">
+                            <div class="ai-section-text">
+                                <h4>AI Clip Detection</h4>
+                                <p>Re-run detection to find new clips (deletes existing)</p>
+                            </div>
+                            <button id="btn-redetect-ai" class="btn-redetect" disabled>
+                                Re-detect Clips
+                            </button>
+                        </div>
+                    </section>
 
-            <!-- Progress Section -->
-            <div id="progressSection" class="progress-section">
-                <h3>Processing...</h3>
-                <div class="progress-bar">
-                    <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+                    <!-- Clip Selection -->
+                    <section class="clip-selection">
+                        <div class="clip-header">
+                            <div class="clip-header-left">
+                                <label class="select-all-label">
+                                    <input type="checkbox" id="selectAll" onchange="toggleSelectAll()">
+                                    <span class="custom-checkbox">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                                            <polyline points="20 6 9 17 4 12"/>
+                                        </svg>
+                                    </span>
+                                    <span>Select All</span>
+                                </label>
+                                <span class="clip-count">(<span id="clipCount">0</span> clips)</span>
+                            </div>
+                        </div>
+                        <div id="clipList" class="clip-list">
+                            <div class="empty-state">No clips found</div>
+                        </div>
+                    </section>
+
+                    <!-- Action Pipeline -->
+                    <section class="action-section">
+                        <div class="action-header">
+                            <h3 class="action-title">Processing Steps</h3>
+                            <p class="action-subtitle">Run steps individually or execute all at once</p>
+                        </div>
+                        <div class="action-pipeline">
+                            <button class="step-btn" id="extractBtn" onclick="runStep('extract')">
+                                <span class="step-number">1</span>
+                                <span class="step-label">Extract</span>
+                            </button>
+                            <div class="pipeline-connector"></div>
+                            <button class="step-btn" id="reframeBtn" onclick="runStep('reframe')">
+                                <span class="step-number">2</span>
+                                <span class="step-label">Reframe</span>
+                            </button>
+                            <div class="pipeline-connector"></div>
+                            <button class="step-btn" id="composeBtn" onclick="runStep('compose')">
+                                <span class="step-number">3</span>
+                                <span class="step-label">Compose</span>
+                            </button>
+                            <button class="run-all-btn" id="allBtn" onclick="runStep('all')">
+                                Run All Steps
+                            </button>
+                        </div>
+                    </section>
+
+                    <!-- Progress Terminal -->
+                    <section id="progressSection" class="progress-terminal">
+                        <div class="terminal-header">
+                            <div class="terminal-title">
+                                <div class="terminal-dots">
+                                    <span class="terminal-dot active"></span>
+                                    <span class="terminal-dot"></span>
+                                    <span class="terminal-dot"></span>
+                                </div>
+                                <span class="terminal-label">Processing</span>
+                            </div>
+                            <span id="terminalStatus" class="terminal-status">Running</span>
+                        </div>
+                        <div class="terminal-progress">
+                            <div class="progress-bar-container">
+                                <div class="progress-bar-label">
+                                    <span id="progressStatus" class="progress-bar-status">Starting...</span>
+                                    <span id="progressPercent" class="progress-bar-percent">0%</span>
+                                </div>
+                                <div class="progress-bar-track">
+                                    <div id="progressFill" class="progress-bar-fill" style="width: 0%"></div>
+                                </div>
+                            </div>
+                            <div id="logOutput" class="terminal-output"></div>
+                        </div>
+                    </section>
                 </div>
-                <p id="progressText">Starting...</p>
-                <div id="logOutput" class="log-output"></div>
-            </div>
+            </main>
         </div>
     </div>
 
@@ -312,11 +1172,10 @@
         let currentJobId = null;
         let clips = [];
         let pollInterval = null;
+        let selectedJobElement = null;
 
-        // Load jobs list on page load
         document.addEventListener('DOMContentLoaded', loadJobsList);
 
-        // Format date for display
         function formatDate(dateString) {
             if (!dateString) return '-';
             const date = new Date(dateString);
@@ -331,7 +1190,7 @@
             if (diffHours < 24) return `${diffHours}h ago`;
             if (diffDays < 7) return `${diffDays}d ago`;
 
-            return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+            return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
         }
 
         async function loadJobsList() {
@@ -355,29 +1214,24 @@
                 let html = '';
                 for (const job of jobs) {
                     const thumbnail = job.thumbnail_path ?
-                        `<img src="${job.thumbnail_path}" alt="thumbnail" onerror="this.parentElement.innerHTML='<span class=\\'job-thumbnail-placeholder\\'>🎬</span>'">` :
+                        `<img src="${job.thumbnail_path}" alt="" onerror="this.parentElement.innerHTML='<span class=\\'job-thumbnail-placeholder\\'>🎬</span>'">` :
                         '<span class="job-thumbnail-placeholder">🎬</span>';
 
-                    const title = job.video_title || 'Unknown';
-                    const channel = job.channel_name || '';
+                    const title = job.video_title || 'Untitled';
                     const clipsCount = job.clips_count || 0;
                     const date = formatDate(job.processing_date || job.created_at);
-                    const stateBadge = job.state === 'COMPLETED' ?
-                        `<span class="job-badge">✓ ${clipsCount} clips</span>` :
-                        `<span class="job-badge" style="background: #fff3cd; color: #856404;">${job.state || 'QUEUED'}</span>`;
+                    const isCompleted = job.state === 'COMPLETED';
 
                     html += `
-                        <div class="job-row" onclick="loadJobInfo('${job.job_id}')">
+                        <div class="job-row" data-job-id="${job.job_id}" onclick="selectJob(this, '${job.job_id}')">
                             <div class="job-thumbnail">${thumbnail}</div>
                             <div class="job-content">
                                 <h4 class="job-title">${title}</h4>
-                                ${channel ? `<p class="job-channel">${channel}</p>` : ''}
                                 <div class="job-meta">
-                                    ${stateBadge}
-                                    <span style="margin-left: 8px;">📅 ${date}</span>
+                                    <span class="job-badge ${isCompleted ? 'completed' : ''}">${isCompleted ? `✓ ${clipsCount}` : job.state || 'QUEUED'}</span>
+                                    <span class="job-date">${date}</span>
                                 </div>
                             </div>
-                            <span class="job-arrow">→</span>
                         </div>
                     `;
                 }
@@ -390,11 +1244,17 @@
             }
         }
 
-        async function loadJobInfo(jobId) {
-            if (!jobId) {
-                alert('No job ID provided');
-                return;
+        function selectJob(element, jobId) {
+            if (selectedJobElement) {
+                selectedJobElement.classList.remove('selected');
             }
+            element.classList.add('selected');
+            selectedJobElement = element;
+            loadJobInfo(jobId);
+        }
+
+        async function loadJobInfo(jobId) {
+            if (!jobId) return;
 
             try {
                 const response = await fetch(`/api/reprocess/${jobId}/info`);
@@ -409,79 +1269,160 @@
                 clips = data.clips || [];
                 displayJobInfo(data);
 
+                document.getElementById('emptyState').style.display = 'none';
+                document.getElementById('jobPanel').classList.add('active');
+
             } catch (err) {
                 alert('Failed to load job: ' + err.message);
             }
         }
 
-        function updateRedetectButton(jobInfo) {
-            const btn = document.getElementById('btn-redetect-ai');
-            const hasTranscript = jobInfo.available_steps.includes('ai_clip');
-            btn.disabled = !hasTranscript;
-        }
-
         function displayJobInfo(data) {
-            // Update re-detect button state
-            updateRedetectButton(data);
+            // Update status grid
+            const statusMap = {
+                'video': data.has_video,
+                'transcript': data.has_transcript,
+                'speaker': data.has_speaker_data,
+                'face': data.has_face_data,
+                'clips': data.has_clips
+            };
 
-            // Show status
-            const statusHtml = `
-                <div class="status-item">
-                    <span class="status-icon">${data.has_video ? '✅' : '❌'}</span>
-                    <span>Video file</span>
-                </div>
-                <div class="status-item">
-                    <span class="status-icon">${data.has_transcript ? '✅' : '❌'}</span>
-                    <span>Transcript</span>
-                </div>
-                <div class="status-item">
-                    <span class="status-icon">${data.has_speaker_data ? '✅' : '❌'}</span>
-                    <span>Speaker diarization</span>
-                </div>
-                <div class="status-item">
-                    <span class="status-icon">${data.has_face_data ? '✅' : '❌'}</span>
-                    <span>Face positions</span>
-                </div>
-                <div class="status-item">
-                    <span class="status-icon">${data.has_clips ? '✅' : '❌'}</span>
-                    <span>Clips (${data.clips.length} clips)</span>
-                </div>
-            `;
-            document.getElementById('dataStatus').innerHTML = statusHtml;
+            document.querySelectorAll('.status-cell').forEach(cell => {
+                const status = cell.dataset.status;
+                if (statusMap[status]) {
+                    cell.classList.add('available');
+                } else {
+                    cell.classList.remove('available');
+                }
+            });
 
-            // Show clips
+            // Update re-detect button
+            const btn = document.getElementById('btn-redetect-ai');
+            const hasTranscript = data.available_steps && data.available_steps.includes('ai_clip');
+            btn.disabled = !hasTranscript;
+
+            // Update clip list
+            document.getElementById('clipCount').textContent = data.clips.length;
+
+            if (data.clips.length === 0) {
+                document.getElementById('clipList').innerHTML = '<div class="empty-state">No clips found</div>';
+                return;
+            }
+
             let clipsHtml = '';
             for (const clip of data.clips) {
                 const startMin = Math.floor(clip.start / 60);
                 const startSec = Math.floor(clip.start % 60);
                 const endMin = Math.floor(clip.end / 60);
                 const endSec = Math.floor(clip.end % 60);
+                const timeStr = `${startMin}:${startSec.toString().padStart(2,'0')} - ${endMin}:${endSec.toString().padStart(2,'0')}`;
+                const text = clip.text || 'No preview available';
+
                 clipsHtml += `
-                    <div class="clip-item">
-                        <input type="checkbox" class="clip-checkbox" value="${clip.clip_id}">
-                        <span class="clip-text">
-                            <strong>Clip ${clip.clip_id}</strong>: ${clip.text || 'No title'}
-                        </span>
-                        <span class="clip-time">${startMin}:${startSec.toString().padStart(2,'0')} - ${endMin}:${endSec.toString().padStart(2,'0')}</span>
+                    <div class="clip-item" onclick="toggleClip(this)">
+                        <label class="clip-checkbox-wrapper" onclick="event.stopPropagation()">
+                            <input type="checkbox" class="clip-checkbox-input" value="${clip.clip_id}" onchange="updateClipItem(this)">
+                            <span class="clip-checkbox">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                                    <polyline points="20 6 9 17 4 12"/>
+                                </svg>
+                            </span>
+                        </label>
+                        <div class="clip-info">
+                            <div class="clip-id">Clip ${clip.clip_id}</div>
+                            <div class="clip-text-preview">${text}</div>
+                        </div>
+                        <span class="clip-time">${timeStr}</span>
                     </div>
                 `;
             }
-            document.getElementById('clipList').innerHTML = clipsHtml || '<p>No clips found</p>';
+            document.getElementById('clipList').innerHTML = clipsHtml;
+        }
 
-            document.getElementById('jobInfo').style.display = 'block';
+        function toggleClip(element) {
+            const checkbox = element.querySelector('.clip-checkbox-input');
+            checkbox.checked = !checkbox.checked;
+            updateClipItem(checkbox);
+        }
+
+        function updateClipItem(checkbox) {
+            const item = checkbox.closest('.clip-item');
+            if (checkbox.checked) {
+                item.classList.add('selected');
+            } else {
+                item.classList.remove('selected');
+            }
+            updateSelectAllState();
+        }
+
+        function updateSelectAllState() {
+            const all = document.querySelectorAll('.clip-checkbox-input');
+            const checked = document.querySelectorAll('.clip-checkbox-input:checked');
+            document.getElementById('selectAll').checked = all.length > 0 && all.length === checked.length;
         }
 
         function toggleSelectAll() {
             const checked = document.getElementById('selectAll').checked;
-            document.querySelectorAll('.clip-checkbox').forEach(cb => cb.checked = checked);
+            document.querySelectorAll('.clip-checkbox-input').forEach(cb => {
+                cb.checked = checked;
+                updateClipItem(cb);
+            });
+        }
+
+        document.getElementById('btn-redetect-ai').addEventListener('click', async () => {
+            if (!confirm('This will DELETE all existing clips and re-detect using AI.\n\nContinue?')) {
+                return;
+            }
+            setButtonsDisabled(true);
+            showProgress();
+            addLog('Starting AI clip re-detection...', 'info');
+            await reprocessJob('ai_clip');
+        });
+
+        async function runStep(step) {
+            const selectedClips = [];
+            document.querySelectorAll('.clip-checkbox-input:checked').forEach(cb => {
+                selectedClips.push(parseInt(cb.value));
+            });
+
+            if (selectedClips.length === 0) {
+                alert('Please select at least one clip');
+                return;
+            }
+
+            setButtonsDisabled(true);
+            showProgress();
+
+            const stepNames = {
+                'extract': 'Extract',
+                'reframe': 'Reframe',
+                'compose': 'Compose',
+                'all': 'All Steps'
+            };
+            addLog(`Starting ${stepNames[step]} for ${selectedClips.length} clip(s)...`, 'info');
+
+            try {
+                const response = await fetch(`/api/reprocess/${currentJobId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ step: step, clip_ids: selectedClips })
+                });
+
+                const data = await response.json();
+                addLog(data.message);
+
+                if (pollInterval) clearInterval(pollInterval);
+                pollInterval = setInterval(pollStatus, 2000);
+
+            } catch (err) {
+                addLog('Error: ' + err.message, 'error');
+                setButtonsDisabled(false);
+            }
         }
 
         async function reprocessJob(step, clipIds = null) {
-            currentJobId = currentJobId;
             const body = { step: step };
-            if (clipIds) {
-                body.clip_ids = clipIds;
-            }
+            if (clipIds) body.clip_ids = clipIds;
 
             try {
                 const response = await fetch(`/api/reprocess/${currentJobId}`, {
@@ -491,73 +1432,14 @@
                 });
 
                 const data = await response.json();
-                addLog('Server: ' + data.message);
+                addLog(data.message);
 
-                // Start polling for status
                 if (pollInterval) clearInterval(pollInterval);
                 pollInterval = setInterval(pollStatus, 2000);
 
             } catch (err) {
-                addLog('Error: ' + err.message);
-                document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
-            }
-        }
-
-        // Re-detect AI Clips button handler
-        document.getElementById('btn-redetect-ai').addEventListener('click', async () => {
-            if (!confirm('This will DELETE all existing clips and re-detect using AI.\n\nContinue?')) {
-                return;
-            }
-            document.getElementById('btn-redetect-ai').disabled = true;
-            document.getElementById('progressSection').style.display = 'block';
-            document.getElementById('logOutput').innerHTML = '';
-            addLog('Starting: AI clip re-detection');
-            await reprocessJob('ai_clip');
-        });
-
-        async function runStep(step) {
-            const selectedClips = [];
-            document.querySelectorAll('.clip-checkbox:checked').forEach(cb => {
-                selectedClips.push(parseInt(cb.value));
-            });
-
-            if (selectedClips.length === 0) {
-                alert('Please select at least one clip');
-                return;
-            }
-
-            // Disable all buttons
-            document.querySelectorAll('.btn-step, .btn-success').forEach(btn => btn.disabled = true);
-            document.getElementById('progressSection').style.display = 'block';
-            document.getElementById('logOutput').innerHTML = '';
-
-            const stepNames = {
-                'extract': 'Extract Clips',
-                'reframe': 'Reframe (9:16)',
-                'compose': 'Compose Final',
-                'all': 'All Steps'
-            };
-            addLog(`Starting: ${stepNames[step]} for clips ${selectedClips.join(', ')}`);
-
-            try {
-                const response = await fetch(`/api/reprocess/${currentJobId}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        step: step,
-                        clip_ids: selectedClips
-                    })
-                });
-
-                const data = await response.json();
-                addLog('Server: ' + data.message);
-
-                // Start polling for status
-                pollInterval = setInterval(pollStatus, 2000);
-
-            } catch (err) {
-                addLog('Error: ' + err.message);
-                document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
+                addLog('Error: ' + err.message, 'error');
+                setButtonsDisabled(false);
             }
         }
 
@@ -565,51 +1447,75 @@
             try {
                 const response = await fetch(`/api/status/${currentJobId}`);
 
-                // Stop polling if job not found
                 if (!response.ok) {
                     clearInterval(pollInterval);
-                    addLog('Job completed or not found, stopped polling');
-                    document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
-                    // Reload job info to update re-detect button state
+                    addLog('Processing complete', 'success');
+                    setButtonsDisabled(false);
+                    updateTerminalStatus('Complete');
                     if (currentJobId) loadJobInfo(currentJobId);
                     return;
                 }
 
                 const data = await response.json();
-
                 const progress = data.overall_progress || data.progress || 0;
+
                 document.getElementById('progressFill').style.width = progress + '%';
-                document.getElementById('progressText').textContent =
-                    `${data.state || data.status} - ${progress}% ${data.message || data.current_action || ''}`;
+                document.getElementById('progressPercent').textContent = progress + '%';
+                document.getElementById('progressStatus').textContent = data.message || data.current_action || 'Processing...';
 
                 addLog(`[${data.state || data.status}] ${progress}% - ${data.message || ''}`);
 
                 if (data.state === 'COMPLETED' || data.state === 'FAILED' ||
                     data.status === 'COMPLETED' || data.status === 'FAILED') {
                     clearInterval(pollInterval);
-                    document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
+                    setButtonsDisabled(false);
 
                     if (data.state === 'COMPLETED' || data.status === 'COMPLETED') {
-                        addLog('Done!');
-                        alert('Processing complete!');
-                        // Reload job info to show new clips
+                        addLog('Processing complete!', 'success');
+                        updateTerminalStatus('Complete');
                         if (currentJobId) loadJobInfo(currentJobId);
                     } else {
-                        addLog('Failed');
+                        addLog('Processing failed', 'error');
+                        updateTerminalStatus('Failed');
                     }
                 }
 
             } catch (err) {
                 clearInterval(pollInterval);
-                addLog('Poll error: ' + err.message + ' - stopped polling');
-                document.querySelectorAll('.btn-step, .btn-success, #btn-redetect-ai').forEach(btn => btn.disabled = false);
+                addLog('Connection error: ' + err.message, 'error');
+                setButtonsDisabled(false);
             }
         }
 
-        function addLog(message) {
+        function showProgress() {
+            const section = document.getElementById('progressSection');
+            section.classList.add('active');
+            document.getElementById('logOutput').innerHTML = '';
+            document.getElementById('progressFill').style.width = '0%';
+            document.getElementById('progressPercent').textContent = '0%';
+            document.getElementById('progressStatus').textContent = 'Starting...';
+            updateTerminalStatus('Running');
+        }
+
+        function updateTerminalStatus(status) {
+            document.getElementById('terminalStatus').textContent = status;
+        }
+
+        function setButtonsDisabled(disabled) {
+            document.querySelectorAll('.step-btn, .run-all-btn, #btn-redetect-ai').forEach(btn => {
+                btn.disabled = disabled;
+            });
+        }
+
+        function addLog(message, type = '') {
             const logDiv = document.getElementById('logOutput');
-            const time = new Date().toLocaleTimeString();
-            logDiv.innerHTML += `[${time}] ${message}\n`;
+            const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+            const line = document.createElement('div');
+            line.className = `log-line ${type}`;
+            line.innerHTML = `<span class="log-time">[${time}]</span><span class="log-message">${message}</span>`;
+
+            logDiv.appendChild(line);
             logDiv.scrollTop = logDiv.scrollHeight;
         }
     </script>

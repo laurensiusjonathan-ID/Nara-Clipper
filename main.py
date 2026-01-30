@@ -18,38 +18,45 @@ from datetime import datetime, timezone
 load_dotenv()
 
 import config
-from utils import logger, save_json, load_json, validate_video_file
-from services.validators import validate_video_format, validate_file_size, validate_url
-from services.job_manager import create_job, get_job_dir, update_job_metadata
-from services import job_manager  # Import module for other functions
-from services.transcribe import TranscribeService
-from services.face_detector import FaceDetector
-from services.speaker_detector import SpeakerDetector
-from services.clip_generator import ClipGeneratorService
-from services.clip_extractor import ClipExtractor
-from services.reframer import VideoReframer
-from services.downloader import VideoDownloader
-from services.speaker_face_matcher import SpeakerFaceMatcher
-from services.clip_scorer import ClipScorer
-from services.ai_clip_detector import AIClipDetector, AIClipDetectionError
-from services.caption_generator import CaptionGenerator
-from services.hook_cover_generator import HookCoverGenerator
-from services.clip_composer import ClipComposer
-from services.pipeline_helpers import (
+from core.utils import logger, save_json, load_json, validate_video_file
+from core.validators import validate_video_format, validate_file_size, validate_url
+from core.job_manager import create_job, get_job_dir, update_job_metadata
+from core import job_manager  # Import module for other functions
+from full.transcribe_local import TranscribeService
+from full.face_detector_yolo import FaceDetector
+from full.speaker_detector import SpeakerDetector
+from full.clip_generator import ClipGeneratorService
+from core.clip_extractor import ClipExtractor
+from core.reframer import VideoReframer
+from core.downloader import VideoDownloader
+from full.speaker_face_matcher import SpeakerFaceMatcher
+from core.clip_scorer import ClipScorer
+from full.ai_clip_detector import AIClipDetector, AIClipDetectionError
+from core.caption_generator import CaptionGenerator
+from core.hook_cover_generator import HookCoverGenerator
+from core.clip_composer import ClipComposer
+from core.pipeline_helpers import (
     run_parallel_analysis,
     get_video_properties,
     ensure_video_in_job_dir,
     determine_reframe_mode,
     build_final_clip_metadata
 )
-from services.batch_manager import batch_manager
+from core.batch_manager import batch_manager
 
 # Initialize Flask app
 app = Flask(__name__)
 CORS(app)
 
+# App mode indicator (set by app_full.py or app_lite.py)
+APP_MODE = os.environ.get('NARA_MODE', 'full')
+
+@app.context_processor
+def inject_app_mode():
+    return {'app_mode': APP_MODE}
+
 # Load user settings on startup
-from services.settings_manager import load_settings_on_startup
+from core.settings_manager import load_settings_on_startup
 load_settings_on_startup()
 
 # Job status tracking
@@ -201,7 +208,7 @@ def settings_page():
 @app.route('/api/jobs', methods=['GET'])
 def list_jobs():
     """List all available jobs with rich metadata."""
-    from services.history_scanner import scan_output_folder, get_job_details
+    from core.history_scanner import scan_output_folder, get_job_details
 
     # Get completed jobs from output folder (with thumbnails, titles, etc.)
     completed_jobs = scan_output_folder()
@@ -246,7 +253,7 @@ def list_jobs():
 
 @app.route('/api/settings', methods=['GET'])
 def get_settings():
-    from services.settings_manager import get_current_settings
+    from core.settings_manager import get_current_settings
     try:
         settings = get_current_settings()
         return jsonify({'settings': settings})
@@ -257,7 +264,7 @@ def get_settings():
 
 @app.route('/api/settings', methods=['POST'])
 def save_settings():
-    from services.settings_manager import save_user_settings
+    from core.settings_manager import save_user_settings
     try:
         data = request.get_json()
         settings = data.get('settings', {})
@@ -275,7 +282,7 @@ def save_settings():
 
 @app.route('/api/settings/reset', methods=['POST'])
 def reset_settings():
-    from services.settings_manager import reset_to_defaults
+    from core.settings_manager import reset_to_defaults
     try:
         reset_to_defaults()
         return jsonify({'success': True, 'message': 'Settings reset to defaults'})
@@ -661,7 +668,7 @@ def get_clips(job_id: str):
     Returns clip metadata including edit status
     """
     try:
-        from services.caption_manager import CaptionManager
+        from core.caption_manager import CaptionManager
 
         # Load clip_ai.json
         clip_ai_path = os.path.join(config.TEMP_DIR, job_id, 'clip_ai.json')
@@ -698,7 +705,7 @@ def get_clip(job_id: str, clip_id: int):
     Returns video URL and caption segments
     """
     try:
-        from services.caption_manager import CaptionManager
+        from core.caption_manager import CaptionManager
 
         caption_manager = CaptionManager()
 
@@ -735,7 +742,7 @@ def save_clip_caption(job_id: str, clip_id: int):
     Expects JSON: {'segments': [{'start': 0.0, 'end': 2.0, 'text': '...'}]}
     """
     try:
-        from services.caption_manager import CaptionManager
+        from core.caption_manager import CaptionManager
 
         data = request.get_json()
         segments = data.get('segments', [])
@@ -844,7 +851,7 @@ def get_reframe_status(reframe_job_id: str):
 @app.route('/download/<job_id>/<filename>', methods=['GET'])
 def download_clip(job_id: str, filename: str):
     """Download a clip file"""
-    from services.validators import validate_job_id
+    from core.validators import validate_job_id
 
     # Validate job_id
     try:
@@ -874,7 +881,7 @@ def download_clip(job_id: str, filename: str):
 @app.route('/temp/<job_id>/<path:filepath>', methods=['GET'])
 def serve_temp_file(job_id: str, filepath: str):
     """Serve static files from temp directory (for video playback in editor)"""
-    from services.validators import validate_job_id
+    from core.validators import validate_job_id
 
     # Validate job_id
     try:
@@ -989,7 +996,7 @@ def export_clips(job_id: str):
         'files': [...]
     }
     """
-    from services.export_manager import export_job_clips
+    from core.export_manager import export_job_clips
 
     try:
         data = request.get_json() or {}
@@ -1032,7 +1039,7 @@ def get_export_status(job_id: str, export_id: str):
         'files': [...]
     }
     """
-    from services.export_manager import get_export_status as get_status
+    from core.export_manager import get_export_status as get_status
 
     try:
         result = get_status(job_id, export_id)
@@ -1187,7 +1194,7 @@ def history_page():
 @app.route('/api/history', methods=['GET'])
 def get_history():
     """Get list of all completed jobs."""
-    from services.history_scanner import scan_output_folder
+    from core.history_scanner import scan_output_folder
 
     jobs = scan_output_folder()
     return jsonify(jobs)
@@ -1196,7 +1203,7 @@ def get_history():
 @app.route('/api/history/<job_id>', methods=['GET'])
 def get_history_job_details(job_id: str):
     """Get details for a specific job in history."""
-    from services.history_scanner import get_job_details
+    from core.history_scanner import get_job_details
 
     details = get_job_details(job_id)
     if not details:
@@ -1366,7 +1373,66 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
 
                 logger.info(f"Clip {clip_id}: Generating crop timeline with speaker data...")
                 matcher = SpeakerFaceMatcher(video_width=clip_video_width)
-                speaker_segments = speaker_data.get('segments', []) if speaker_data else []
+
+                # Get speaker segments - use lip sync if diarization was skipped
+                speaker_segments = []
+                if speaker_data:
+                    if speaker_data.get('skipped') and speaker_data.get('use_lip_sync'):
+                        # Use lip sync fallback
+                        logger.info(f"Clip {clip_id}: Using lip sync for speaker detection...")
+                        try:
+                            from lite.active_speaker import ActiveSpeakerDetector
+                            active_detector = ActiveSpeakerDetector()
+
+                            # Get speech regions from transcript for this clip
+                            clip_segments = [
+                                seg for seg in transcript_data.get('segments', [])
+                                if seg.get('start', 0) >= clip['start'] and seg.get('end', 0) <= clip['end']
+                            ]
+
+                            if clip_segments:
+                                # Run lip sync detection
+                                cap_temp = cv2.VideoCapture(raw_clip_path)
+                                clip_fps = cap_temp.get(cv2.CAP_PROP_FPS)
+                                cap_temp.release()
+
+                                active_results = active_detector.get_active_face_per_segment(
+                                    video_path=raw_clip_path,
+                                    speech_regions=[{
+                                        'start': seg['start'] - clip['start'],
+                                        'end': seg['end'] - clip['start'],
+                                        'text': seg.get('text', '')
+                                    } for seg in clip_segments],
+                                    face_data={'positions': [
+                                        {'timestamp': s.get('start', 0), 'faces': [
+                                            {'x': s.get('left_face_x', 0) or 0, 'y': 0, 'w': 200, 'h': 200},
+                                            {'x': s.get('right_face_x', 0) or 0, 'y': 0, 'w': 200, 'h': 200}
+                                        ] if s.get('left_face_x') or s.get('right_face_x') else []}
+                                        for s in enhanced_scenes
+                                    ]},
+                                    video_fps=clip_fps
+                                )
+
+                                # Convert to speaker segments
+                                for result in active_results:
+                                    if result.get('active_face_index') is not None:
+                                        faces = result.get('faces', [])
+                                        if result['active_face_index'] < len(faces):
+                                            face = faces[result['active_face_index']]
+                                            face_x = face.get('x', 0) + face.get('w', 0) / 2
+                                            speaker = "SPEAKER_LEFT" if face_x < clip_video_width / 2 else "SPEAKER_RIGHT"
+                                            speaker_segments.append({
+                                                'start': result['start'] + clip['start'],
+                                                'end': result['end'] + clip['start'],
+                                                'speaker': speaker
+                                            })
+
+                                logger.info(f"Clip {clip_id}: Lip sync generated {len(speaker_segments)} speaker segments")
+                        except Exception as e:
+                            logger.warning(f"Clip {clip_id}: Lip sync fallback failed: {e}")
+                    else:
+                        speaker_segments = speaker_data.get('segments', [])
+
                 crop_timeline = matcher.generate_scene_based_crop_timeline(
                     scenes=enhanced_scenes,
                     video_width=clip_video_width,
@@ -1476,6 +1542,16 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
             generate_captions_file(job_id, sorted_clips, output_dir=output_dir)
             generate_summary_json(output_dir, job_id, sorted_clips, load_json(os.path.join(job_dir, 'metadata.json')))
 
+            # Copy metadata.json and thumbnail to output folder for history scanner
+            metadata_src = os.path.join(job_dir, 'metadata.json')
+            if os.path.exists(metadata_src):
+                shutil.copy2(metadata_src, os.path.join(output_dir, 'metadata.json'))
+            for thumb_name in ['thumbnail.jpg', 'thumbnail.png']:
+                thumb_src = os.path.join(job_dir, thumb_name)
+                if os.path.exists(thumb_src):
+                    shutil.copy2(thumb_src, os.path.join(output_dir, thumb_name))
+                    break
+
             # Save output folder to metadata
             update_job_metadata(job_id, {'output_folder': output_dir})
 
@@ -1489,6 +1565,12 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
         })
         update_progress(job_id, 'COMPLETED', 100, started_at, f'Done: {step}')
         logger.info(f"Reprocessing complete for job {job_id}, step: {step} (duration: {processing_duration_seconds}s)")
+
+        # Re-copy metadata.json to output folder with COMPLETED state
+        if output_dir and os.path.exists(output_dir):
+            metadata_src = os.path.join(job_dir, 'metadata.json')
+            if os.path.exists(metadata_src):
+                shutil.copy2(metadata_src, os.path.join(output_dir, 'metadata.json'))
 
     except Exception as e:
         logger.error(f"Error reprocessing job {job_id}: {e}")
@@ -1506,8 +1588,8 @@ def generate_captions_for_clips(job_id: str, transcript: Dict, clips: list):
         transcript: Full transcript with word timestamps
         clips: List of detected clips from AI
     """
-    from services.caption_manager import CaptionManager
-    from services.clip_extractor import ClipExtractor
+    from core.caption_manager import CaptionManager
+    from core.clip_extractor import ClipExtractor
 
     caption_manager = CaptionManager()
     clip_extractor = ClipExtractor()
@@ -1816,7 +1898,66 @@ def process_clip_with_dynamic_crop(
         cap.release()
 
     matcher = SpeakerFaceMatcher(video_width=clip_video_width)
-    speaker_segments = speaker_data.get('segments', []) if speaker_data else []
+
+    # Get speaker segments - use lip sync if diarization was skipped
+    speaker_segments = []
+    if speaker_data:
+        if speaker_data.get('skipped') and speaker_data.get('use_lip_sync'):
+            # Use lip sync fallback
+            logger.info(f"Clip {clip_id}: Using lip sync for speaker detection...")
+            try:
+                from lite.active_speaker import ActiveSpeakerDetector
+                active_detector = ActiveSpeakerDetector()
+
+                # Get speech regions from transcript for this clip
+                clip_segments = [
+                    seg for seg in transcript_data.get('segments', [])
+                    if seg.get('start', 0) >= clip['start'] and seg.get('end', 0) <= clip['end']
+                ]
+
+                if clip_segments:
+                    # Run lip sync detection
+                    cap_temp = cv2.VideoCapture(raw_clip_path)
+                    clip_fps = cap_temp.get(cv2.CAP_PROP_FPS)
+                    cap_temp.release()
+
+                    active_results = active_detector.get_active_face_per_segment(
+                        video_path=raw_clip_path,
+                        speech_regions=[{
+                            'start': seg['start'] - clip['start'],
+                            'end': seg['end'] - clip['start'],
+                            'text': seg.get('text', '')
+                        } for seg in clip_segments],
+                        face_data={'positions': [
+                            {'timestamp': s.get('start', 0), 'faces': [
+                                {'x': s.get('left_face_x', 0) or 0, 'y': 0, 'w': 200, 'h': 200},
+                                {'x': s.get('right_face_x', 0) or 0, 'y': 0, 'w': 200, 'h': 200}
+                            ] if s.get('left_face_x') or s.get('right_face_x') else []}
+                            for s in enhanced_scenes
+                        ]},
+                        video_fps=clip_fps
+                    )
+
+                    # Convert to speaker segments
+                    for result in active_results:
+                        if result.get('active_face_index') is not None:
+                            faces = result.get('faces', [])
+                            if result['active_face_index'] < len(faces):
+                                face = faces[result['active_face_index']]
+                                face_x = face.get('x', 0) + face.get('w', 0) / 2
+                                speaker = "SPEAKER_LEFT" if face_x < clip_video_width / 2 else "SPEAKER_RIGHT"
+                                speaker_segments.append({
+                                    'start': result['start'] + clip['start'],
+                                    'end': result['end'] + clip['start'],
+                                    'speaker': speaker
+                                })
+
+                    logger.info(f"Clip {clip_id}: Lip sync generated {len(speaker_segments)} speaker segments")
+            except Exception as e:
+                logger.warning(f"Clip {clip_id}: Lip sync fallback failed: {e}")
+        else:
+            speaker_segments = speaker_data.get('segments', [])
+
     crop_timeline = matcher.generate_scene_based_crop_timeline(
         scenes=enhanced_scenes,
         video_width=clip_video_width,
@@ -2150,7 +2291,7 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
         video_path: Path to video file
         gpu_lock_callback: Callback to release GPU lock after TRANSCRIBING
     """
-    from services.batch_manager import batch_manager
+    from core.batch_manager import batch_manager
 
     logger.info(f"Starting batch processing for job: {job_id}")
     job_dir = os.path.join(config.TEMP_DIR, job_id)
@@ -2347,6 +2488,16 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
             generate_captions_file(job_id, sorted_clips, output_dir=output_dir)
             generate_summary_json(output_dir, job_id, sorted_clips, load_json(os.path.join(job_dir, 'metadata.json')))
 
+            # Copy metadata.json and thumbnail to output folder for history scanner
+            metadata_src = os.path.join(job_dir, 'metadata.json')
+            if os.path.exists(metadata_src):
+                shutil.copy2(metadata_src, os.path.join(output_dir, 'metadata.json'))
+            for thumb_name in ['thumbnail.jpg', 'thumbnail.png']:
+                thumb_src = os.path.join(job_dir, thumb_name)
+                if os.path.exists(thumb_src):
+                    shutil.copy2(thumb_src, os.path.join(output_dir, thumb_name))
+                    break
+
             # Save output folder to metadata
             update_job_metadata(job_id, {'output_folder': output_dir})
 
@@ -2374,6 +2525,12 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
     update_progress(job_id, 'COMPLETED', 100, started_at)
     logger.info(f"Batch job {job_id} completed with {len(final_clips)} clips (duration: {processing_duration_seconds}s)")
 
+    # Re-copy metadata.json to output folder with COMPLETED state
+    if output_dir and os.path.exists(output_dir):
+        metadata_src = os.path.join(job_dir, 'metadata.json')
+        if os.path.exists(metadata_src):
+            shutil.copy2(metadata_src, os.path.join(output_dir, 'metadata.json'))
+
     if job_id in jobs:
         jobs[job_id].update({
             'state': 'COMPLETED',
@@ -2398,9 +2555,6 @@ def process_video(job_id: str, video_path: str):
         job_dir = os.path.join(config.TEMP_DIR, job_id)
         os.makedirs(job_dir, exist_ok=True)
 
-        # Get source channel from job data
-        source_channel = jobs.get(job_id, {}).get('source_channel', '')
-
         # Store start time for ETA calculation and processing duration
         from datetime import datetime
         import time
@@ -2411,8 +2565,9 @@ def process_video(job_id: str, video_path: str):
             'processing_started_at': started_at.isoformat()
         })
 
-        # Get per-job settings from metadata (if any)
+        # Get per-job settings from metadata (source of truth)
         job_metadata = job_manager.get_job_metadata(job_id)
+        source_channel = job_metadata.get('source_channel', '')
         whisper_language = job_metadata.get('whisper_language')
         max_speakers = job_metadata.get('max_speakers')
 
@@ -2537,6 +2692,16 @@ def process_video(job_id: str, video_path: str):
         generate_captions_file(job_id, sorted_clips, output_dir=output_dir)
         generate_summary_json(output_dir, job_id, sorted_clips, load_json(os.path.join(job_dir, 'metadata.json')))
 
+        # Copy metadata.json and thumbnail to output folder for history scanner
+        metadata_src = os.path.join(job_dir, 'metadata.json')
+        if os.path.exists(metadata_src):
+            shutil.copy2(metadata_src, os.path.join(output_dir, 'metadata.json'))
+        for thumb_name in ['thumbnail.jpg', 'thumbnail.png']:
+            thumb_src = os.path.join(job_dir, thumb_name)
+            if os.path.exists(thumb_src):
+                shutil.copy2(thumb_src, os.path.join(output_dir, thumb_name))
+                break
+
         # Save output folder to metadata
         update_job_metadata(job_id, {'output_folder': output_dir})
         update_progress(job_id, 'COMPOSING', 100, started_at, 'Finalizing clips...')
@@ -2553,6 +2718,11 @@ def process_video(job_id: str, video_path: str):
         })
         update_progress(job_id, 'COMPLETED', 100, started_at, f'Selesai! Generated {len(final_clips)} clips')
         logger.info(f"Processing complete for job: {job_id} (duration: {processing_duration_seconds}s)")
+
+        # Re-copy metadata.json to output folder with COMPLETED state
+        metadata_src = os.path.join(job_dir, 'metadata.json')
+        if os.path.exists(metadata_src) and os.path.exists(output_dir):
+            shutil.copy2(metadata_src, os.path.join(output_dir, 'metadata.json'))
 
     except Exception as e:
         logger.error(f"Processing error for job {job_id}: {str(e)}")
@@ -2632,8 +2802,8 @@ def process_reframe_job(
         reframe_mode: 'scale_to_fit' or 'speaker_center'
         caption_enabled: Whether to include captions
     """
-    from services.caption_manager import CaptionManager
-    from services.reframer import VideoReframer
+    from core.caption_manager import CaptionManager
+    from core.reframer import VideoReframer
 
     caption_manager = CaptionManager()
     video_reframer = VideoReframer()
@@ -2721,7 +2891,7 @@ def process_reframe_job(
                     if caption_data and config.CAPTION_ENABLED:
                         # Create caption file from segments
                         caption_file = os.path.join(config.TEMP_DIR, job_id, f"clip_{clip_id:02d}_temp.ass")
-                        from services.caption_generator import CaptionGenerator
+                        from core.caption_generator import CaptionGenerator
 
                         cg = CaptionGenerator()
                         cg.generate_captions(

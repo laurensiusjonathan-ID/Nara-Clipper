@@ -1037,15 +1037,23 @@ class SpeakerFaceMatcher:
         Priority:
         1. Speaker mapping (if available) → use scene's left_face_x or right_face_x
         2. face_x fallback
+
         """
+        video_center = self.video_width / 2
+
+        face_x = None
+
         # Priority 1: Use speaker mapping
         if active_speaker and active_speaker in speaker_side_mapping:
             side = speaker_side_mapping[active_speaker]
 
             if side == "LEFT" and scene.get("left_face_x") is not None:
-                return scene["left_face_x"]
+                face_x = scene["left_face_x"]
             elif side == "RIGHT" and scene.get("right_face_x") is not None:
-                return scene["right_face_x"]
+                face_x = scene["right_face_x"]
 
         # Priority 2: Fallback to face_x
-        return scene.get("face_x") or scene.get("left_face_x") or scene.get("right_face_x") or self.video_width / 2
+        if face_x is None:
+            face_x = scene.get("face_x") or scene.get("left_face_x") or scene.get("right_face_x") or video_center
+
+        return face_x

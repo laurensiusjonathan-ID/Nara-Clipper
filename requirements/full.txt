@@ -1,0 +1,84 @@
+# Nara Clipper - Full Mode Requirements
+# ============================================================
+# GPU-required, local AI models
+# Install size: ~3 GB
+# ============================================================
+#
+# INSTALL:
+#   pip install -r requirements/full.txt
+#
+# REQUIRES:
+#   - NVIDIA GPU with CUDA 11.8+
+#   - 8GB+ VRAM recommended
+# ============================================================
+
+# Include base dependencies
+-r base.txt
+
+# ====================
+# PYTORCH STACK (GPU - CUDA 11.8)
+# ====================
+--extra-index-url https://download.pytorch.org/whl/cu118
+torch==2.2.0
+torchaudio==2.2.0
+torchvision==0.17.0
+
+# ====================
+# PYTORCH LIGHTNING
+# ====================
+lightning==2.1.4
+pytorch-lightning==2.1.4
+torchmetrics>=0.11.0,<1.0.0
+
+# ====================
+# WHISPER (Local Speech Recognition)
+# ====================
+openai-whisper
+
+# ====================
+# PYANNOTE (Speaker Diarization)
+# ====================
+pyannote.audio==3.3.2
+
+# ====================
+# YOLO (Face Detection)
+# ====================
+ultralytics>=8.0.0,<8.2.0
+
+# ====================
+# COMPUTER VISION
+# ====================
+opencv-python>=4.8.0,<4.11.0
+scenedetect>=0.6.2,<0.6.5
+
+# ====================
+# HUGGINGFACE & TRANSFORMERS
+# ====================
+huggingface-hub>=0.20.0
+transformers>=4.35.0,<4.40.0
+
+# ====================
+# AUDIO PROCESSING
+# ====================
+onnxruntime>=1.16.0
+soundfile>=0.12.1
+audioread
+asteroid-filterbanks>=0.4.0
+einops>=0.6.0
+speechbrain>=1.0.0
+scipy>=1.10.0
+librosa>=0.10.0
+
+# ====================
+# TEXT-TO-SPEECH (Hook Cover VO)
+# ====================
+edge-tts>=6.1.0
+
+# ============================================================
+# POST-INSTALL VERIFICATION:
+# ============================================================
+# python -c "import torch; print('CUDA:', torch.cuda.is_available())"
+# python -c "from pyannote.audio import Pipeline; print('Pyannote OK')"
+# python -c "import whisper; print('Whisper OK')"
+# python -c "from ultralytics import YOLO; print('YOLO OK')"
+# ============================================================

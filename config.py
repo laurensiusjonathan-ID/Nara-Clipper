@@ -9,6 +9,17 @@ from dotenv import load_dotenv
 # Load environment variables from .env file
 load_dotenv()
 
+# =============================================================================
+# LITE MODE TOGGLE
+# =============================================================================
+# Set to True for lightweight package testing (no GPU, smaller models)
+# - Disables speaker detection (no Pyannote)
+# - Disables face tracking (no YOLO) - uses center crop + blur instead
+# - Uses smaller Whisper model
+# - Keeps AI clip detection (core value)
+# - Keeps TTS hooks
+LITE_MODE = False
+
 # Base paths
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
@@ -38,9 +49,9 @@ WHISPER_LANGUAGE = "id"  # Indonesian default, auto-detect available
 # Language-specific Whisper models (optimized speed vs accuracy)
 # Indonesian needs medium for good accuracy, English works well with small
 WHISPER_MODEL_BY_LANGUAGE = {
-    "id": "medium",  # Indonesian: 90-95% accuracy (medium required)
-    "en": "small",   # English: 92-95% accuracy (small sufficient, 2x faster)
-    "default": "medium",  # Fallback for other languages
+    "id": "small" if LITE_MODE else "medium",  # Indonesian: small for lite, medium for pro
+    "en": "base" if LITE_MODE else "small",    # English: base for lite, small for pro
+    "default": "small" if LITE_MODE else "medium",
 }
 
 def get_whisper_model(language: str = None) -> str:
@@ -65,16 +76,16 @@ REFRAME_MODE = "crop"  # Options: "crop", "scale_to_fit"
 # crop: Traditional crop and zoom (may cut off content)
 # scale_to_fit: Fit video with blur background (recommended for pre-zoomed videos)
 FACE_DETECTION_MODEL = "yolov8n-face.pt"  # Face-specific YOLOv8 model (compatible with ultralytics <8.2)
-FACE_CENTERING = True  # Smart face centering with outlier filtering
+FACE_CENTERING = False if LITE_MODE else True  # Lite: no YOLO, just center crop
 
 # Speaker-Aware Centering (requires both face detection and speaker diarization)
-SPEAKER_AWARE_CENTERING = True  # Follow active speaker instead of average position
+SPEAKER_AWARE_CENTERING = False if LITE_MODE else True  # Lite: disabled
 MIN_SPEAK_DURATION = 1.5  # Seconds before switching to new speaker (prevents ping-pong)
 PAN_DURATION = 0.3  # Seconds for smooth pan transition between speakers
 FALLBACK_TO_CENTER = True  # Use center position if detection fails
 
 # Speaker Detection settings
-SPEAKER_DETECTION_ENABLED = True  # Disabled: Need to accept pyannote/speaker-diarization-community-1
+SPEAKER_DETECTION_ENABLED = False if LITE_MODE else True  # Lite: no Pyannote
 MAX_SPEAKERS = 2  # Optimal for interviews
 
 # Skip speaker diarization for faster processing (2-speaker podcasts only)
@@ -173,10 +184,13 @@ CLIP_COUNT_BY_DURATION = {
 
 HOOK_COVER_CONFIG = {
     "duration_sec": (1.5, 3.0),      # Min, Max duration
-    "max_words": 10,                  # Maximum words in hook text
+    "max_words": 6,                   # Maximum words in hook text (7 = ~2.5-3.5s TTS)
     "font_size": 90,                  # Base font size
     "text_animation": "fade_in",      # Subtle fade animation
     "font_family": "Impact",          # Bold, attention-grabbing font (legacy, use HOOK_TEXT_STYLE)
+    "text_fade_in": False,            # Hook text fade-in animation (False = instant appear for TikTok thumbnail)
+    "text_fade_duration": 0.5,        # Fade-in duration in seconds (if text_fade_in=True)
+    "tts_max_speedup": 1.15,          # Max TTS speedup if duration > max (1.15 = 15% faster, still natural)
 }
 
 # Active Hook Text Style - change this to switch presets

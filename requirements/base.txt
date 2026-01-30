@@ -1,0 +1,36 @@
+# Nara Clipper - Base Requirements
+# ============================================================
+# Shared dependencies for both Full and Lite modes
+# ============================================================
+
+# ====================
+# NUMPY (Install First)
+# ====================
+numpy>=1.22.0,<2.0
+
+# ====================
+# FLASK BACKEND
+# ====================
+flask>=3.0.0
+flask-cors>=4.0.0
+python-dotenv>=1.0.0
+
+# ====================
+# VIDEO PROCESSING
+# ====================
+ffmpeg-python>=0.2.0
+Pillow>=10.0.0
+
+# ====================
+# VIDEO DOWNLOADING
+# ====================
+yt-dlp
+
+# ====================
+# HTTP & UTILS
+# ====================
+requests
+python-multipart
+rich>=12.0.0
+tqdm
+click>=8.0.0,<8.2.0

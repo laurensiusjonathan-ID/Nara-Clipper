@@ -342,6 +342,21 @@ class FaceDetector:
                 "duration": end.get_seconds() - start.get_seconds()
             })
 
+        # Fallback: If no scene cuts detected, create single scene for entire video
+        # This ensures face detection still runs for proper centering
+        if not scenes:
+            total_frames = int(video.duration.get_frames())
+            total_seconds = video.duration.get_seconds()
+            scenes.append({
+                "scene_num": 1,
+                "start_frame": 0,
+                "end_frame": total_frames - 1,
+                "start_time": 0.0,
+                "end_time": total_seconds,
+                "duration": total_seconds
+            })
+            logger.info(f"No scene cuts detected, created single scene (0-{total_seconds:.2f}s)")
+
         logger.info(f"Detected {len(scenes)} scenes")
         for s in scenes[:10]:  # Log first 10
             logger.info(f"  Scene {s['scene_num']}: {s['start_time']:.2f}s - {s['end_time']:.2f}s ({s['duration']:.2f}s)")
