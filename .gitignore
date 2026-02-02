@@ -61,9 +61,19 @@ nul
 
 .planning/
 output/
+
 # Debug/test files
 debug_*.jpg
 debug_*.png
 test_*.mp4
 test_*.png
 *.mp4.part
+test_*.py
+
+# Internal documentation
+API_*.md
+PROVIDER_*.md
+Z.*.md
+CLAUDE.md
+.github/agents/
+docs/project-scan-report.json
