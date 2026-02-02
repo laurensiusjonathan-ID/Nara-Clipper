@@ -29,12 +29,15 @@ class AIClipDetector:
         """Initialize AI clip detector."""
         self.api_url = config.get_llm_api_url()
         self.api_key = config.get_llm_api_key()
-        self.model = config.LLM_MODEL
+        self.model = config.get_llm_model()  # Dynamic model per provider
         self.keywords = {}  # Language -> keywords mapping
         self._load_all_keywords()
         self.total_tokens_used = 0
         self.language = 'id'  # Default language
         logger.info(f"AIClipDetector initialized (provider: {config.LLM_API_PROVIDER})")
+        logger.info(f"Using API URL: {self.api_url}")
+        logger.info(f"Using model: {self.model}")
+        logger.info(f"API key configured: {'Yes' if self.api_key else 'No'}")
 
     def _get_speaker_at_time(self, timestamp: float, speaker_segments: List[Dict]) -> str:
         """
@@ -424,23 +427,47 @@ TRANSKRIP:
         Returns:
             tuple: (response_content, total_tokens_used)
         """
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}"
-        }
+        # Get provider config
+        provider_config = config.LLM_API_PROVIDERS.get(config.LLM_API_PROVIDER, {})
+        is_anthropic = provider_config.get("format") == "anthropic"
+
+        # Build headers based on provider format
+        if is_anthropic:
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": self.api_key,
+                "anthropic-version": "2023-06-01"
+            }
+        else:
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}"
+            }
 
         # Estimate input tokens (rough estimate: ~4 chars per token)
         estimated_input_tokens = (len(system_prompt) + len(user_prompt)) // 4
 
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            "max_tokens": 4096,
-            "temperature": 0.3  # Lower for consistent output
-        }
+        # Build payload based on provider format
+        if is_anthropic:
+            payload = {
+                "model": self.model,
+                "system": system_prompt,  # Separate system parameter for Anthropic
+                "messages": [
+                    {"role": "user", "content": user_prompt}
+                ],
+                "max_tokens": 4096,
+                "temperature": 0.3
+            }
+        else:
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "max_tokens": 4096,
+                "temperature": 0.3  # Lower for consistent output
+            }
 
         try:
             response = requests.post(
@@ -452,6 +479,12 @@ TRANSKRIP:
             response.raise_for_status()
 
             data = response.json()
+
+            # DEBUG: Log response structure
+            logger.debug(f"LLM API response keys: {list(data.keys())}")
+            if 'error' in data:
+                logger.error(f"LLM API error: {data.get('error')}")
+                return None, 0
 
             content = None
             output_tokens = 0
@@ -482,7 +515,8 @@ TRANSKRIP:
                     input_tokens = estimated_input_tokens
                     output_tokens = len(content) // 4 if content else 0
             else:
-                logger.warning(f"Unexpected API response format")
+                logger.warning(f"Unexpected API response format. Keys: {list(data.keys())}")
+                logger.warning(f"Response sample: {str(data)[:500]}")
                 return None, 0
 
             # Track token usage
@@ -499,6 +533,9 @@ TRANSKRIP:
             return None, 0
         except requests.exceptions.RequestException as e:
             logger.error(f"LLM API request failed: {e}")
+            if hasattr(e, 'response') and e.response is not None:
+                logger.error(f"Status code: {e.response.status_code}")
+                logger.error(f"Response text: {e.response.text[:500]}")
             return None, 0
 
     def _parse_response(self, response: str) -> List[Dict]:
