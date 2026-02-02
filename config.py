@@ -392,7 +392,6 @@ LLM_API_PROVIDERS = {
         "name": "Z.AI API",
         "url": "https://api.z.ai/api/anthropic/v1/messages",
         "requires_key": True,
-        "default_key": "***REMOVED***",
         "description": "Z.AI Anthropic-compatible API (GLM-4.7)",
         "format": "anthropic",  # Use Anthropic request format
         "default_model": "glm-4.7",
