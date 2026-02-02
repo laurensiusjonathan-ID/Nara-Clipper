@@ -1255,7 +1255,16 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
 
             # Load transcript and speaker data
             transcript_data = load_json(os.path.join(job_dir, 'transcript.json'))
-            speaker_data = load_json(os.path.join(job_dir, 'speaker_data.json'))
+
+            # Load speaker data with fallback (matches main process flow)
+            speaker_data_path = os.path.join(job_dir, 'speaker_data.json')
+            if os.path.exists(speaker_data_path):
+                speaker_data = load_json(speaker_data_path)
+            else:
+                # Fallback when diarization was disabled (same as pipeline_helpers.py:69)
+                logger.info(f"Job {job_id}: speaker_data.json not found, using fallback (diarization was disabled)")
+                speaker_data = {'skipped': True, 'segments': [], 'use_lip_sync': True}
+
             metadata = load_json(os.path.join(job_dir, 'metadata.json'))
 
             # Resolve language
@@ -1301,7 +1310,16 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
 
         # Load existing data
         transcript_data = load_json(os.path.join(job_dir, 'transcript.json'))
-        speaker_data = load_json(os.path.join(job_dir, 'speaker_data.json'))
+
+        # Load speaker data with fallback (matches main process flow)
+        speaker_data_path = os.path.join(job_dir, 'speaker_data.json')
+        if os.path.exists(speaker_data_path):
+            speaker_data = load_json(speaker_data_path)
+        else:
+            # Fallback when diarization was disabled (same as pipeline_helpers.py:69)
+            logger.info(f"Job {job_id}: speaker_data.json not found, using fallback (diarization was disabled)")
+            speaker_data = {'skipped': True, 'segments': [], 'use_lip_sync': True}
+
         all_clips = load_json(os.path.join(job_dir, 'clips.json'))
         metadata = load_json(os.path.join(job_dir, 'metadata.json'))
         source_channel = metadata.get('source_channel', '') if metadata else ''

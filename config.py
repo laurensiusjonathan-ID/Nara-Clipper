@@ -357,7 +357,7 @@ LLM_SCORE_THRESHOLD = 5                   # Min LLM score to include (1-10 scale
 
 # LLM API Settings (VibeDev API - OpenAI compatible)
 # Models: gemini-3-flash-preview, gemini-3-pro-preview, gemini-2.5-flash, claude-sonnet-4-5
-LLM_API_PROVIDER = "vibede"  # Options: "vibede", "clipoxy"
+LLM_API_PROVIDER = "clipoxy"  # Options: "vibede", "clipoxy", "zai"
 
 # API Provider configurations
 LLM_API_PROVIDERS = {
@@ -366,6 +366,13 @@ LLM_API_PROVIDERS = {
         "url": "https://api.vibe-dev.web.id/v1/chat/completions",
         "requires_key": True,
         "description": "Cloud API (requires API key)",
+        "default_model": "gemini-3-pro-preview",
+        "available_models": [
+            "gemini-3-flash-preview",
+            "gemini-3-pro-preview",
+            "gemini-2.5-flash",
+            "claude-sonnet-4-5"
+        ],
     },
     "clipoxy": {
         "name": "Clipoxy (Localhost)",
@@ -373,6 +380,23 @@ LLM_API_PROVIDERS = {
         "requires_key": False,
         "default_key": "sk-dummy",
         "description": "Local proxy (no API key needed)",
+        "default_model": "gemini-3-pro-preview",
+        "available_models": [
+            "gemini-3-flash-preview",
+            "gemini-3-pro-preview",
+            "gemini-2.5-flash",
+            "claude-sonnet-4-5"
+        ],
+    },
+    "zai": {
+        "name": "Z.AI API",
+        "url": "https://api.z.ai/api/anthropic/v1/messages",
+        "requires_key": True,
+        "default_key": "b75d7c8087e043c9b3dae5ec2f9edbfa.Ns72Q0eOnsCKsXOo",
+        "description": "Z.AI Anthropic-compatible API (GLM-4.7)",
+        "format": "anthropic",  # Use Anthropic request format
+        "default_model": "glm-4.7",
+        "available_models": ["glm-4.7"],
     },
 }
 
@@ -387,9 +411,14 @@ def get_llm_api_key():
         return os.getenv("LLM_API_KEY", "")
     return provider.get("default_key", "sk-dummy")
 
+def get_llm_model():
+    """Get default model for current provider."""
+    provider = LLM_API_PROVIDERS.get(LLM_API_PROVIDER, LLM_API_PROVIDERS["vibede"])
+    return provider.get("default_model", "gemini-3-pro-preview")
+
 LLM_API_URL = get_llm_api_url()
 LLM_API_KEY = get_llm_api_key()
-LLM_MODEL = "gemini-3-flash-preview"  # Gemini 3 Flash via VibeDev
+LLM_MODEL = get_llm_model()  # Dynamic model based on provider
 
 # ============================================================
 # AUTO CAPTION SETTINGS

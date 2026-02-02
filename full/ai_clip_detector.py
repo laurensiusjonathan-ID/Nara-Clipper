@@ -35,6 +35,9 @@ class AIClipDetector:
         self.total_tokens_used = 0
         self.language = 'id'  # Default language
         logger.info(f"AIClipDetector initialized (provider: {config.LLM_API_PROVIDER})")
+        logger.info(f"Using API URL: {self.api_url}")
+        logger.info(f"Using model: {self.model}")
+        logger.info(f"API key configured: {'Yes' if self.api_key else 'No'}")
 
     def _get_speaker_at_time(self, timestamp: float, speaker_segments: List[Dict]) -> str:
         """
@@ -453,6 +456,12 @@ TRANSKRIP:
 
             data = response.json()
 
+            # DEBUG: Log response structure
+            logger.debug(f"LLM API response keys: {list(data.keys())}")
+            if 'error' in data:
+                logger.error(f"LLM API error: {data.get('error')}")
+                return None, 0
+
             content = None
             output_tokens = 0
 
@@ -482,7 +491,8 @@ TRANSKRIP:
                     input_tokens = estimated_input_tokens
                     output_tokens = len(content) // 4 if content else 0
             else:
-                logger.warning(f"Unexpected API response format")
+                logger.warning(f"Unexpected API response format. Keys: {list(data.keys())}")
+                logger.warning(f"Response sample: {str(data)[:500]}")
                 return None, 0
 
             # Track token usage
@@ -499,6 +509,9 @@ TRANSKRIP:
             return None, 0
         except requests.exceptions.RequestException as e:
             logger.error(f"LLM API request failed: {e}")
+            if hasattr(e, 'response') and e.response is not None:
+                logger.error(f"Status code: {e.response.status_code}")
+                logger.error(f"Response text: {e.response.text[:500]}")
             return None, 0
 
     def _parse_response(self, response: str) -> List[Dict]:
