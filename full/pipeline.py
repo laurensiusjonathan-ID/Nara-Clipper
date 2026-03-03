@@ -10,7 +10,6 @@ from typing import Dict, List, Tuple, Callable, Optional
 import config
 from core.utils import logger, save_json
 from full.transcribe_local import TranscribeService
-from full.speaker_detector import SpeakerDetector
 from full.face_detector_yolo import FaceDetector
 from full.speaker_face_matcher import SpeakerFaceMatcher
 from full.clip_generator import ClipGeneratorService
@@ -31,7 +30,6 @@ class FullPipeline:
     def __init__(self):
         self.transcribe_service = TranscribeService()
         self.face_detector = FaceDetector()
-        self.speaker_detector = SpeakerDetector()
         self.clip_generator = ClipGeneratorService()
         self.ai_clip_detector = AIClipDetector()
         logger.info("FullPipeline initialized")
@@ -42,11 +40,10 @@ class FullPipeline:
         video_path: str,
         job_dir: str,
         update_status_fn: Optional[Callable] = None,
-        whisper_language: str = None,
-        max_speakers: int = None
+        whisper_language: str = None
     ) -> Tuple[Dict, Dict, Dict]:
         """
-        Run transcription, face detection, and speaker detection.
+        Run transcription and face detection with non-diarization speaker fallback.
 
         When GPU_SERIALIZE_ANALYSIS is True, GPU-heavy tasks run sequentially
         to prevent GPU memory contention.
@@ -57,7 +54,6 @@ class FullPipeline:
             job_dir: Job directory for saving results
             update_status_fn: Function to update job status
             whisper_language: Language code for Whisper
-            max_speakers: Max speakers for diarization
 
         Returns:
             Tuple of (transcript_data, face_data, speaker_data)
@@ -87,10 +83,7 @@ class FullPipeline:
 
         def speaker_task():
             nonlocal speaker_data
-            status_fn(job_id, 'detecting_speakers', 15, 'Detecting speakers...')
-            speaker_data = self.speaker_detector.detect_speakers(
-                video_path, max_speakers=max_speakers
-            )
+            speaker_data = {'skipped': True, 'segments': [], 'use_lip_sync': True}
             save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
 
         if config.GPU_SERIALIZE_ANALYSIS:

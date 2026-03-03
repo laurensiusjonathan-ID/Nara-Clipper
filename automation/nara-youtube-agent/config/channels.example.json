@@ -1,0 +1,29 @@
+{
+  "default_upload_profile_id": "main-upload",
+  "policy": {
+    "timezone": "Asia/Jakarta",
+    "max_daily_uploads": 3,
+    "max_clips_per_source": 3,
+    "privacy_status": "private"
+  },
+  "sources": [
+    {
+      "source_channel_id": "UC_REPLACE_WITH_SOURCE_CHANNEL_ID",
+      "label": "SOURCE_LABEL",
+      "enabled": true
+    }
+  ],
+  "upload_profiles": [
+    {
+      "profile_id": "main-upload",
+      "label": "Main Upload Channel",
+      "client_secret_file": "tokens/client_secret_main.json"
+    }
+  ],
+  "routes": [
+    {
+      "source_channel_id": "UC_REPLACE_WITH_SOURCE_CHANNEL_ID",
+      "upload_profile_id": "main-upload"
+    }
+  ]
+}

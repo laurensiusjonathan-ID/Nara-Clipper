@@ -36,11 +36,6 @@ torchmetrics>=0.11.0,<1.0.0
 openai-whisper
 
 # ====================
-# PYANNOTE (Speaker Diarization)
-# ====================
-pyannote.audio==3.3.2
-
-# ====================
 # YOLO (Face Detection)
 # ====================
 ultralytics>=8.0.0,<8.2.0
@@ -50,12 +45,6 @@ ultralytics>=8.0.0,<8.2.0
 # ====================
 opencv-python>=4.8.0,<4.11.0
 scenedetect>=0.6.2,<0.6.5
-
-# ====================
-# HUGGINGFACE & TRANSFORMERS
-# ====================
-huggingface-hub>=0.20.0
-transformers>=4.35.0,<4.40.0
 
 # ====================
 # AUDIO PROCESSING
@@ -78,7 +67,6 @@ edge-tts>=6.1.0
 # POST-INSTALL VERIFICATION:
 # ============================================================
 # python -c "import torch; print('CUDA:', torch.cuda.is_available())"
-# python -c "from pyannote.audio import Pipeline; print('Pyannote OK')"
 # python -c "import whisper; print('Whisper OK')"
 # python -c "from ultralytics import YOLO; print('YOLO OK')"
 # ============================================================

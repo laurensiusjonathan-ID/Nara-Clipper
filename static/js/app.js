@@ -25,8 +25,7 @@ let batchStatusInterval = null;
 
 // Default settings for per-video options
 let defaultSettings = {
-    language: 'id',
-    speakers: 2
+    language: 'id'
 };
 
 // Supported video formats and max file size
@@ -50,7 +49,6 @@ async function loadDefaultSettings() {
         const data = await response.json();
         const settings = data.settings || data;
         defaultSettings.language = settings.WHISPER_LANGUAGE || 'id';
-        defaultSettings.speakers = settings.MAX_SPEAKERS || 2;
 
         // Apply defaults to UI dropdowns
         applyDefaultsToUI();
@@ -65,15 +63,11 @@ async function loadDefaultSettings() {
 function applyDefaultsToUI() {
     // Local File tab
     const fileLanguageSelect = document.getElementById('fileLanguageSelect');
-    const fileSpeakersSelect = document.getElementById('fileSpeakersSelect');
     if (fileLanguageSelect) fileLanguageSelect.value = defaultSettings.language;
-    if (fileSpeakersSelect) fileSpeakersSelect.value = defaultSettings.speakers;
 
     // Single URL tab
     const singleUrlLanguageSelect = document.getElementById('singleUrlLanguageSelect');
-    const singleUrlSpeakersSelect = document.getElementById('singleUrlSpeakersSelect');
     if (singleUrlLanguageSelect) singleUrlLanguageSelect.value = defaultSettings.language;
-    if (singleUrlSpeakersSelect) singleUrlSpeakersSelect.value = defaultSettings.speakers;
 }
 
 /**
@@ -185,7 +179,6 @@ async function startSingleUrlProcessing() {
 
     // Get per-video settings
     const language = document.getElementById('singleUrlLanguageSelect')?.value || defaultSettings.language;
-    const speakers = parseInt(document.getElementById('singleUrlSpeakersSelect')?.value) || defaultSettings.speakers;
 
     const processBtn = document.getElementById('processSingleBtn');
     processBtn.disabled = true;
@@ -200,8 +193,7 @@ async function startSingleUrlProcessing() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 url: url,
-                language: language,
-                speakers: speakers
+                language: language
             })
         });
 
@@ -322,9 +314,7 @@ async function uploadFile(file) {
 
     // Add per-video settings
     const language = document.getElementById('fileLanguageSelect')?.value || defaultSettings.language;
-    const speakers = document.getElementById('fileSpeakersSelect')?.value || defaultSettings.speakers;
     formData.append('language', language);
-    formData.append('speakers', speakers);
 
     try {
         showSection('progressSection');
@@ -525,7 +515,6 @@ function renderBatchQueue() {
         const displayUrl = truncateUrl(item.url, 40);
         const sourceIcon = getSourceIcon(item.url);
         const lang = item.language || defaultSettings.language;
-        const spk = item.speakers || defaultSettings.speakers;
 
         return `
             <div class="batch-item" data-temp-id="${item.temp_id}">
@@ -541,17 +530,6 @@ function renderBatchQueue() {
                             <option value="ja" ${lang === 'ja' ? 'selected' : ''}>JA</option>
                             <option value="ko" ${lang === 'ko' ? 'selected' : ''}>KO</option>
                             <option value="zh" ${lang === 'zh' ? 'selected' : ''}>ZH</option>
-                        </select>
-                    </div>
-                    <div class="batch-item-setting">
-                        <span class="batch-item-setting-icon">👥</span>
-                        <select class="batch-item-select speakers-select" onchange="updateBatchItemSetting('${item.temp_id}', 'speakers', parseInt(this.value))">
-                            <option value="1" ${spk === 1 ? 'selected' : ''}>1</option>
-                            <option value="2" ${spk === 2 ? 'selected' : ''}>2</option>
-                            <option value="3" ${spk === 3 ? 'selected' : ''}>3</option>
-                            <option value="4" ${spk === 4 ? 'selected' : ''}>4</option>
-                            <option value="5" ${spk === 5 ? 'selected' : ''}>5</option>
-                            <option value="6" ${spk === 6 ? 'selected' : ''}>6</option>
                         </select>
                     </div>
                 </div>
@@ -608,8 +586,7 @@ async function startBatchProcessing() {
         // Prepare items with their per-video settings
         const itemsWithSettings = batchQueue.map(item => ({
             temp_id: item.temp_id,
-            language: item.language || defaultSettings.language,
-            speakers: item.speakers || defaultSettings.speakers
+            language: item.language || defaultSettings.language
         }));
 
         const response = await fetch('/api/batch/start', {

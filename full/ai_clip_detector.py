@@ -452,6 +452,17 @@ TRANSKRIP:
                 json=payload,
                 timeout=120  # Longer timeout for large transcripts
             )
+            if response.status_code >= 400:
+                body_preview = response.text[:1000] if response.text else ""
+                logger.error(
+                    "LLM API HTTP %s from %s (provider=%s, model=%s)",
+                    response.status_code,
+                    self.api_url,
+                    config.LLM_API_PROVIDER,
+                    self.model,
+                )
+                if body_preview:
+                    logger.error("LLM API error body (first 1000 chars): %s", body_preview)
             response.raise_for_status()
 
             data = response.json()

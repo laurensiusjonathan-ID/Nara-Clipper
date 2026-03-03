@@ -99,14 +99,13 @@ class BatchManager:
         """Set callback function for processing jobs."""
         self._process_callback = callback
 
-    def add_url(self, url: str, language: str = None, speakers: int = None) -> Dict:
+    def add_url(self, url: str, language: str = None) -> Dict:
         """
         Add URL to pending batch queue.
 
         Args:
             url: Video URL
             language: Whisper language code (e.g., 'id', 'en')
-            speakers: Number of speakers to detect
 
         Returns:
             Dict with temp_id and url info
@@ -117,8 +116,7 @@ class BatchManager:
             "url": url,
             "added_at": datetime.now().isoformat(),
             "status": "pending",
-            "language": language,
-            "speakers": speakers
+            "language": language
         }
         self.pending_urls.append(url_entry)
         logger.info(f"URL added to batch queue: {url[:50]}...")
@@ -188,7 +186,7 @@ class BatchManager:
         Args:
             create_job_func: Function to create job (from job_manager)
             download_and_process_func: Function to process job
-            item_settings: List of per-item settings [{temp_id, language, speakers}, ...]
+            item_settings: List of per-item settings [{temp_id, language}, ...]
 
         Returns:
             Dict with batch_id and job_ids
@@ -206,11 +204,10 @@ class BatchManager:
                 if url_entry['temp_id'] in settings_map:
                     item = settings_map[url_entry['temp_id']]
                     url_entry['language'] = item.get('language')
-                    url_entry['speakers'] = item.get('speakers')
 
         # Create jobs for all pending URLs
         # First, get video info for each URL to support new job ID format
-        from services.downloader import VideoDownloader
+        from core.downloader import VideoDownloader
         temp_downloader = VideoDownloader()
 
         job_ids = []
@@ -235,13 +232,12 @@ class BatchManager:
             job_ids.append(job_id)
             job_url_map[job_id] = url
             job_settings_map[job_id] = {
-                'language': url_entry.get('language'),
-                'speakers': url_entry.get('speakers')
+                'language': url_entry.get('language')
             }
 
             # Update job metadata with batch info, source URL, and video info
-            self._update_job_for_batch(job_id, url, url_entry.get('language'), url_entry.get('speakers'))
-            from services.job_manager import update_job_metadata
+            self._update_job_for_batch(job_id, url, url_entry.get('language'))
+            from core.job_manager import update_job_metadata
             update_job_metadata(job_id, {
                 'source_channel': channel,
                 'video_title': title
@@ -270,9 +266,9 @@ class BatchManager:
             "status": "started"
         }
 
-    def _update_job_for_batch(self, job_id: str, url: str, language: str = None, speakers: int = None):
+    def _update_job_for_batch(self, job_id: str, url: str, language: str = None):
         """Update job metadata with batch info and per-video settings."""
-        from services.job_manager import update_job_metadata
+        from core.job_manager import update_job_metadata
 
         # Determine source type from URL
         source_type = "unknown"
@@ -293,8 +289,6 @@ class BatchManager:
         # Add per-video settings if provided
         if language:
             metadata_update["whisper_language"] = language
-        if speakers:
-            metadata_update["max_speakers"] = speakers
 
         update_job_metadata(job_id, metadata_update)
 
@@ -327,8 +321,8 @@ class BatchManager:
         def download_job(job_id: str, url: str):
             """Download a single job (runs in thread)."""
             try:
-                from services.downloader import VideoDownloader
-                from services.job_manager import update_job_metadata
+                from core.downloader import VideoDownloader
+                from core.job_manager import update_job_metadata
 
                 downloader = VideoDownloader()
 
@@ -385,7 +379,7 @@ class BatchManager:
             else:
                 job_status[job_id] = "failed"
                 # Mark job as failed
-                from services.job_manager import update_job_metadata
+                from core.job_manager import update_job_metadata
                 update_job_metadata(job_id, {
                     'state': 'FAILED',
                     'error': result.get('error', 'Download failed')
@@ -408,7 +402,7 @@ class BatchManager:
             except Exception as e:
                 logger.error(f"Job {job_id} processing failed: {e}")
                 job_status[job_id] = "failed"
-                from services.job_manager import update_job_metadata
+                from core.job_manager import update_job_metadata
                 update_job_metadata(job_id, {
                     'state': 'FAILED',
                     'error': str(e)
@@ -637,7 +631,7 @@ class BatchManager:
 
     def _get_job_status(self, job_id: str) -> Dict:
         """Get individual job status for batch display."""
-        from services.job_manager import get_job_dir
+        from core.job_manager import get_job_dir
 
         job_dir = get_job_dir(job_id)
         metadata_path = os.path.join(job_dir, "metadata.json")

@@ -1,4 +1,4 @@
-# core/ - Shared module for Nara Clipper (Full Mode & Lite Mode)
+# core/ - Shared module for Nara Clipper
 # Re-export commonly used utilities for convenience
 
 from core.utils import logger, save_json, load_json, format_duration, validate_video_file

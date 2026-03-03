@@ -6,7 +6,7 @@ Extracted from main.py for better organization and testability
 import os
 import threading
 import shutil
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Optional
 import cv2
 
 import config
@@ -19,13 +19,11 @@ def run_parallel_analysis(
     job_dir: str,
     transcribe_service,
     face_detector,
-    speaker_detector,
     update_status_fn,
-    whisper_language: str = None,
-    max_speakers: int = None
+    whisper_language: Optional[str] = None
 ) -> Tuple[Dict, Dict, Dict]:
     """
-    Run transcription, face detection, and speaker detection.
+    Run transcription and face detection.
 
     When GPU_SERIALIZE_ANALYSIS is True, GPU-heavy tasks (transcription, speaker detection)
     run sequentially to prevent GPU memory contention. Face detection runs in parallel
@@ -37,10 +35,8 @@ def run_parallel_analysis(
         job_dir: Job directory for saving results
         transcribe_service: Transcription service instance
         face_detector: Face detector instance
-        speaker_detector: Speaker detector instance
         update_status_fn: Function to update job status
         whisper_language: Language code for Whisper (optional, per-job override)
-        max_speakers: Max speakers for diarization (optional, per-job override)
 
     Returns:
         Tuple of (transcript_data, face_data, speaker_data)
@@ -63,19 +59,12 @@ def run_parallel_analysis(
 
     def speaker_task():
         nonlocal speaker_data
-        # Check if speaker detection is enabled
-        if not getattr(config, 'SPEAKER_DETECTION_ENABLED', True):
-            logger.info("Speaker detection disabled in settings, skipping diarization...")
-            speaker_data = {'skipped': True, 'segments': [], 'use_lip_sync': True}
-            return
-        update_status_fn(job_id, 'detecting_speakers', 15, 'Detecting speakers...')
-        speaker_data = speaker_detector.detect_speakers(video_path, max_speakers=max_speakers)
+        speaker_data = {'skipped': True, 'segments': [], 'use_lip_sync': True}
         save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
 
     if config.GPU_SERIALIZE_ANALYSIS:
         # Serialize GPU-heavy tasks to prevent memory contention
-        # Order: Transcription → Speaker Detection (both use GPU heavily)
-        # Face detection runs in parallel with transcription (lighter GPU usage)
+        # Order: Transcription with parallel face detection
         logger.info("GPU serialization enabled - running transcription first")
 
         # Start face detection in background (light GPU usage)
@@ -84,9 +73,9 @@ def run_parallel_analysis(
 
         # Run transcription (Whisper) - heavy GPU
         transcribe_task()
-        logger.info("Transcription complete, starting speaker detection")
+        logger.info("Transcription complete, using non-diarization speaker fallback")
 
-        # Run speaker detection (Pyannote) - heavy GPU
+        # Run fallback speaker data setup
         speaker_task()
 
         # Wait for face detection to complete
@@ -151,8 +140,8 @@ def determine_reframe_mode(
     face_data: Dict,
     video_width: int,
     video_fps: float,
-    video_path: str = None,
-    transcript_data: Dict = None
+    video_path: Optional[str] = None,
+    transcript_data: Optional[Dict] = None
 ) -> Tuple[bool, object]:
     """
     Determine if speaker-aware centering should be used and set up matcher.
@@ -168,7 +157,7 @@ def determine_reframe_mode(
     Returns:
         Tuple of (use_speaker_tracking, speaker_face_matcher or None)
     """
-    from services.speaker_face_matcher import SpeakerFaceMatcher
+    from full.speaker_face_matcher import SpeakerFaceMatcher
 
     # Always try speaker-aware centering when REFRAME_MODE is "crop"
     # to prevent blank screens when both speakers are visible
@@ -242,8 +231,8 @@ def _setup_lip_sync_matcher(
     track which face is speaking for crop/zoom.
     """
     try:
-        from lite.active_speaker import ActiveSpeakerDetector
-        from services.speaker_face_matcher import SpeakerFaceMatcher
+        from full.active_speaker import ActiveSpeakerDetector
+        from full.speaker_face_matcher import SpeakerFaceMatcher
     except ImportError:
         logger.warning("Lip sync fallback not available, using face clusters only")
         return False, None
@@ -337,16 +326,14 @@ def _build_pseudo_speaker_segments(
 
 def build_final_clip_metadata(
     clips: List[Dict],
-    speaker_data: Dict,
-    speaker_detector
+    speaker_data: Dict
 ) -> List[Dict]:
     """
     Build final clip metadata including speaker information.
 
     Args:
         clips: List of clip dictionaries
-        speaker_data: Speaker diarization data
-        speaker_detector: Speaker detector instance
+        speaker_data: Speaker metadata
 
     Returns:
         List of final clip metadata dictionaries
@@ -354,15 +341,17 @@ def build_final_clip_metadata(
     final_clips = []
     speaker_segments = (speaker_data or {}).get('segments', [])
 
-    # If diarization was skipped, mark all clips as having unknown speakers
     diarization_skipped = (speaker_data or {}).get('skipped', False)
 
     for clip in clips:
-        clip_speakers = speaker_detector.get_speakers_for_clip(
-            clip['start'],
-            clip['end'],
-            speaker_segments
-        ) if not diarization_skipped else []
+        if diarization_skipped or not speaker_segments:
+            clip_speakers = []
+        else:
+            clip_speakers = sorted({
+                seg.get('speaker')
+                for seg in speaker_segments
+                if seg.get('speaker') and seg.get('start', 0) < clip['end'] and seg.get('end', 0) > clip['start']
+            })
 
         final_clip = {
             'clip_id': clip['clip_id'],

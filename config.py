@@ -84,30 +84,10 @@ MIN_SPEAK_DURATION = 1.5  # Seconds before switching to new speaker (prevents pi
 PAN_DURATION = 0.3  # Seconds for smooth pan transition between speakers
 FALLBACK_TO_CENTER = True  # Use center position if detection fails
 
-# Speaker Detection settings
-SPEAKER_DETECTION_ENABLED = False if LITE_MODE else True  # Lite: no Pyannote
-MAX_SPEAKERS = 2  # Optimal for interviews
-
-# Skip speaker diarization for faster processing (2-speaker podcasts only)
-# When True: Uses face clustering instead of pyannote (30+ min faster)
-# Trade-off: Cannot distinguish which speaker is talking, only position
-SKIP_DIARIZATION_FOR_2_SPEAKERS = False  # Set True to skip diarization
-
-# GPU acceleration for speaker diarization
-# - GPU ON (True): Uses model 3.1 (7x faster on GPU, optimized embeddings)
-# - GPU OFF (False): Uses model 3.0 (faster on CPU, lighter embeddings)
-# NOTE: Model 3.1 requires accepting license at https://hf.co/pyannote/speaker-diarization-3.1
-DIARIZATION_USE_GPU = False  # True = model 3.1 on GPU (needs 6GB+ VRAM), False = model 3.0 on CPU
-
 # Serialize GPU tasks to prevent memory contention
-# When True: Transcription runs first, then speaker detection (slower but stable)
+# When True: Transcription runs first, then remaining analysis tasks
 # When False: Both run in parallel (faster but may cause GPU OOM on smaller GPUs)
-GPU_SERIALIZE_ANALYSIS = False  # Only needed if DIARIZATION_USE_GPU = True
-
-# Model auto-selected based on GPU setting
-DIARIZATION_MODEL_GPU = "pyannote/speaker-diarization-3.1"  # Optimized for GPU
-DIARIZATION_MODEL_CPU = "pyannote/speaker-diarization-3.0"  # Optimized for CPU
-DIARIZATION_MODEL = DIARIZATION_MODEL_GPU if DIARIZATION_USE_GPU else DIARIZATION_MODEL_CPU
+GPU_SERIALIZE_ANALYSIS = False
 
 # Video format dimensions
 VIDEO_FORMATS = {
@@ -121,9 +101,6 @@ VIDEO_FORMATS = {
 HOST = "127.0.0.1"
 PORT = 5000
 DEBUG = False  # Set to True for development
-
-# HuggingFace token for Pyannote (user needs to set this)
-HUGGINGFACE_TOKEN = os.getenv("HUGGINGFACE_TOKEN", "")  # Set via environment variable
 
 # ============================================================
 # AI CLIP DETECTION SETTINGS (New - replaces old scoring)
