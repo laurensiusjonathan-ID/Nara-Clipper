@@ -61,7 +61,10 @@ nul
 
 .planning/
 output/
-
+automation/nara-youtube-agent/data/*.json
+automation/nara-youtube-agent/tokens/*.json
+automation/nara-youtube-agent/logs/*.log
+automation/nara-youtube-agent/spool/uploaded/**
 # Debug/test files
 debug_*.jpg
 debug_*.png

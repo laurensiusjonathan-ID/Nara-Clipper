@@ -8,8 +8,7 @@ USER_CONFIG_PATH = os.path.join(BASE_DIR, 'user_config.json')
 DEFAULT_SETTINGS = {
     'LLM_API_PROVIDER': 'vibede',
     'LLM_API_KEY': '',
-    'HUGGINGFACE_TOKEN': '',
-    'LLM_MODEL': 'gemini-3-flash-preview',
+    'LLM_MODEL': 'gpt-5.2',
     'WHISPER_MODEL': 'medium',
     'WHISPER_LANGUAGE': 'id',
     'REFRAME_MODE': 'crop',
@@ -22,7 +21,6 @@ DEFAULT_SETTINGS = {
     'REFRAMING_ENABLED': True,
     'FACE_CENTERING': True,
     'SPEAKER_AWARE_CENTERING': True,
-    'SPEAKER_DETECTION_ENABLED': True,
     'MIN_CLIP_DURATION': 30,
     'MAX_CLIP_DURATION': 120,
     'AI_CLIP_MIN_DURATION': 30,
@@ -31,7 +29,6 @@ DEFAULT_SETTINGS = {
     'AI_CLIP_MIN_COUNT': 8,
     'AI_CLIP_MAX_COUNT': 25,
     'VIRAL_SCORE_THRESHOLD': 75,
-    'MAX_SPEAKERS': 2,
     'MIN_SPEAK_DURATION': 1.5,
     'PAN_DURATION': 0.3,
     'PORT': 5000,
@@ -69,11 +66,8 @@ def get_current_settings() -> Dict[str, Any]:
             settings[key] = default
 
     env_llm_key = os.getenv('LLM_API_KEY', '')
-    env_hf_token = os.getenv('HUGGINGFACE_TOKEN', '')
     if env_llm_key and not settings.get('LLM_API_KEY'):
         settings['LLM_API_KEY'] = env_llm_key
-    if env_hf_token and not settings.get('HUGGINGFACE_TOKEN'):
-        settings['HUGGINGFACE_TOKEN'] = env_hf_token
 
     return settings
 
@@ -110,7 +104,7 @@ def reset_to_defaults() -> None:
 
     import config as app_config
     for key, value in DEFAULT_SETTINGS.items():
-        if hasattr(app_config, key) and key not in ('LLM_API_KEY', 'HUGGINGFACE_TOKEN'):
+        if hasattr(app_config, key) and key != 'LLM_API_KEY':
             setattr(app_config, key, value)
 
 

@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 REM ============================================================
 REM Nara Clipper - FULL MODE (GPU)
-REM Requires: CUDA GPU, Whisper local, Pyannote, YOLO
+REM Requires: CUDA GPU, Whisper local, YOLO
 REM ============================================================
 
 echo.
@@ -22,8 +22,15 @@ if not exist "venv\Scripts\activate.bat" (
 REM Activate virtual environment
 call venv\Scripts\activate.bat
 
+set "VENV_PYTHON=%~dp0venv\Scripts\python.exe"
+if not exist "%VENV_PYTHON%" (
+    echo [ERROR] venv python not found: %VENV_PYTHON%
+    pause
+    exit /b 1
+)
+
 REM Check if dependencies are installed
-python -c "import whisper; import pyannote.audio; import ultralytics" 2>nul
+"%VENV_PYTHON%" -c "import whisper; import ultralytics" 2>nul
 if %ERRORLEVEL% neq 0 (
     echo.
     echo [WARNING] Full mode dependencies not installed.
@@ -32,10 +39,10 @@ if %ERRORLEVEL% neq 0 (
     if !ERRORLEVEL! equ 1 (
         echo.
         echo [INFO] Installing base dependencies...
-        pip install -r requirements/base.txt
+        "%VENV_PYTHON%" -m pip install -r requirements/base.txt
         echo.
         echo [INFO] Installing full mode dependencies...
-        pip install -r requirements/full.txt
+        "%VENV_PYTHON%" -m pip install -r requirements/full.txt
         echo.
         echo [INFO] Installation complete!
         echo.
@@ -53,7 +60,7 @@ echo [INFO] Mode: FULL (GPU-accelerated)
 echo [INFO] Press Ctrl+C to stop...
 echo.
 
-python app_full.py
+"%VENV_PYTHON%" app_full.py
 
 REM Keep window open if there's an error
 if %ERRORLEVEL% neq 0 (

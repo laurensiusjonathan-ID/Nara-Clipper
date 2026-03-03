@@ -14,7 +14,7 @@
 #   2. venv\Scripts\activate
 #   3. python.exe -m pip install --upgrade pip
 #   4. pip install -r requirements.txt
-#   5. Verify: python -c "from pyannote.audio import Pipeline; print('OK')"
+#   5. Verify: python -c "import whisper; print('OK')"
 #
 # ============================================================
 
@@ -43,15 +43,6 @@ pytorch-lightning==2.1.4
 torchmetrics>=0.11.0,<1.0.0
 
 # ====================
-# PYANNOTE STACK (Speaker Detection)
-# ====================
-# pyannote-audio 3.3.2 requires torchaudio >= 2.2.0
-# Fixed: set_audio_backend deprecation issue
-# Fixed: AudioDecoder error (no torchcodec needed)
-# Source: https://github.com/pyannote/pyannote-audio/releases
-pyannote.audio==3.3.2
-
-# ====================
 # FLASK BACKEND
 # ====================
 flask==3.0.0
@@ -78,13 +69,7 @@ openai-whisper
 ultralytics>=8.0.0,<8.2.0
 
 # ====================
-# HUGGINGFACE & TRANSFORMERS
-# ====================
-huggingface-hub>=0.20.0
-transformers>=4.35.0,<4.40.0
-
-# ====================
-# SPEAKER DETECTION DEPENDENCIES
+# AUDIO/ML RUNTIME DEPENDENCIES
 # ====================
 onnxruntime>=1.16.0
 soundfile>=0.12.1
@@ -132,7 +117,6 @@ Pillow>=10.0.0
 # ============================================================
 # python -c "import torch; print('PyTorch:', torch.__version__)"
 # python -c "print('CUDA:', __import__('torch').cuda.is_available())"
-# python -c "from pyannote.audio import Pipeline; print('Pyannote OK!')"
 # python -c "import whisper; print('Whisper OK!')"
 # python -c "from ultralytics import YOLO; print('YOLO OK!')"
 # ============================================================

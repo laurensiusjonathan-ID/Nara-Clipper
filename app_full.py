@@ -1,12 +1,11 @@
 """
 Nara Clipper - Full Mode Entry Point
-GPU-required, local AI models (Whisper, Pyannote, YOLO)
+GPU-required local AI models (Whisper, YOLO)
 
 Usage:
     python app_full.py
 
 This entry point uses GPU-dependent services from full/ module.
-For API-first, no-GPU mode, use app_lite.py instead (coming soon).
 """
 
 import sys
@@ -47,11 +46,6 @@ def verify_full_mode_dependencies():
         import whisper
     except ImportError:
         missing.append("openai-whisper")
-
-    try:
-        from pyannote.audio import Pipeline
-    except ImportError:
-        missing.append("pyannote.audio")
 
     try:
         from ultralytics import YOLO

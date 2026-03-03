@@ -930,24 +930,7 @@
                             </div>
                         </div>
 
-                        <div class="settings-card">
-                            <div class="card-header">
-                                <h3 class="card-title">External Services</h3>
-                                <span class="card-badge badge-optional">Optional</span>
-                            </div>
-                            <div class="card-body">
-                                <div class="setting-row single">
-                                    <div class="setting-item">
-                                        <label class="setting-label">
-                                            <span class="setting-label-icon">🤗</span>
-                                            HuggingFace Token
-                                        </label>
-                                        <input type="password" id="huggingfaceToken" name="HUGGINGFACE_TOKEN" class="setting-input" placeholder="Enter your HuggingFace token">
-                                        <span class="setting-hint">Required for speaker diarization (Pyannote)</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+
                     </section>
 
                     <!-- AI MODELS SECTION -->
@@ -1304,53 +1287,7 @@
                                             <div class="toggle-desc">Follow active speaker</div>
                                         </div>
                                     </label>
-                                    <label class="toggle-card" onclick="toggleCard(this)">
-                                        <input type="checkbox" id="speakerDetection" name="SPEAKER_DETECTION_ENABLED">
-                                        <span class="toggle-switch"></span>
-                                        <div class="toggle-info">
-                                            <div class="toggle-name">Speaker Diarization</div>
-                                            <div class="toggle-desc">Identify different speakers</div>
-                                        </div>
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
 
-                        <div class="settings-card">
-                            <div class="card-header">
-                                <h3 class="card-title">Speaker Settings</h3>
-                            </div>
-                            <div class="card-body">
-                                <div class="setting-row">
-                                    <div class="setting-item">
-                                        <label class="setting-label">Max Speakers</label>
-                                        <select id="maxSpeakers" name="MAX_SPEAKERS" class="setting-select">
-                                            <option value="1">1 (Monologue)</option>
-                                            <option value="2">2 (Interview)</option>
-                                            <option value="3">3 (Panel)</option>
-                                            <option value="4">4 (Group)</option>
-                                            <option value="5">5+</option>
-                                        </select>
-                                        <span class="setting-hint">Expected number of speakers</span>
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <div class="setting-item">
-                                        <label class="setting-label">Min Speak Duration</label>
-                                        <div class="range-wrapper">
-                                            <input type="range" id="minSpeakDuration" name="MIN_SPEAK_DURATION" class="range-input" min="0.5" max="3.0" value="1.5" step="0.5" oninput="updateRangeValue(this)">
-                                            <span class="range-value" id="minSpeakDurationValue">1.5s</span>
-                                        </div>
-                                        <span class="setting-hint">Minimum time before switching</span>
-                                    </div>
-                                    <div class="setting-item">
-                                        <label class="setting-label">Pan Duration</label>
-                                        <div class="range-wrapper">
-                                            <input type="range" id="panDuration" name="PAN_DURATION" class="range-input" min="0.1" max="1.0" value="0.3" step="0.1" oninput="updateRangeValue(this)">
-                                            <span class="range-value" id="panDurationValue">0.3s</span>
-                                        </div>
-                                        <span class="setting-hint">Smooth pan transition</span>
-                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1476,7 +1413,6 @@
                 // API Keys
                 setFieldValue('llmApiProvider', settings.LLM_API_PROVIDER || 'vibede');
                 setFieldValue('llmApiKey', settings.LLM_API_KEY || '');
-                setFieldValue('huggingfaceToken', settings.HUGGINGFACE_TOKEN || '');
                 updateProviderUI();
 
                 // Dropdowns
@@ -1488,7 +1424,6 @@
                 setFieldValue('hookTextStyle', settings.HOOK_TEXT_STYLE || 'viral_pop');
                 setFieldValue('aiClipMinCount', settings.AI_CLIP_MIN_COUNT);
                 setFieldValue('aiClipMaxCount', settings.AI_CLIP_MAX_COUNT);
-                setFieldValue('maxSpeakers', settings.MAX_SPEAKERS);
                 setFieldValue('serverPort', settings.PORT);
 
                 // TTS Voice
@@ -1510,7 +1445,6 @@
                 setToggle('reframingEnabled', settings.REFRAMING_ENABLED);
                 setToggle('faceCentering', settings.FACE_CENTERING);
                 setToggle('speakerAwareCentering', settings.SPEAKER_AWARE_CENTERING);
-                setToggle('speakerDetection', settings.SPEAKER_DETECTION_ENABLED);
                 setToggle('debugMode', settings.DEBUG);
 
                 // Range sliders
@@ -1520,8 +1454,6 @@
                 setRangeValue('aiClipMaxDuration', settings.AI_CLIP_MAX_DURATION);
                 setRangeValue('aiClipTargetRatio', settings.AI_CLIP_TARGET_RATIO);
                 setRangeValue('viralScoreThreshold', settings.VIRAL_SCORE_THRESHOLD);
-                setRangeValue('minSpeakDuration', settings.MIN_SPEAK_DURATION);
-                setRangeValue('panDuration', settings.PAN_DURATION);
 
             } catch (error) {
                 console.error('Error loading settings:', error);
@@ -1592,7 +1524,6 @@
 
             settings.LLM_API_PROVIDER = formData.get('LLM_API_PROVIDER');
             settings.LLM_API_KEY = formData.get('LLM_API_KEY') || '';
-            settings.HUGGINGFACE_TOKEN = formData.get('HUGGINGFACE_TOKEN') || '';
 
             settings.LLM_MODEL = formData.get('LLM_MODEL');
             settings.WHISPER_MODEL = formData.get('WHISPER_MODEL');
@@ -1602,7 +1533,6 @@
             settings.HOOK_TEXT_STYLE = formData.get('HOOK_TEXT_STYLE');
             settings.AI_CLIP_MIN_COUNT = parseInt(formData.get('AI_CLIP_MIN_COUNT'));
             settings.AI_CLIP_MAX_COUNT = parseInt(formData.get('AI_CLIP_MAX_COUNT'));
-            settings.MAX_SPEAKERS = parseInt(formData.get('MAX_SPEAKERS'));
             settings.PORT = parseInt(formData.get('PORT'));
 
             settings.TTS_VOICE_SELECTION = {
@@ -1621,7 +1551,6 @@
             settings.REFRAMING_ENABLED = formData.get('REFRAMING_ENABLED') === 'on';
             settings.FACE_CENTERING = formData.get('FACE_CENTERING') === 'on';
             settings.SPEAKER_AWARE_CENTERING = formData.get('SPEAKER_AWARE_CENTERING') === 'on';
-            settings.SPEAKER_DETECTION_ENABLED = formData.get('SPEAKER_DETECTION_ENABLED') === 'on';
             settings.DEBUG = formData.get('DEBUG') === 'on';
 
             settings.MIN_CLIP_DURATION = parseInt(formData.get('MIN_CLIP_DURATION'));
@@ -1630,8 +1559,6 @@
             settings.AI_CLIP_MAX_DURATION = parseInt(formData.get('AI_CLIP_MAX_DURATION'));
             settings.AI_CLIP_TARGET_RATIO = parseInt(formData.get('AI_CLIP_TARGET_RATIO'));
             settings.VIRAL_SCORE_THRESHOLD = parseInt(formData.get('VIRAL_SCORE_THRESHOLD'));
-            settings.MIN_SPEAK_DURATION = parseFloat(formData.get('MIN_SPEAK_DURATION'));
-            settings.PAN_DURATION = parseFloat(formData.get('PAN_DURATION'));
 
             try {
                 const response = await fetch('/api/settings', {

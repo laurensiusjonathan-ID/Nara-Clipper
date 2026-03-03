@@ -44,7 +44,7 @@ Panduan lengkap untuk install dan menggunakan Video Clipper dari nol sampai siap
 
 ## ✅ Pre-Installation Checklist
 
-Sebelum mulai, pastikan Laure punya akses untuk install software berikut:
+Sebelum mulai, pastikan Anda punya akses untuk install software berikut:
 
 - [ ] Python 3.9 atau lebih baru
 - [ ] FFmpeg
@@ -152,10 +152,10 @@ ffmpeg -version
 #### Option A: Using Git (Recommended)
 ```bash
 # Navigate ke folder project
-cd "D:\__ 01 Vibe coding\00 PROJECT"
+cd "path/to/projects"
 
 # Clone (jika dari GitHub) atau sudah ada
-# Project sudah ada di: "D:\__ 01 Vibe coding\00 PROJECT\Nara Clipper"
+# Project path contoh: "path/to/Nara Clipper"
 ```
 
 #### Option B: Manual Download
@@ -167,7 +167,7 @@ Jika files sudah ada, skip step ini.
 
 ```bash
 # Navigate ke project directory
-cd "D:\__ 01 Vibe coding\00 PROJECT\Nara Clipper"
+cd "path/to/Nara Clipper"
 
 # Create virtual environment
 python -m venv venv
@@ -352,7 +352,7 @@ Setiap kali mau jalankan aplikasi, activate venv dulu:
 
 Windows:
 ```bash
-cd "D:\__ 01 Vibe coding\00 PROJECT\Nara Clipper"
+cd "path/to/Nara Clipper"
 venv\Scripts\activate
 ```
 
@@ -765,7 +765,7 @@ Print this dan check satu per satu:
 
 ---
 
-**🎉 Selamat! Laure sekarang siap menggunakan Video Clipper!**
+Selamat, environment siap untuk menjalankan Nara Clipper.
 
 Test dengan video pendek (5-10 min) dulu untuk verify semua working.
 
@@ -773,4 +773,4 @@ Test dengan video pendek (5-10 min) dulu untuk verify semua working.
 
 **Last Updated:** January 7, 2026
 **Version:** 1.0.0
-**Built by:** BMad Master 🧙
+**Maintainer:** Nara Clipper contributors

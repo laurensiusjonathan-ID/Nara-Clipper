@@ -24,7 +24,6 @@ from core.job_manager import create_job, get_job_dir, update_job_metadata
 from core import job_manager  # Import module for other functions
 from full.transcribe_local import TranscribeService
 from full.face_detector_yolo import FaceDetector
-from full.speaker_detector import SpeakerDetector
 from full.clip_generator import ClipGeneratorService
 from core.clip_extractor import ClipExtractor
 from core.reframer import VideoReframer
@@ -48,7 +47,7 @@ from core.batch_manager import batch_manager
 app = Flask(__name__)
 CORS(app)
 
-# App mode indicator (set by app_full.py or app_lite.py)
+# App mode indicator (set by app_full.py)
 APP_MODE = os.environ.get('NARA_MODE', 'full')
 
 @app.context_processor
@@ -65,7 +64,6 @@ jobs: Dict[str, Dict] = {}
 # Initialize services (lazy loading)
 transcribe_service = TranscribeService()
 face_detector = FaceDetector()
-speaker_detector = SpeakerDetector()
 clip_generator = ClipGeneratorService()
 clip_extractor = ClipExtractor()
 clip_scorer = ClipScorer()
@@ -347,11 +345,6 @@ def upload_video():
 
         # Get per-video settings
         language = request.form.get('language', config.WHISPER_LANGUAGE)
-        speakers = request.form.get('speakers', config.MAX_SPEAKERS)
-        try:
-            speakers = int(speakers)
-        except (ValueError, TypeError):
-            speakers = config.MAX_SPEAKERS
 
         # Create job
         jobs[job_id] = {
@@ -368,12 +361,10 @@ def upload_video():
             metadata_updates['source_channel'] = source_channel
         if language:
             metadata_updates['whisper_language'] = language
-        if speakers:
-            metadata_updates['max_speakers'] = speakers
 
         if metadata_updates:
             job_manager.update_job_metadata(job_id, metadata_updates)
-            logger.info(f"Job settings - language: {language}, speakers: {speakers}, source: {source_channel}")
+            logger.info(f"Job settings - language: {language}, source: {source_channel}")
 
         # Start processing in background
         thread = threading.Thread(target=process_video, args=(job_id, video_path))
@@ -395,8 +386,7 @@ def download_video():
     Request JSON:
         {
             "url": "https://youtube.com/...",
-            "language": "en",
-            "speakers": 2
+            "language": "en"
         }
 
     Returns:
@@ -416,11 +406,6 @@ def download_video():
 
         # Get per-video settings
         language = data.get('language', config.WHISPER_LANGUAGE)
-        speakers = data.get('speakers', config.MAX_SPEAKERS)
-        try:
-            speakers = int(speakers)
-        except (ValueError, TypeError):
-            speakers = config.MAX_SPEAKERS
 
         # Get video info first (for channel/title in job ID)
         video_info = downloader.get_video_info(url)
@@ -444,11 +429,10 @@ def download_video():
         # Save per-video settings and source info to job metadata
         job_manager.update_job_metadata(job_id, {
             'whisper_language': language,
-            'max_speakers': speakers,
             'source_channel': source_channel,
             'video_title': video_title
         })
-        logger.info(f"Job settings - language: {language}, speakers: {speakers}")
+        logger.info(f"Job settings - language: {language}")
 
         # Download thumbnail to job folder
         thumbnail_url = video_info.get('thumbnail', '')
@@ -620,7 +604,7 @@ def batch_progress(job_id: str):
     metadata_path = os.path.join(job_dir, 'metadata.json')
     
     if os.path.exists(metadata_path):
-        from utils import load_json
+        from core.utils import load_json
         metadata = load_json(metadata_path)
         
         # Merge in-memory job data with metadata
@@ -1399,7 +1383,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
                         # Use lip sync fallback
                         logger.info(f"Clip {clip_id}: Using lip sync for speaker detection...")
                         try:
-                            from lite.active_speaker import ActiveSpeakerDetector
+                            from full.active_speaker import ActiveSpeakerDetector
                             active_detector = ActiveSpeakerDetector()
 
                             # Get speech regions from transcript for this clip
@@ -1528,7 +1512,7 @@ def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None)
 
         # Save updated clips metadata
         if step == 'all':
-            final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
+            final_clips = build_final_clip_metadata(clips, speaker_data)
 
             # Sort clips by quality_score DESC and assign final_clip_id
             sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
@@ -1924,7 +1908,7 @@ def process_clip_with_dynamic_crop(
             # Use lip sync fallback
             logger.info(f"Clip {clip_id}: Using lip sync for speaker detection...")
             try:
-                from lite.active_speaker import ActiveSpeakerDetector
+                from full.active_speaker import ActiveSpeakerDetector
                 active_detector = ActiveSpeakerDetector()
 
                 # Get speech regions from transcript for this clip
@@ -2319,7 +2303,6 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
     job_metadata = job_manager.get_job_metadata(job_id)
     source_channel = job_metadata.get('source_channel', jobs.get(job_id, {}).get('source_channel', ''))
     whisper_language = job_metadata.get('whisper_language')
-    max_speakers = job_metadata.get('max_speakers')
 
     from datetime import datetime
     started_at = datetime.now(timezone.utc)
@@ -2347,10 +2330,8 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
             job_dir=job_dir,
             transcribe_service=transcribe_service,
             face_detector=face_detector,
-            speaker_detector=speaker_detector,
             update_status_fn=lambda jid, status, prog, msg: update_progress(jid, 'TRANSCRIBING', prog, started_at, msg),
-            whisper_language=whisper_language,
-            max_speakers=max_speakers
+            whisper_language=whisper_language
         )
 
         save_json(os.path.join(job_dir, 'transcript.json'), transcript_data)
@@ -2474,7 +2455,7 @@ def process_video_batch(job_id: str, video_path: str, gpu_lock_callback=None):
             update_progress(job_id, 'COMPOSING', 90, started_at, 'Finalizing clips...')
 
             # Build final metadata
-            final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
+            final_clips = build_final_clip_metadata(clips, speaker_data)
 
             # Sort clips by quality_score DESC and assign final_clip_id
             sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
@@ -2587,7 +2568,6 @@ def process_video(job_id: str, video_path: str):
         job_metadata = job_manager.get_job_metadata(job_id)
         source_channel = job_metadata.get('source_channel', '')
         whisper_language = job_metadata.get('whisper_language')
-        max_speakers = job_metadata.get('max_speakers')
 
         # Phase 1: TRANSCRIBING (Parallel Data Gathering)
         job_manager.transition_job_state(job_id, 'TRANSCRIBING')
@@ -2595,10 +2575,9 @@ def process_video(job_id: str, video_path: str):
 
         transcript_data, face_data, speaker_data = run_parallel_analysis(
             job_id, video_path, job_dir,
-            transcribe_service, face_detector, speaker_detector,
+            transcribe_service, face_detector,
             lambda jid, status, prog, msg: update_progress(jid, 'TRANSCRIBING', prog, started_at, msg),
-            whisper_language=whisper_language,
-            max_speakers=max_speakers
+            whisper_language=whisper_language
         )
 
         update_progress(job_id, 'TRANSCRIBING', 100, started_at)
@@ -2678,7 +2657,7 @@ def process_video(job_id: str, video_path: str):
         update_progress(job_id, 'COMPOSING', 90, started_at, 'Finalizing clips...')
 
         # Phase 5: Metadata Assembly
-        final_clips = build_final_clip_metadata(clips, speaker_data, speaker_detector)
+        final_clips = build_final_clip_metadata(clips, speaker_data)
 
         # Sort clips by quality_score DESC and assign final_clip_id
         sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)

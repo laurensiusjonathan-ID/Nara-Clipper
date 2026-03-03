@@ -905,7 +905,7 @@ class SpeakerFaceMatcher:
         Returns:
             (x, y, width, height) or None if not available
         """
-        from services.face_detector import FaceDetector
+        from full.face_detector_yolo import FaceDetector
 
         # Sample from middle of scene for most stable detection
         mid_time = (scene["start_time"] + scene["end_time"]) / 2
