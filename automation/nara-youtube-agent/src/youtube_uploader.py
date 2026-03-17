@@ -60,8 +60,17 @@ class YouTubeUploader:
         title: str,
         description: str,
         privacy_status: str = "private",
+        publish_at: str | None = None,
     ) -> str:
         service = self._build_service(upload_profile)
+
+        status = {
+            "privacyStatus": privacy_status,
+            "selfDeclaredMadeForKids": False,
+        }
+        if publish_at:
+            status["privacyStatus"] = "private"
+            status["publishAt"] = publish_at
 
         body = {
             "snippet": {
@@ -69,10 +78,7 @@ class YouTubeUploader:
                 "description": description[:5000],
                 "categoryId": "22",
             },
-            "status": {
-                "privacyStatus": privacy_status,
-                "selfDeclaredMadeForKids": False,
-            },
+            "status": status,
         }
 
         request = service.videos().insert(

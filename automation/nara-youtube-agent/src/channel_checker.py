@@ -13,6 +13,10 @@ def _build_feed_url(channel_id: str) -> str:
     return f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
 
 
+def _is_shorts_link(video_url: str | None) -> bool:
+    return "/shorts/" in (video_url or "").lower()
+
+
 def fetch_new_videos_for_source(
     source_channel_id: str,
     source_channel_label: str,
@@ -24,11 +28,14 @@ def fetch_new_videos_for_source(
 
     for entry in parsed.entries:
         video_id = getattr(entry, "yt_videoid", None)
-        link = getattr(entry, "link", "")
+        link = getattr(entry, "link", "") or ""
         title = getattr(entry, "title", "Untitled")
         published_raw = getattr(entry, "published", None)
 
         if not video_id or not published_raw:
+            continue
+
+        if _is_shorts_link(link):
             continue
 
         published_at = dt_parser.isoparse(published_raw)

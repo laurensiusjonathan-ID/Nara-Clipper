@@ -40,9 +40,53 @@
         <div id="historyList" class="history-list" style="display: none;">
             <!-- Jobs will be rendered here -->
         </div>
+
+        <div id="bulkActionBar" class="bulk-action-bar" style="display: none;">
+            <span id="selectedCountText">Selected 0</span>
+            <div class="bulk-action-buttons">
+                <button id="bulkUploadBtn" class="btn btn-primary" type="button" disabled>Upload Selected</button>
+                <button id="clearSelectionBtn" class="btn" type="button">Clear</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="uploadModal" class="modal-overlay" style="display: none;">
+        <div class="modal-content upload-modal-content" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+            <div class="modal-header">
+                <h2 id="uploadModalTitle">Review Upload</h2>
+                <button class="btn-icon" type="button" onclick="closeUploadModal()" aria-label="Close upload modal">x</button>
+            </div>
+            <p id="uploadModalMeta" class="modal-meta"></p>
+            <div class="modal-toolbar">
+                <button class="btn" type="button" onclick="setAllDraftSelections(true)">Select All Clips</button>
+                <button class="btn" type="button" onclick="setAllDraftSelections(false)">Clear Clip Selection</button>
+                <button class="btn" type="button" onclick="applyScheduleTemplate(false)">Apply 08:00 / 12:00 / 20:00</button>
+                <button class="btn" type="button" onclick="applyScheduleTemplate(true)">Start From Tomorrow</button>
+            </div>
+            <div id="uploadModalBody" class="upload-modal-body"></div>
+            <div id="uploadModalResult" class="upload-modal-result" style="display: none;"></div>
+            <div class="modal-footer">
+                <button class="btn" type="button" onclick="closeUploadModal()">Cancel</button>
+                <button id="submitUploadBtn" class="btn btn-primary" type="button" onclick="submitUploadDraft()">Submit Upload</button>
+            </div>
+        </div>
     </div>
 
     <script>
+        let historyJobs = [];
+        const selectedJobIds = new Set();
+        let uploadDraftItems = [];
+        const SCHEDULE_SLOT_HOURS = [8, 12, 20];
+
+        function escapeHtml(value) {
+            return String(value || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // Format duration (seconds to human readable)
         function formatDuration(seconds) {
             if (!seconds) return '-';
@@ -90,6 +134,120 @@
             }
         }
 
+        function toLocalDatetimeInputValue(date) {
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+        }
+
+        function draftKey(item) {
+            return `${item.job_id}::${item.clip_id}`;
+        }
+
+        function countSelectedDraftItems() {
+            return uploadDraftItems.filter((item) => item.selected).length;
+        }
+
+        function updateUploadModalMeta() {
+            const meta = document.getElementById('uploadModalMeta');
+            const submitBtn = document.getElementById('submitUploadBtn');
+            const total = uploadDraftItems.length;
+            const selected = countSelectedDraftItems();
+            const timezone = uploadDraftItems[0]?.profile_timezone || '-';
+
+            meta.textContent = `${selected}/${total} clips selected · Timezone: ${timezone}`;
+            submitBtn.disabled = selected === 0;
+        }
+
+        function buildSlotScheduleValues(count, startTomorrow) {
+            const values = [];
+            const now = new Date();
+            now.setSeconds(0, 0);
+
+            const minAllowed = new Date(now);
+            minAllowed.setMinutes(minAllowed.getMinutes() + 5);
+
+            const dayCursor = new Date(now);
+            dayCursor.setHours(0, 0, 0, 0);
+            if (startTomorrow) {
+                dayCursor.setDate(dayCursor.getDate() + 1);
+            }
+
+            while (values.length < count) {
+                for (const hour of SCHEDULE_SLOT_HOURS) {
+                    const slot = new Date(dayCursor);
+                    slot.setHours(hour, 0, 0, 0);
+                    if (slot <= minAllowed) {
+                        continue;
+                    }
+                    values.push(toLocalDatetimeInputValue(slot));
+                    if (values.length >= count) {
+                        break;
+                    }
+                }
+                dayCursor.setDate(dayCursor.getDate() + 1);
+            }
+
+            return values;
+        }
+
+        function applyScheduleTemplate(startTomorrow) {
+            const selectedItems = uploadDraftItems.filter((item) => item.selected);
+            if (selectedItems.length === 0) {
+                return;
+            }
+
+            const slotValues = buildSlotScheduleValues(selectedItems.length, startTomorrow);
+            selectedItems.forEach((item, index) => {
+                item.publish_at = slotValues[index] || '';
+                const row = document.querySelector(`#uploadModalBody .upload-item[data-key="${draftKey(item)}"]`);
+                const input = row?.querySelector('[data-field="publish_at"]');
+                if (input) {
+                    input.value = item.publish_at;
+                }
+            });
+        }
+
+        function setAllDraftSelections(checked) {
+            uploadDraftItems.forEach((item) => {
+                item.selected = checked;
+            });
+            renderUploadDraftRows();
+            updateUploadModalMeta();
+            if (checked) {
+                applyScheduleTemplate(false);
+            }
+        }
+
+        function updateBulkActionBar() {
+            const bar = document.getElementById('bulkActionBar');
+            const countText = document.getElementById('selectedCountText');
+            const bulkBtn = document.getElementById('bulkUploadBtn');
+            const count = selectedJobIds.size;
+
+            if (historyJobs.length === 0) {
+                bar.style.display = 'none';
+                return;
+            }
+
+            bar.style.display = 'flex';
+            countText.textContent = `Selected ${count}`;
+            bulkBtn.disabled = count === 0;
+        }
+
+        function clearSelection() {
+            selectedJobIds.clear();
+            renderHistory();
+        }
+
+        function toggleJobSelection(jobId, checked) {
+            if (checked) {
+                selectedJobIds.add(jobId);
+            } else {
+                selectedJobIds.delete(jobId);
+            }
+            updateBulkActionBar();
+        }
+
         // Render job card
         function renderJobCard(job) {
             const title = job.video_title || 'Unknown';
@@ -104,8 +262,18 @@
                    <div class="job-thumbnail-placeholder" style="display:none;">🎬</div>`
                 : `<div class="job-thumbnail-placeholder">🎬</div>`;
 
+            const isSelected = selectedJobIds.has(job.job_id);
+
             return `
                 <div class="job-card" onclick="openFolder('${job.job_id}')">
+                    <div class="job-select" onclick="event.stopPropagation();">
+                        <input
+                            type="checkbox"
+                            ${isSelected ? 'checked' : ''}
+                            aria-label="Select ${escapeHtml(title)}"
+                            onchange="toggleJobSelection('${job.job_id}', this.checked)"
+                        >
+                    </div>
                     <div class="job-thumbnail">
                         ${thumbnailHtml}
                         <div class="job-badge">${clipsCount} clips</div>
@@ -122,9 +290,191 @@
                         <button class="btn-icon" onclick="event.stopPropagation(); openFolder('${job.job_id}')" title="Open folder">
                             📂
                         </button>
+                        <button class="btn-icon" onclick="event.stopPropagation(); openUploadModal([{ job_id: '${job.job_id}' }], { defaultSelected: true })" title="Upload clips">
+                            ⬆
+                        </button>
                     </div>
                 </div>
             `;
+        }
+
+        function renderHistory() {
+            const historyList = document.getElementById('historyList');
+            historyList.innerHTML = historyJobs.map(renderJobCard).join('');
+            updateBulkActionBar();
+        }
+
+        async function openUploadModal(items, options = {}) {
+            const modal = document.getElementById('uploadModal');
+            const body = document.getElementById('uploadModalBody');
+            const result = document.getElementById('uploadModalResult');
+            const defaultSelected = options.defaultSelected !== false;
+
+            result.style.display = 'none';
+            result.innerHTML = '';
+            body.innerHTML = '<p>Preparing clips...</p>';
+            document.getElementById('uploadModalMeta').textContent = '';
+            modal.style.display = 'flex';
+
+            try {
+                const response = await fetch('/api/history/upload/prepare', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ items })
+                });
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || 'Failed to prepare upload items');
+                }
+
+                uploadDraftItems = (data.items || []).map((item) => ({
+                    ...item,
+                    selected: defaultSelected,
+                    publish_at: ''
+                }));
+
+                if (uploadDraftItems.length === 0) {
+                    body.innerHTML = '<p>No completed clips found for upload.</p>';
+                    return;
+                }
+
+                renderUploadDraftRows();
+                updateUploadModalMeta();
+                if (countSelectedDraftItems() > 0) {
+                    applyScheduleTemplate(false);
+                }
+            } catch (error) {
+                body.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
+            }
+        }
+
+        function closeUploadModal() {
+            document.getElementById('uploadModal').style.display = 'none';
+            uploadDraftItems = [];
+        }
+
+        function toggleDraftSelection(key, checked) {
+            const target = uploadDraftItems.find(item => draftKey(item) === key);
+            if (!target) return;
+            target.selected = checked;
+            updateUploadModalMeta();
+        }
+
+        function renderUploadDraftRows() {
+            const body = document.getElementById('uploadModalBody');
+            body.innerHTML = uploadDraftItems.map((item) => {
+                const key = draftKey(item);
+                const hashtagsValue = Array.isArray(item.hashtags) ? item.hashtags.join(' ') : '';
+
+                return `
+                    <div class="upload-item" data-key="${key}">
+                        <div class="upload-item-head">
+                            <label>
+                                <input type="checkbox" ${item.selected ? 'checked' : ''} onchange="toggleDraftSelection('${key}', this.checked)">
+                                Clip ${item.clip_id} · Score ${item.score}
+                            </label>
+                            <span class="upload-item-channel">${escapeHtml(item.source_channel || '')}</span>
+                        </div>
+                        <div class="upload-item-fields">
+                            <label>Title
+                                <input type="text" data-field="title" value="${escapeHtml(item.title)}" maxlength="100">
+                            </label>
+                            <label>Description
+                                <textarea data-field="description" rows="3" maxlength="5000">${escapeHtml(item.description)}</textarea>
+                            </label>
+                            <label>Hashtags
+                                <input type="text" data-field="hashtags" value="${escapeHtml(hashtagsValue)}" placeholder="#tag1 #tag2">
+                            </label>
+                            <label>Publish At (${escapeHtml(item.profile_timezone || '-')})
+                                <input type="datetime-local" data-field="publish_at" value="${escapeHtml(item.publish_at)}">
+                            </label>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function collectDraftSubmitItems() {
+            const rows = Array.from(document.querySelectorAll('#uploadModalBody .upload-item'));
+            const submitItems = [];
+
+            rows.forEach((row) => {
+                const key = row.getAttribute('data-key');
+                const source = uploadDraftItems.find(item => draftKey(item) === key);
+                if (!source || !source.selected) return;
+
+                const title = row.querySelector('[data-field="title"]').value;
+                const description = row.querySelector('[data-field="description"]').value;
+                const hashtags = row.querySelector('[data-field="hashtags"]').value;
+                const publishAt = row.querySelector('[data-field="publish_at"]').value;
+
+                submitItems.push({
+                    job_id: source.job_id,
+                    clip_id: source.clip_id,
+                    title,
+                    description,
+                    hashtags,
+                    publish_at: publishAt
+                });
+            });
+
+            return submitItems;
+        }
+
+        async function submitUploadDraft() {
+            const submitBtn = document.getElementById('submitUploadBtn');
+            const result = document.getElementById('uploadModalResult');
+            const submitItems = collectDraftSubmitItems();
+
+            if (submitItems.length === 0) {
+                alert('Select at least one clip to upload.');
+                return;
+            }
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Submitting...';
+            result.style.display = 'none';
+            result.innerHTML = '';
+
+            try {
+                const response = await fetch('/api/history/upload/submit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ items: submitItems })
+                });
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || 'Failed to submit uploads');
+                }
+
+                const summary = data.summary || {};
+                const rows = (data.results || []).map((row) =>
+                    `<li><strong>${escapeHtml(row.job_id)} / clip ${escapeHtml(row.clip_id)}</strong> - ${escapeHtml(row.status)} - ${escapeHtml(row.message || '')}</li>`
+                ).join('');
+
+                result.innerHTML = `
+                    <p>Scheduled: ${summary.scheduled || 0} · Failed: ${summary.failed || 0} · Skipped: ${summary.skipped || 0}</p>
+                    <ul>${rows}</ul>
+                `;
+                result.style.display = 'block';
+            } catch (error) {
+                result.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
+                result.style.display = 'block';
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Submit Upload';
+            }
+        }
+
+        async function openBulkUploadModal() {
+            const items = Array.from(selectedJobIds).map((jobId) => ({ job_id: jobId }));
+            if (items.length === 0) {
+                alert('Select at least one history item first.');
+                return;
+            }
+            await openUploadModal(items, { defaultSelected: false });
         }
 
         // Load history
@@ -141,17 +491,22 @@
 
                 if (jobs.length === 0) {
                     emptyState.style.display = 'block';
+                    updateBulkActionBar();
                     return;
                 }
 
+                historyJobs = jobs;
                 historyList.style.display = 'block';
-                historyList.innerHTML = jobs.map(renderJobCard).join('');
+                renderHistory();
 
             } catch (error) {
                 console.error('Failed to load history:', error);
                 loadingState.innerHTML = '<p class="error">Failed to load history</p>';
             }
         }
+
+        document.getElementById('bulkUploadBtn').addEventListener('click', openBulkUploadModal);
+        document.getElementById('clearSelectionBtn').addEventListener('click', clearSelection);
 
         // Load history on page load
         loadHistory();
