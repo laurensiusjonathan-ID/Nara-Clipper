@@ -334,21 +334,29 @@ LLM_SCORE_THRESHOLD = 5                   # Min LLM score to include (1-10 scale
 
 # LLM API Settings (VibeDev API - OpenAI compatible)
 # Models: gemini-3-flash-preview, gemini-3-pro-preview, gemini-2.5-flash, claude-sonnet-4-5
-LLM_API_PROVIDER = "clipoxy"  # Options: "vibede", "clipoxy", "zai"
+LLM_API_PROVIDER = "vibede"  # Options: "vibede", "clipoxy", "zai"
 
 # API Provider configurations
 LLM_API_PROVIDERS = {
     "vibede": {
         "name": "VibeDev API",
-        "url": "https://api.vibe-dev.web.id/v1/chat/completions",
+        "url": "https://codex.zumy.dev/v1/chat/completions",
         "requires_key": True,
         "description": "Cloud API (requires API key)",
-        "default_model": "gemini-3-pro-preview",
+        "default_model": "gpt-5.4",
         "available_models": [
-            "gemini-3-flash-preview",
-            "gemini-3-pro-preview",
-            "gemini-2.5-flash",
-            "claude-sonnet-4-5"
+            "gpt-5.4",
+            "gpt-5.3-codex-spark",
+            "gpt-5.3-codex",
+            "gpt-5.2-codex",
+            "gpt-5.2",
+            "gpt-5.1-codex-max",
+            "gpt-5.1-codex-mini",
+            "gpt-5.1-codex",
+            "gpt-5.1",
+            "gpt-5-codex-mini",
+            "gpt-5-codex",
+            "gpt-5"
         ],
     },
     "clipoxy": {
