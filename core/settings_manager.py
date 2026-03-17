@@ -8,7 +8,7 @@ USER_CONFIG_PATH = os.path.join(BASE_DIR, 'user_config.json')
 DEFAULT_SETTINGS = {
     'LLM_API_PROVIDER': 'vibede',
     'LLM_API_KEY': '',
-    'LLM_MODEL': 'gpt-5.2',
+    'LLM_MODEL': 'gpt-5.4',
     'WHISPER_MODEL': 'medium',
     'WHISPER_LANGUAGE': 'id',
     'REFRAME_MODE': 'crop',

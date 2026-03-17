@@ -413,7 +413,7 @@ TRANSKRIP:
 
         full_text = "\n".join(lines)
 
-        # Limit to 80K chars (~20K tokens) - safe for Gemini Flash 1M limit
+        # Limit transcript size to reduce upstream load and 5xx risk
         if len(full_text) > 80000:
             logger.warning(f"Transcript {len(full_text)} chars, truncating to 80K")
             full_text = full_text[:80000] + "\n...[truncated]"
@@ -427,23 +427,41 @@ TRANSKRIP:
         Returns:
             tuple: (response_content, total_tokens_used)
         """
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}"
-        }
+        provider = config.LLM_API_PROVIDERS.get(config.LLM_API_PROVIDER, {})
+        request_format = provider.get("format", "openai")
 
         # Estimate input tokens (rough estimate: ~4 chars per token)
         estimated_input_tokens = (len(system_prompt) + len(user_prompt)) // 4
 
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            "max_tokens": 4096,
-            "temperature": 0.3  # Lower for consistent output
-        }
+        if request_format == "anthropic":
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": self.api_key,
+                "anthropic-version": "2023-06-01",
+            }
+            payload = {
+                "model": self.model,
+                "system": system_prompt,
+                "messages": [
+                    {"role": "user", "content": user_prompt}
+                ],
+                "max_tokens": 80000,
+                "temperature": 0.3,
+            }
+        else:
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}"
+            }
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "max_tokens": 80000,
+                "temperature": 0.3  # Lower for consistent output
+            }
 
         try:
             response = requests.post(
