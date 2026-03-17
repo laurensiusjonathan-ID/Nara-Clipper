@@ -11,7 +11,7 @@ import uuid
 import os
 import shutil
 import cv2
-from typing import Dict, List
+from typing import Any, Dict, List
 from datetime import datetime, timezone
 
 # Load environment variables BEFORE importing config
@@ -42,6 +42,7 @@ from core.pipeline_helpers import (
     build_final_clip_metadata
 )
 from core.batch_manager import batch_manager
+from core.history_upload_service import prepare_history_upload_items, submit_history_upload_items
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -1194,6 +1195,65 @@ def get_history_job_details(job_id: str):
         return jsonify({'error': 'Job not found'}), 404
 
     return jsonify(details)
+
+
+@app.route('/api/history/upload/prepare', methods=['POST'])
+def prepare_history_upload():
+    """Prepare completed history clips for upload modal prefill."""
+    try:
+        data = request.get_json(silent=True) or {}
+        items = data.get('items')
+
+        if not isinstance(items, list) or not items:
+            return jsonify({'error': 'items must be a non-empty array'}), 400
+
+        normalized: List[Dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                return jsonify({'error': 'each item must be an object'}), 400
+            normalized.append({
+                'job_id': item.get('job_id'),
+                'clip_id': item.get('clip_id'),
+            })
+
+        result = prepare_history_upload_items(normalized)
+        return jsonify(result), 200
+    except Exception as e:
+        logger.exception(f"Failed to prepare history upload: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/history/upload/submit', methods=['POST'])
+def submit_history_upload():
+    """Submit history clips for upload (single/bulk loop per item)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        items = data.get('items')
+
+        if not isinstance(items, list) or not items:
+            return jsonify({'error': 'items must be a non-empty array'}), 400
+
+        normalized: List[Dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                return jsonify({'error': 'each item must be an object'}), 400
+
+            normalized.append(
+                {
+                    'job_id': item.get('job_id'),
+                    'clip_id': item.get('clip_id'),
+                    'title': item.get('title'),
+                    'description': item.get('description'),
+                    'hashtags': item.get('hashtags'),
+                    'publish_at': item.get('publish_at'),
+                }
+            )
+
+        result = submit_history_upload_items(normalized)
+        return jsonify(result), 200
+    except Exception as e:
+        logger.exception(f"Failed to submit history upload: {e}")
+        return jsonify({'error': str(e)}), 500
 
 
 def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None):
