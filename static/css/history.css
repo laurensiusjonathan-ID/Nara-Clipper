@@ -1,5 +1,46 @@
 /* History Page Styles */
 
+.youtube-auth-panel {
+    margin-top: 20px;
+    margin-bottom: 16px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    align-items: center;
+    padding: 14px;
+    background: #fff;
+    border-radius: 10px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+}
+
+.youtube-auth-status {
+    font-weight: 600;
+    color: #333;
+}
+
+.youtube-auth-status.valid {
+    color: #166534;
+}
+
+.youtube-auth-status.expired,
+.youtube-auth-status.invalid,
+.youtube-auth-status.missing,
+.youtube-auth-status.unknown {
+    color: #b91c1c;
+}
+
+.youtube-auth-info {
+    grid-column: 1 / 2;
+    display: grid;
+    gap: 4px;
+    font-size: 13px;
+    color: #444;
+}
+
+#youtubeReconnectBtn {
+    grid-column: 2 / 3;
+}
+
 .history-list {
     display: flex;
     flex-direction: column;
@@ -293,6 +334,15 @@
 
 /* Responsive */
 @media (max-width: 600px) {
+    .youtube-auth-panel {
+        grid-template-columns: 1fr;
+    }
+
+    #youtubeReconnectBtn {
+        grid-column: auto;
+        width: 100%;
+    }
+
     .job-card {
         flex-wrap: wrap;
     }

@@ -36,6 +36,15 @@
             <a href="/" class="btn btn-primary">Start Processing</a>
         </div>
 
+        <section class="youtube-auth-panel" id="youtubeAuthPanel" style="display: none;">
+            <div class="youtube-auth-status" id="youtubeAuthStatusBadge">Checking...</div>
+            <div class="youtube-auth-info">
+                <div><strong>Profile:</strong> <span id="youtubeAuthProfile">-</span></div>
+                <div><strong>Channel:</strong> <span id="youtubeAuthChannel">-</span></div>
+            </div>
+            <button id="youtubeReconnectBtn" class="btn btn-primary" type="button" onclick="reconnectYouTube()">Login / Reconnect YouTube</button>
+        </section>
+
         <!-- History List -->
         <div id="historyList" class="history-list" style="display: none;">
             <!-- Jobs will be rendered here -->
@@ -76,6 +85,7 @@
         let historyJobs = [];
         const selectedJobIds = new Set();
         let uploadDraftItems = [];
+        let youtubeAuthState = null;
         const SCHEDULE_SLOT_HOURS = [8, 12, 20];
 
         function escapeHtml(value) {
@@ -116,6 +126,83 @@
             if (diffDays < 7) return `${diffDays}d ago`;
 
             return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+        }
+
+        function getAuthStatusLabel(tokenStatus) {
+            switch (tokenStatus) {
+                case 'valid':
+                    return 'Connected';
+                case 'expired':
+                    return 'Needs Reconnect (Expired)';
+                case 'missing':
+                    return 'Not Connected';
+                case 'invalid':
+                    return 'Needs Reconnect';
+                default:
+                    return 'Unknown';
+            }
+        }
+
+        function renderYouTubeAuthPanel() {
+            const panel = document.getElementById('youtubeAuthPanel');
+            const badge = document.getElementById('youtubeAuthStatusBadge');
+            const profile = document.getElementById('youtubeAuthProfile');
+            const channel = document.getElementById('youtubeAuthChannel');
+
+            if (!youtubeAuthState) {
+                panel.style.display = 'none';
+                return;
+            }
+
+            panel.style.display = 'grid';
+            badge.textContent = `YouTube Auth: ${getAuthStatusLabel(youtubeAuthState.token_status)}`;
+            badge.className = `youtube-auth-status ${youtubeAuthState.token_status || 'unknown'}`;
+            profile.textContent = youtubeAuthState.profile_label || youtubeAuthState.profile_id || '-';
+            channel.textContent = youtubeAuthState.youtube_channel_name || youtubeAuthState.configured_channel_name || '-';
+        }
+
+        async function loadYouTubeAuthStatus() {
+            try {
+                const response = await fetch('/api/youtube/auth/status');
+                const data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || 'Failed to fetch YouTube auth status');
+                }
+                youtubeAuthState = data;
+            } catch (error) {
+                youtubeAuthState = {
+                    token_status: 'unknown',
+                    profile_label: '-',
+                    configured_channel_name: '-',
+                    youtube_channel_name: null
+                };
+            } finally {
+                renderYouTubeAuthPanel();
+            }
+        }
+
+        async function reconnectYouTube() {
+            const btn = document.getElementById('youtubeReconnectBtn');
+            const originalText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Connecting...';
+            try {
+                const response = await fetch('/api/youtube/auth/reconnect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || 'Failed to reconnect YouTube');
+                }
+                await loadYouTubeAuthStatus();
+                alert(`YouTube connected: ${data.youtube_channel_name || '-'}`);
+            } catch (error) {
+                alert(`YouTube reconnect failed: ${error.message}`);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
         }
 
         // Open folder
@@ -508,8 +595,9 @@
         document.getElementById('bulkUploadBtn').addEventListener('click', openBulkUploadModal);
         document.getElementById('clearSelectionBtn').addEventListener('click', clearSelection);
 
-        // Load history on page load
+        // Load history and auth status on page load
         loadHistory();
+        loadYouTubeAuthStatus();
     </script>
 </body>
 </html>
