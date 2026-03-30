@@ -11,8 +11,10 @@ import uuid
 import os
 import shutil
 import cv2
-from typing import Any, Dict, List
+import sys
+from typing import Any, Dict, List, Set
 from datetime import datetime, timezone
+from pathlib import Path
 
 # Load environment variables BEFORE importing config
 load_dotenv()
@@ -61,6 +63,85 @@ load_settings_on_startup()
 
 # Job status tracking
 jobs: Dict[str, Dict] = {}
+
+
+def _is_same_origin_request() -> bool:
+    """Allow only explicit same-origin requests for state-changing endpoints."""
+    origin = (request.headers.get('Origin') or '').rstrip('/')
+    if not origin:
+        return False
+
+    expected_origin = request.host_url.rstrip('/')
+    return origin == expected_origin
+
+
+def _load_youtube_automation_modules():
+    automation_root = Path(__file__).resolve().parent / "automation" / "nara-youtube-agent"
+    automation_root_str = str(automation_root)
+    if automation_root_str not in sys.path:
+        sys.path.append(automation_root_str)
+
+    from src.settings import build_paths, load_channels_config  # type: ignore
+    from src.youtube_uploader import YouTubeUploader  # type: ignore
+
+    return build_paths, load_channels_config, YouTubeUploader
+
+
+def _load_youtube_paths_and_config() -> tuple[Any, Dict[str, Any]]:
+    build_paths, load_channels_config, _ = _load_youtube_automation_modules()
+    paths = build_paths()
+    channels_config = load_channels_config(paths.config_dir)
+    return paths, channels_config
+
+
+def _list_upload_profiles(channels_config: Dict[str, Any]) -> List[Dict[str, str]]:
+    return [
+        {
+            "profile_id": str(profile.get("profile_id")),
+            "label": str(profile.get("label") or profile.get("profile_id") or ""),
+        }
+        for profile in channels_config.get("upload_profiles", [])
+        if profile.get("profile_id")
+    ]
+
+
+def _extract_upload_profile_ids(channels_config: Dict[str, Any]) -> Set[str]:
+    return {
+        str(profile.get("profile_id"))
+        for profile in channels_config.get("upload_profiles", [])
+        if profile.get("profile_id")
+    }
+
+
+def _resolve_active_upload_profile() -> Dict[str, Any]:
+    from core.settings_manager import get_current_settings
+
+    paths, channels_config = _load_youtube_paths_and_config()
+    profiles = channels_config.get("upload_profiles", [])
+    profile_map = {str(profile.get("profile_id")): profile for profile in profiles if profile.get("profile_id")}
+
+    settings = get_current_settings()
+    selected_profile_id = str(settings.get("YOUTUBE_UPLOAD_PROFILE_ID") or "").strip()
+    default_profile_id = str(channels_config.get("default_upload_profile_id") or "").strip()
+
+    active_profile_id = ""
+    if selected_profile_id and selected_profile_id in profile_map:
+        active_profile_id = selected_profile_id
+    elif default_profile_id and default_profile_id in profile_map:
+        active_profile_id = default_profile_id
+    elif profile_map:
+        active_profile_id = next(iter(profile_map.keys()))
+
+    if not active_profile_id:
+        raise ValueError("No valid YouTube upload profile configured")
+
+    return {
+        "profile_id": active_profile_id,
+        "profile": profile_map[active_profile_id],
+        "channels_config": channels_config,
+        "paths": paths,
+    }
+
 
 # Initialize services (lazy loading)
 transcribe_service = TranscribeService()
@@ -255,6 +336,18 @@ def get_settings():
     from core.settings_manager import get_current_settings
     try:
         settings = get_current_settings()
+
+        try:
+            resolved = _resolve_active_upload_profile()
+            profile = resolved["profile"]
+            settings["YOUTUBE_UPLOAD_PROFILE_ID"] = resolved["profile_id"]
+            settings["YOUTUBE_UPLOAD_PROFILE_LABEL"] = profile.get("label") or resolved["profile_id"]
+            settings["YOUTUBE_UPLOAD_PROFILES"] = _list_upload_profiles(resolved["channels_config"])
+        except Exception:
+            settings.setdefault("YOUTUBE_UPLOAD_PROFILE_ID", "")
+            settings.setdefault("YOUTUBE_UPLOAD_PROFILE_LABEL", "")
+            settings.setdefault("YOUTUBE_UPLOAD_PROFILES", [])
+
         return jsonify({'settings': settings})
     except Exception as e:
         logger.error(f"Error getting settings: {e}")
@@ -265,8 +358,17 @@ def get_settings():
 def save_settings():
     from core.settings_manager import save_user_settings
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         settings = data.get('settings', {})
+        if not isinstance(settings, dict):
+            return jsonify({'success': False, 'error': 'settings must be an object'}), 400
+
+        profile_id = str(settings.get('YOUTUBE_UPLOAD_PROFILE_ID') or '').strip()
+        if profile_id:
+            _, channels_config = _load_youtube_paths_and_config()
+            profile_ids = _extract_upload_profile_ids(channels_config)
+            if profile_id not in profile_ids:
+                return jsonify({'success': False, 'error': 'Invalid YouTube upload profile'}), 400
 
         result = save_user_settings(settings)
 
@@ -1174,6 +1276,55 @@ def reprocess_job(job_id: str):
 def history_page():
     """Render history page."""
     return render_template('history.html')
+
+
+@app.route('/api/youtube/auth/status', methods=['GET'])
+def youtube_auth_status():
+    """Return YouTube auth status for active upload profile."""
+    try:
+        _, _, YouTubeUploader = _load_youtube_automation_modules()
+        resolved = _resolve_active_upload_profile()
+        uploader = YouTubeUploader(tokens_dir=resolved['paths'].tokens_dir, root_dir=resolved['paths'].root)
+
+        status = uploader.get_auth_status(resolved['profile'])
+        return jsonify(
+            {
+                'profile_id': resolved['profile_id'],
+                'profile_label': resolved['profile'].get('label') or resolved['profile_id'],
+                'configured_channel_name': resolved['profile'].get('label') or resolved['profile_id'],
+                'token_status': status.get('token_status'),
+                'youtube_channel_name': status.get('youtube_channel_name'),
+            }
+        )
+    except Exception as e:
+        logger.exception(f"Failed to get YouTube auth status: {e}")
+        return jsonify({'error': 'Failed to get YouTube auth status'}), 500
+
+
+@app.route('/api/youtube/auth/reconnect', methods=['POST'])
+def youtube_auth_reconnect():
+    """Run YouTube OAuth flow for active upload profile and return channel info."""
+    if not _is_same_origin_request():
+        return jsonify({'success': False, 'error': 'Forbidden origin'}), 403
+
+    try:
+        _, _, YouTubeUploader = _load_youtube_automation_modules()
+        resolved = _resolve_active_upload_profile()
+        uploader = YouTubeUploader(tokens_dir=resolved['paths'].tokens_dir, root_dir=resolved['paths'].root)
+        channel = uploader.get_authenticated_channel_info(resolved['profile'])
+
+        return jsonify(
+            {
+                'success': True,
+                'profile_id': resolved['profile_id'],
+                'profile_label': resolved['profile'].get('label') or resolved['profile_id'],
+                'youtube_channel_name': channel.get('title'),
+                'youtube_channel_id': channel.get('channel_id'),
+            }
+        )
+    except Exception as e:
+        logger.exception(f"Failed to reconnect YouTube auth: {e}")
+        return jsonify({'success': False, 'error': 'Failed to reconnect YouTube auth'}), 500
 
 
 @app.route('/api/history', methods=['GET'])

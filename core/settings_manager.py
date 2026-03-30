@@ -9,6 +9,7 @@ DEFAULT_SETTINGS = {
     'LLM_API_PROVIDER': 'vibede',
     'LLM_API_KEY': '',
     'LLM_MODEL': 'gpt-5.4',
+    'YOUTUBE_UPLOAD_PROFILE_ID': '',
     'WHISPER_MODEL': 'medium',
     'WHISPER_LANGUAGE': 'id',
     'REFRAME_MODE': 'crop',

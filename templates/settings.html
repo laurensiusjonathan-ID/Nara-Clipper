@@ -895,7 +895,7 @@
                             <div class="category-icon">🔑</div>
                             <div>
                                 <h2 class="category-title">Credentials</h2>
-                                <p class="category-desc">API keys and authentication tokens</p>
+                                <p class="category-desc">API keys, authentication tokens, and YouTube upload profile</p>
                             </div>
                         </div>
 
@@ -925,6 +925,24 @@
                                         </label>
                                         <input type="password" id="llmApiKey" name="LLM_API_KEY" class="setting-input" placeholder="Enter your VibeDev API key">
                                         <span class="setting-hint">For AI clip detection and scoring</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="settings-card">
+                            <div class="card-header">
+                                <h3 class="card-title">YouTube Upload Profile</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="setting-row single">
+                                    <div class="setting-item">
+                                        <label class="setting-label">
+                                            <span class="setting-label-icon">📺</span>
+                                            Active Upload Profile
+                                        </label>
+                                        <select id="youtubeUploadProfileId" name="YOUTUBE_UPLOAD_PROFILE_ID" class="setting-select"></select>
+                                        <span class="setting-hint">Dipakai untuk status token & login YouTube di halaman History</span>
                                     </div>
                                 </div>
                             </div>
@@ -1417,6 +1435,7 @@
 
                 // Dropdowns
                 setFieldValue('llmModel', settings.LLM_MODEL);
+                setYouTubeProfileOptions(settings.YOUTUBE_UPLOAD_PROFILES || [], settings.YOUTUBE_UPLOAD_PROFILE_ID || '');
                 setFieldValue('whisperModel', settings.WHISPER_MODEL);
                 setFieldValue('whisperLanguage', settings.WHISPER_LANGUAGE);
                 setFieldValue('reframeMode', settings.REFRAME_MODE);
@@ -1463,6 +1482,33 @@
         function setFieldValue(id, value) {
             const field = document.getElementById(id);
             if (field && value !== undefined) field.value = value;
+        }
+
+        function setYouTubeProfileOptions(profiles, selectedProfileId) {
+            const select = document.getElementById('youtubeUploadProfileId');
+            if (!select) return;
+
+            const safeProfiles = Array.isArray(profiles) ? profiles : [];
+            select.innerHTML = '';
+
+            safeProfiles.forEach((profile) => {
+                const option = document.createElement('option');
+                option.value = profile.profile_id;
+                option.textContent = profile.label || profile.profile_id;
+                select.appendChild(option);
+            });
+
+            if (safeProfiles.length === 0) {
+                const option = document.createElement('option');
+                option.value = '';
+                option.textContent = 'No upload profile found';
+                select.appendChild(option);
+                select.disabled = true;
+                return;
+            }
+
+            select.disabled = false;
+            select.value = selectedProfileId || safeProfiles[0].profile_id;
         }
 
         function setToggle(id, value) {
@@ -1526,6 +1572,7 @@
             settings.LLM_API_KEY = formData.get('LLM_API_KEY') || '';
 
             settings.LLM_MODEL = formData.get('LLM_MODEL');
+            settings.YOUTUBE_UPLOAD_PROFILE_ID = formData.get('YOUTUBE_UPLOAD_PROFILE_ID') || '';
             settings.WHISPER_MODEL = formData.get('WHISPER_MODEL');
             settings.WHISPER_LANGUAGE = formData.get('WHISPER_LANGUAGE');
             settings.REFRAME_MODE = formData.get('REFRAME_MODE');
