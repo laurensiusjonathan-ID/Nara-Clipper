@@ -217,7 +217,7 @@ class SpeakerDetector:
         # Requires HuggingFace token (free tier available)
         self.pipeline = Pipeline.from_pretrained(
             "pyannote/speaker-diarization-3.0",
-            use_auth_token="hf_YOUR_TOKEN"  # Get free from huggingface.co
+            use_auth_token=os.getenv("HUGGINGFACE_TOKEN")  # Set via environment variable
         )
     
     def detect_speakers(self, video_path: str) -> dict:

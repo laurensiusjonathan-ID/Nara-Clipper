@@ -208,19 +208,19 @@ copy .env.example .env
 cp .env.example .env
 
 # Edit .env file:
-HUGGINGFACE_TOKEN=hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456
+HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 Option B: Set environment variable:
 ```bash
 # Windows (CMD):
-set HUGGINGFACE_TOKEN=hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456
+set HUGGINGFACE_TOKEN=<your_huggingface_token>
 
 # Windows (PowerShell):
-$env:HUGGINGFACE_TOKEN="hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456"
+$env:HUGGINGFACE_TOKEN="<your_huggingface_token>"
 
 # macOS/Linux:
-export HUGGINGFACE_TOKEN=hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456
+export HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 **Skip speaker detection (optional):**
@@ -271,7 +271,7 @@ LLM_MODEL = "gemini-3-flash-preview"
 
 ```bash
 # Required for speaker detection
-HUGGINGFACE_TOKEN=hf_your_token_here
+HUGGINGFACE_TOKEN=<your_huggingface_token>
 
 # Optional: LLM API key (if using external API)
 LLM_API_KEY=your_api_key_here

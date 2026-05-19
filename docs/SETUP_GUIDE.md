@@ -271,7 +271,7 @@ Speaker detection menggunakan Pyannote model dari HuggingFace.
 4. Click "New token"
    - Name: `video-clipper`
    - Type: Read
-5. Copy token (contoh: `hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456`)
+5. Copy token (contoh: `<your_huggingface_token>`)
 
 **6.3: Accept Pyannote Model License**
 1. Buka: https://huggingface.co/pyannote/speaker-diarization-3.0
@@ -287,24 +287,24 @@ copy .env.example .env
 
 # Edit .env file (gunakan notepad atau text editor)
 # Isi dengan token:
-HUGGINGFACE_TOKEN=hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456
+HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 **Option B: Set Environment Variable**
 
 Windows (CMD):
 ```bash
-set HUGGINGFACE_TOKEN=hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456
+set HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 Windows (PowerShell):
 ```bash
-$env:HUGGINGFACE_TOKEN="hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456"
+$env:HUGGINGFACE_TOKEN="<your_huggingface_token>"
 ```
 
 macOS/Linux:
 ```bash
-export HUGGINGFACE_TOKEN=hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ123456
+export HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 ---
