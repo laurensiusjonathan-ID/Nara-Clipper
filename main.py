@@ -4,7 +4,6 @@ Handles all API endpoints and background processing
 """
 
 from flask import Flask, render_template, request, jsonify, send_file
-from flask_cors import CORS
 from dotenv import load_dotenv
 import threading
 import uuid
@@ -15,6 +14,7 @@ import sys
 from typing import Any, Dict, List, Set
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Load environment variables BEFORE importing config
 load_dotenv()
@@ -48,7 +48,6 @@ from core.history_upload_service import prepare_history_upload_items, submit_his
 
 # Initialize Flask app
 app = Flask(__name__)
-CORS(app)
 
 # App mode indicator (set by app_full.py)
 APP_MODE = os.environ.get('NARA_MODE', 'full')
@@ -65,14 +64,56 @@ load_settings_on_startup()
 jobs: Dict[str, Dict] = {}
 
 
+def _is_allowed_local_host(hostname: str) -> bool:
+    return hostname in {'127.0.0.1', 'localhost'}
+
+
+def _is_local_request_source() -> bool:
+    remote_addr = (request.remote_addr or '').strip()
+    return remote_addr in {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
+
+
 def _is_same_origin_request() -> bool:
-    """Allow only explicit same-origin requests for state-changing endpoints."""
-    origin = (request.headers.get('Origin') or '').rstrip('/')
-    if not origin:
+    """Allow explicit same-origin browser requests and trusted local automation calls."""
+    if not _is_local_request_source():
         return False
 
     expected_origin = request.host_url.rstrip('/')
-    return origin == expected_origin
+    expected_host = urlparse(expected_origin).hostname
+    if not expected_host or not _is_allowed_local_host(expected_host):
+        return False
+
+    origin = (request.headers.get('Origin') or '').rstrip('/')
+    referer = (request.headers.get('Referer') or '').rstrip('/')
+
+    if origin:
+        parsed_origin = urlparse(origin)
+        if not _is_allowed_local_host(parsed_origin.hostname or ''):
+            return False
+        return origin == expected_origin
+
+    if referer:
+        parsed_referer = urlparse(referer)
+        if not _is_allowed_local_host(parsed_referer.hostname or ''):
+            return False
+        referer_origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}".rstrip('/')
+        return referer_origin == expected_origin
+
+    return _is_local_request_source()
+
+
+def _forbidden_origin_response():
+    return jsonify({'success': False, 'error': 'Forbidden origin'}), 403
+
+
+def _internal_error_response(message: str = 'Internal server error'):
+    return jsonify({'success': False, 'error': message}), 500
+
+
+def _require_same_origin():
+    if not _is_same_origin_request():
+        return _forbidden_origin_response()
+    return None
 
 
 def _load_youtube_automation_modules():
@@ -357,6 +398,10 @@ def get_settings():
 @app.route('/api/settings', methods=['POST'])
 def save_settings():
     from core.settings_manager import save_user_settings
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         settings = data.get('settings', {})
@@ -377,19 +422,23 @@ def save_settings():
         else:
             return jsonify({'success': False, 'error': result['error']}), 400
     except Exception as e:
-        logger.error(f"Error saving settings: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Error saving settings: {e}")
+        return _internal_error_response('Failed to save settings')
 
 
 @app.route('/api/settings/reset', methods=['POST'])
 def reset_settings():
     from core.settings_manager import reset_to_defaults
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         reset_to_defaults()
         return jsonify({'success': True, 'message': 'Settings reset to defaults'})
     except Exception as e:
-        logger.error(f"Error resetting settings: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Error resetting settings: {e}")
+        return _internal_error_response('Failed to reset settings')
 
 
 @app.route('/api/upload', methods=['POST'])
@@ -400,6 +449,10 @@ def upload_video():
     Returns:
         JSON with job_id
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         if 'video' not in request.files:
             return jsonify({'error': 'No video file provided'}), 400
@@ -477,8 +530,8 @@ def upload_video():
         return jsonify({'job_id': job_id, 'message': 'Upload successful'}), 200
 
     except Exception as e:
-        logger.error(f"Upload error: {str(e)}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Upload error: {e}")
+        return _internal_error_response('Failed to upload video')
 
 
 @app.route('/api/download-video', methods=['POST'])
@@ -495,6 +548,10 @@ def download_video():
     Returns:
         JSON with job_id
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json()
         url = data.get('url') if data else None
@@ -553,8 +610,8 @@ def download_video():
         return jsonify({'job_id': job_id, 'message': 'Download started'}), 200
 
     except Exception as e:
-        logger.error(f"Download error: {str(e)}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Download error: {e}")
+        return _internal_error_response('Failed to download video')
 
 
 # ============================================================
@@ -564,6 +621,10 @@ def download_video():
 @app.route('/api/batch/add', methods=['POST'])
 def batch_add_url():
     """Add URL to batch queue."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json()
         url = data.get('url') if data else None
@@ -583,13 +644,17 @@ def batch_add_url():
         }), 200
 
     except Exception as e:
-        logger.error(f"Batch add error: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Batch add error: {e}")
+        return _internal_error_response('Failed to add URL to batch queue')
 
 
 @app.route('/api/batch/remove', methods=['POST'])
 def batch_remove_url():
     """Remove URL from batch queue."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json()
         temp_id = data.get('temp_id') if data else None
@@ -604,8 +669,8 @@ def batch_remove_url():
         }), 200
 
     except Exception as e:
-        logger.error(f"Batch remove error: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Batch remove error: {e}")
+        return _internal_error_response('Failed to remove URL from batch queue')
 
 
 @app.route('/api/batch/pending', methods=['GET'])
@@ -627,18 +692,26 @@ def batch_get_pending():
 @app.route('/api/batch/clear', methods=['POST'])
 def batch_clear():
     """Clear all pending URLs."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         batch_manager.clear_pending()
         return jsonify({'success': True, 'message': 'Queue cleared'}), 200
 
     except Exception as e:
-        logger.error(f"Batch clear error: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Batch clear error: {e}")
+        return _internal_error_response('Failed to clear batch queue')
 
 
 @app.route('/api/batch/start', methods=['POST'])
 def batch_start():
     """Start batch processing."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         if batch_manager.is_batch_running():
             return jsonify({'error': 'Batch already running'}), 400
@@ -670,8 +743,8 @@ def batch_start():
         return jsonify(result), 200
 
     except Exception as e:
-        logger.error(f"Batch start error: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Batch start error: {e}")
+        return _internal_error_response('Failed to start batch processing')
 
 
 @app.route('/api/batch/status', methods=['GET'])
@@ -828,6 +901,10 @@ def save_clip_caption(job_id: str, clip_id: int):
 
     Expects JSON: {'segments': [{'start': 0.0, 'end': 2.0, 'text': '...'}]}
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         from core.caption_manager import CaptionManager
 
@@ -850,8 +927,8 @@ def save_clip_caption(job_id: str, clip_id: int):
         })
 
     except Exception as e:
-        logger.error(f"Error saving caption: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Error saving caption: {e}")
+        return _internal_error_response('Failed to save caption')
 
 
 @app.route('/api/reframe/<job_id>', methods=['POST'])
@@ -867,6 +944,10 @@ def start_reframe(job_id: str):
         'caption_enabled': true
     }
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json()
         selected_clips = data.get('selected_clips', [])
@@ -909,8 +990,8 @@ def start_reframe(job_id: str):
         })
 
     except Exception as e:
-        logger.error(f"Error starting reframe: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Error starting reframe: {e}")
+        return _internal_error_response('Failed to start reframe')
 
 
 @app.route('/api/reframe/<reframe_job_id>/status', methods=['GET'])
@@ -1025,11 +1106,23 @@ def download_reframed_clips(job_id: str):
     Returns:
         ZIP file containing all videos from temp/{job_id}/final/
     """
+    from core.validators import validate_job_id
+
+    try:
+        validate_job_id(job_id)
+    except ValueError:
+        return jsonify({'error': 'Invalid job_id'}), 400
+
     try:
         import zipfile
         import io
 
-        final_dir = os.path.join(config.TEMP_DIR, job_id, "final")
+        temp_base = os.path.abspath(config.TEMP_DIR)
+        final_dir = os.path.abspath(os.path.join(temp_base, job_id, "final"))
+
+        if not final_dir.startswith(temp_base):
+            logger.warning(f"Path traversal attempt in download_reframed_clips: {job_id}")
+            return jsonify({'error': 'Access denied'}), 403
 
         if not os.path.exists(final_dir):
             return jsonify({'error': 'No reframed clips found'}), 404
@@ -1085,6 +1178,10 @@ def export_clips(job_id: str):
     """
     from core.export_manager import export_job_clips
 
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json() or {}
         clip_ids = data.get('clip_ids', ['all'])
@@ -1107,8 +1204,8 @@ def export_clips(job_id: str):
         return jsonify(result)
 
     except Exception as e:
-        logger.error(f"Error exporting clips: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Error exporting clips: {e}")
+        return _internal_error_response('Failed to export clips')
 
 
 @app.route('/api/exports/<job_id>/<export_id>/status', methods=['GET'])
@@ -1155,6 +1252,10 @@ def open_folder(job_id: str):
     import subprocess
     import platform
 
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     job_dir = os.path.join(config.TEMP_DIR, job_id)
     metadata_path = os.path.join(job_dir, 'metadata.json')
 
@@ -1179,8 +1280,8 @@ def open_folder(job_id: str):
         return jsonify({'success': True, 'path': output_folder})
 
     except Exception as e:
-        logger.error(f"Error opening folder: {e}")
-        return jsonify({'error': str(e)}), 500
+        logger.exception(f"Error opening folder: {e}")
+        return _internal_error_response('Failed to open folder')
 
 
 @app.route('/reprocess')
@@ -1245,6 +1346,10 @@ def reprocess_job(job_id: str):
     - compose: Add hook cover + compose final clip
     - all: Run all steps
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     job_dir = os.path.join(config.TEMP_DIR, job_id)
 
     if not os.path.exists(job_dir):
@@ -1304,8 +1409,9 @@ def youtube_auth_status():
 @app.route('/api/youtube/auth/reconnect', methods=['POST'])
 def youtube_auth_reconnect():
     """Run YouTube OAuth flow for active upload profile and return channel info."""
-    if not _is_same_origin_request():
-        return jsonify({'success': False, 'error': 'Forbidden origin'}), 403
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
 
     try:
         _, _, YouTubeUploader = _load_youtube_automation_modules()
@@ -1351,6 +1457,10 @@ def get_history_job_details(job_id: str):
 @app.route('/api/history/upload/prepare', methods=['POST'])
 def prepare_history_upload():
     """Prepare completed history clips for upload modal prefill."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         items = data.get('items')
@@ -1371,12 +1481,16 @@ def prepare_history_upload():
         return jsonify(result), 200
     except Exception as e:
         logger.exception(f"Failed to prepare history upload: {e}")
-        return jsonify({'error': str(e)}), 500
+        return _internal_error_response('Failed to prepare history upload')
 
 
 @app.route('/api/history/upload/submit', methods=['POST'])
 def submit_history_upload():
     """Submit history clips for upload (single/bulk loop per item)."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         items = data.get('items')
@@ -1404,7 +1518,7 @@ def submit_history_upload():
         return jsonify(result), 200
     except Exception as e:
         logger.exception(f"Failed to submit history upload: {e}")
-        return jsonify({'error': str(e)}), 500
+        return _internal_error_response('Failed to submit history upload')
 
 
 def reprocess_job_background(job_id: str, step: str, clip_ids: List[int] = None):
