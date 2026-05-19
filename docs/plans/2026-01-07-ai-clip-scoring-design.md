@@ -125,7 +125,7 @@ LLM_SCORE_THRESHOLD = 5                   # Min LLM score to include
 
 # LLM API Settings
 LLM_API_URL = "https://api.vibe-dev.web.id/v1/chat/completions"
-LLM_API_KEY = "vibedevid-..."             # From environment variable
+LLM_API_KEY = os.getenv("LLM_API_KEY")     # From environment variable
 LLM_MODEL = "gemini-3-flash-preview"
 
 # Tuned Clip Generation (reduce initial clips)

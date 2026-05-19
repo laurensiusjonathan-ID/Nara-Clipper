@@ -473,7 +473,7 @@ python main.py
 
 **`.env` file:**
 ```bash
-HUGGINGFACE_TOKEN=hf_your_token_here
+HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 **`config.py` file:**

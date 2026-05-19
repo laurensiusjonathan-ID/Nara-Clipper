@@ -48,7 +48,7 @@ pip install -r requirements.txt
 ```bash
 copy .env.example .env
 # Edit .env, isi:
-HUGGINGFACE_TOKEN=hf_your_token_here
+HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
 ---
