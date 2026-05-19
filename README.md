@@ -1,8 +1,6 @@
 # Nara Clipper
 
-AI-assisted video clipper for long-form interviews and podcasts.
-
-Generates short clips from one source video and exports social-ready formats.
+Nara Clipper is an AI-assisted video clipper for long-form interviews and podcasts. It turns one source video into social-ready short clips with transcription, reframing, scoring, and caption support.
 
 ## Quick Start
 
@@ -14,6 +12,18 @@ python app_full.py
 ```
 
 Open: `http://127.0.0.1:5000`
+
+## Requirements
+
+- Python 3.11.x
+- FFmpeg available in PATH
+- NVIDIA GPU recommended for full mode
+
+## Configuration
+
+- Copy `.env.example` to `.env` and fill values for your local environment.
+- Never commit `.env`, API keys, tokens, or local credentials.
+- Keep runtime artifacts untracked (`temp/`, `output/`, `downloads/`, logs, tokens).
 
 ## Run Commands
 
@@ -42,11 +52,9 @@ python automation/nara-youtube-agent/run_upload_only.py --since-hours 24 --max-c
 - Caption generation for exported clips
 - Batch processing support
 
-## Requirements
+## Security
 
-- Python 3.11.x
-- FFmpeg available in PATH
-- NVIDIA GPU recommended for full mode
+See `docs/SECURITY.md` for vulnerability reporting and secret-handling policy.
 
 ## Project Docs
 
@@ -54,9 +62,13 @@ python automation/nara-youtube-agent/run_upload_only.py --since-hours 24 --max-c
 - `docs/SETUP_GUIDE.md`
 - `docs/CHANGELOG.md`
 - `docs/FINAL_TEST_CHECKLIST.md`
+- `docs/PUBLIC_RELEASE_CHECKLIST.md`
 
 ## Runtime Notes
 
 - Main entrypoint for current workflow: `start.bat` -> `app_full.py`
 - Environment template: `.env.example`
-- Runtime/generated artifacts (`temp/`, `output/`, `downloads/`, logs, tokens) are excluded from git
+
+## License
+
+This project is licensed under the terms in `LICENSE`.
