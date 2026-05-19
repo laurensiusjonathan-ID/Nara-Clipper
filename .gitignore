@@ -71,7 +71,7 @@ debug_*.png
 test_*.mp4
 test_*.png
 *.mp4.part
-test_*.py
+# Keep Python test sources tracked; ignore only generated media artifacts
 
 # Internal documentation
 API_*.md
