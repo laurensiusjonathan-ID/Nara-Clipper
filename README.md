@@ -1,6 +1,57 @@
 # Nara Clipper
 
-Nara Clipper is an AI-assisted video clipper for long-form interviews and podcasts. It turns one source video into social-ready short clips with transcription, reframing, scoring, and caption support.
+Nara Clipper is an AI-assisted video clipping system for turning long-form interviews or podcasts into short, social-ready clips.
+
+It combines transcription, clip scoring, reframing, composition, and caption-related processing into a practical end-to-end workflow, with an engineering focus on pipeline reliability and iterative quality improvement.
+
+## What This Project Delivers
+
+- Converts source videos into short clips with an operator-friendly local workflow
+- Applies AI-assisted scoring to help identify candidate moments
+- Performs reframing and composition tuned for social formats
+- Supports caption-oriented output processing
+- Includes supporting automation paths for extended workflows
+
+## Engineering Approach
+
+This project is developed as an iterative clip pipeline, with emphasis on:
+
+- explicit stage boundaries across ingestion, analysis, extraction, and output
+- validation and guardrails before expensive operations
+- provider-aware request handling for LLM/API integrations
+- quality hardening through failure-driven iteration
+- release hygiene for safer public collaboration
+
+See: `docs/case-study-clip-pipeline.md`
+
+## Reliability Improvements (Commit-Evidenced)
+
+Selected examples from repository history:
+
+- `3121eac` — input validation and job management baseline
+- `200d077` — complete clipping pipeline implementation
+- `58f2aa7` — batch processing with GPU-aware scheduling
+- `60e520f` — stream normalization to reduce composition mismatch failures
+- `13c4ff6` — reprocess flow for faster correction loops
+- `c0499aa` — lip-sync validation and speaker-side mapping improvements
+- `2a30e4b` — provider-specific request format support
+- `9f9b55c` — same-origin API guards and safer error responses
+
+Detailed mapping: `docs/change-log-evidence.md`
+
+## Current Scope
+
+### Stable for primary use cases
+
+- Core local clipping workflow
+- AI-assisted analysis + clip generation path
+- Reframing/composition improvements from iterative tuning
+- Baseline security and public-readiness hardening
+
+### In progress
+
+- Some agent/automation paths are still evolving
+- Additional edge-case quality tuning remains ongoing
 
 ## Quick Start
 
@@ -45,24 +96,18 @@ Automation upload-only (example):
 python automation/nara-youtube-agent/run_upload_only.py --since-hours 24 --max-candidates-per-run 3 --upload-profile-id <profile_id>
 ```
 
-## Core Capabilities
-
-- Local transcription + face-aware reframing
-- AI clip scoring and selection
-- Caption generation for exported clips
-- Batch processing support
-
 ## Security
 
 See `docs/SECURITY.md` for vulnerability reporting and secret-handling policy.
 
-## Project Docs
+## Documentation
 
 - `docs/QUICKSTART.md`
 - `docs/SETUP_GUIDE.md`
 - `docs/CHANGELOG.md`
-- `docs/FINAL_TEST_CHECKLIST.md`
-- `docs/PUBLIC_RELEASE_CHECKLIST.md`
+- `docs/case-study-clip-pipeline.md`
+- `docs/change-log-evidence.md`
+- `docs/public-readiness-checklist.md`
 
 ## Runtime Notes
 
