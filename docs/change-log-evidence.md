@@ -28,18 +28,18 @@ This document maps notable repository changes to engineering signals relevant fo
 |---|---|---|
 | `4728697` | Split monorepo into core/full/lite modules | Clearer system boundaries and deployment flexibility |
 | `b7c3ba3` | History browser + unified output storage + startup script | Traceability and operational UX improvements |
-| `2a30e4b` | Provider-specific request format support | Interface adaptation for multi-provider reliability |
-| `f0fcd8d` | Z.AI provider integration with Anthropic-like format support | Controlled provider expansion with compatibility handling |
+| `64153d2` | Provider-specific request format support | Interface adaptation for multi-provider reliability |
+| `d6ef6e1` | Z.AI provider integration with Anthropic-like format support | Controlled provider expansion with compatibility handling |
 
 ## Security and Public-Readiness
 
 | Commit | Change | Engineering Signal |
 |---|---|---|
-| `c1c85ef` | Remove hardcoded API keys + update `.env.example` | Secret hygiene baseline |
-| `6e1482d` | README/docs cleanup for wider consumption | Public onboarding quality |
-| `9f9b55c` | Same-origin API guards + safer error responses | Request boundary and error-surface hardening |
-| `2fb301d` | Harden public-readiness checks + README refresh | Repository release discipline |
-| `a40ae2c` | Replace token examples with safe placeholders | Documentation-level secret leak prevention |
+| `33f6dd3` | Remove hardcoded API keys + update `.env.example` | Secret hygiene baseline |
+| `530d891` | README/docs cleanup for wider consumption | Public onboarding quality |
+| `0aaf4e3` | Same-origin API guards + safer error responses | Request boundary and error-surface hardening |
+| `e36bc1d` | Harden public-readiness checks + README refresh | Repository release discipline |
+| `c2c0080` | Replace token examples with safe placeholders | Documentation-level secret leak prevention |
 
 ## Notes
 

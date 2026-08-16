@@ -34,8 +34,8 @@ Selected examples from repository history:
 - `60e520f` — stream normalization to reduce composition mismatch failures
 - `13c4ff6` — reprocess flow for faster correction loops
 - `c0499aa` — lip-sync validation and speaker-side mapping improvements
-- `2a30e4b` — provider-specific request format support
-- `9f9b55c` — same-origin API guards and safer error responses
+- `64153d2` — provider-specific request format support
+- `0aaf4e3` — same-origin API guards and safer error responses
 
 Detailed mapping: `docs/change-log-evidence.md`
 
