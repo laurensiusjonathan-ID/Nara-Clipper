@@ -60,4 +60,4 @@ def test_language_defaults_to_config(monkeypatch, tmp_path):
     monkeypatch.setattr(provider.config, "VPS_TRANSCRIPT_MODE", "auto")
     get_transcript("url", "/tmp/a.wav", str(tmp_path))
     assert captured["language"] == "id"  # config.WHISPER_LANGUAGE default
-    assert captured["cookiefile"] == provider._COOKIEFILE  # env wiring pinned
+    assert captured["cookiefile"] == os.getenv("YTDLP_COOKIEFILE")  # None in test env
