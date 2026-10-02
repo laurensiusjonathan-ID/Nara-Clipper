@@ -1,0 +1,75 @@
+services:
+  nara-vps:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: nara-vps
+    restart: unless-stopped
+    mem_limit: 3g
+    cpus: 1.8
+    env_file: ../.env
+    environment:
+      - NARA_MODE=vps
+      - HOST=0.0.0.0
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - ../downloads:/app/downloads
+      - ../temp:/app/temp
+      - ../output:/app/output
+      - ../logs:/app/logs
+      - ../cookies:/app/cookies:ro
+      # persist faster-whisper model (~460MB first download)
+      - ../models/hf:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # Opt-in auto-upload agent: docker compose --profile auto up -d
+  agent:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: nara-agent
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    profiles: ["auto"]
+    environment:
+      - NARA_BASE_URL=http://127.0.0.1:5000
+      - AGENT_INTERVAL_SECONDS=${AGENT_INTERVAL_SECONDS:-3600}
+    # Shares the server's network namespace: agent requests originate from
+    # 127.0.0.1, so NARA_BASE_URL works without the service name AND the
+    # server's same-origin guard passes them via its local-source fall-through.
+    # Because of this mode the agent MUST NOT declare ports: and gets no
+    # healthcheck of its own.
+    network_mode: "service:nara-vps"
+    # Agent path layout (agent/src/settings.py): ROOT_DIR = the agent dir =
+    # /app/automation/nara-youtube-agent (relocated in the Dockerfile so that
+    # runner.py's repo_root = ROOT_DIR.parents[1] resolves to /app). All agent
+    # state lives under ROOT_DIR and is bind-mounted for persistence:
+    #   data/  state.json, upload_state.json, upload_log.json, daily counts, locks
+    #   tokens/  token_<profile>.json + client_secret_<profile>.json — copy these
+    #            onto the VPS here after OAuth on the PC (see DEPLOYMENT.md); no
+    #            rebuild needed since the dir is a bind mount
+    #   spool/  upload manifests + archived uploaded clips
+    #   logs/   agent run logs
+    volumes:
+      - ../agent-data/data:/app/automation/nara-youtube-agent/data
+      - ../agent-data/tokens:/app/automation/nara-youtube-agent/tokens
+      - ../agent-data/spool:/app/automation/nara-youtube-agent/spool
+      - ../agent-data/logs:/app/automation/nara-youtube-agent/logs
+      # Server artifacts the agent reads (paths inside final_clips.json are
+      # absolute /app/... paths written by the server, so the identical mount
+      # points make them resolve): read-only is sufficient — the agent only
+      # reads final_clips.json and clip files, it writes nothing outside its
+      # own ROOT_DIR subdirs above.
+      - ../temp:/app/temp:ro
+      - ../output:/app/output:ro
+    depends_on:
+      nara-vps:
+        condition: service_healthy
+    entrypoint: ["/app/docker/entrypoint.sh"]
+    command: ["agent"]

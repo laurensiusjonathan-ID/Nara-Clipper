@@ -12,9 +12,12 @@ this API unchanged:
 VPS adaptations (vs root main.py):
 - POST /api/download-video runs gate.pre_gate_url(url) FIRST; on fail -> 422
   {'error': reason, 'job_id': None} and no job/download is created (spec §6).
-- Root's _require_same_origin browser guard is intentionally NOT ported: the agent
-  calls server-to-server from another container (no Origin header) and the port is
-  bound to 127.0.0.1 behind an SSH tunnel per DEPLOYMENT.md.
+- Root's _require_same_origin browser guard IS ported (security commit 0aaf4e3)
+  and applied to every POST route (root's exact scope — the routes that exist
+  here: download-video, batch/*, reframe). The agent calls server-to-server from
+  another container with no Origin header; it shares the server's network
+  namespace (docker-compose network_mode: service:nara-vps), so its requests
+  originate from 127.0.0.1 and pass the guard's local-source fall-through.
 - Processing targets the torch-free job_flow (subtitle-first transcript, hybrid
   reframe) instead of root's GPU pipeline.
 - /api/jobs/<job_id> follows root's get_reprocess_info pattern (main.py:1293) and
@@ -24,6 +27,7 @@ import os
 import sys
 import threading
 import uuid
+from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -68,6 +72,63 @@ generate_job_id = job_flow.generate_job_id
 
 # Download service for route-level info/thumbnail calls (root main.py:198)
 downloader = VideoDownloader()
+
+
+# ============================================================
+# SECURITY — same-origin guard (ported verbatim from root main.py:67-116,
+# security commit 0aaf4e3). Every browser-facing POST route calls
+# _require_same_origin() first (root's exact scope). The vendored agent issues
+# requests with no Origin/Referer header; sharing the server's network
+# namespace (docker-compose network_mode: service:nara-vps) it originates from
+# 127.0.0.1 and passes the local-source fall-through below.
+# ============================================================
+
+def _is_allowed_local_host(hostname: str) -> bool:
+    return hostname in {'127.0.0.1', 'localhost'}
+
+
+def _is_local_request_source() -> bool:
+    remote_addr = (request.remote_addr or '').strip()
+    return remote_addr in {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
+
+
+def _is_same_origin_request() -> bool:
+    """Allow explicit same-origin browser requests and trusted local automation calls."""
+    if not _is_local_request_source():
+        return False
+
+    expected_origin = request.host_url.rstrip('/')
+    expected_host = urlparse(expected_origin).hostname
+    if not expected_host or not _is_allowed_local_host(expected_host):
+        return False
+
+    origin = (request.headers.get('Origin') or '').rstrip('/')
+    referer = (request.headers.get('Referer') or '').rstrip('/')
+
+    if origin:
+        parsed_origin = urlparse(origin)
+        if not _is_allowed_local_host(parsed_origin.hostname or ''):
+            return False
+        return origin == expected_origin
+
+    if referer:
+        parsed_referer = urlparse(referer)
+        if not _is_allowed_local_host(parsed_referer.hostname or ''):
+            return False
+        referer_origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}".rstrip('/')
+        return referer_origin == expected_origin
+
+    return _is_local_request_source()
+
+
+def _forbidden_origin_response():
+    return jsonify({'success': False, 'error': 'Forbidden origin'}), 403
+
+
+def _require_same_origin():
+    if not _is_same_origin_request():
+        return _forbidden_origin_response()
+    return None
 
 
 @app.context_processor
@@ -191,6 +252,10 @@ def download_video():
         JSON with job_id; 422 {'error', 'job_id': None} when the pre-download
         1080p gate rejects the source (no job, no download).
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         url = data.get('url')
@@ -362,6 +427,10 @@ def get_clips(job_id: str):
 @app.route('/api/batch/add', methods=['POST'])
 def batch_add_url():
     """Add URL to batch queue."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         url = data.get('url')
@@ -388,6 +457,10 @@ def batch_add_url():
 @app.route('/api/batch/remove', methods=['POST'])
 def batch_remove_url():
     """Remove URL from batch queue."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         temp_id = data.get('temp_id')
@@ -425,6 +498,10 @@ def batch_get_pending():
 @app.route('/api/batch/clear', methods=['POST'])
 def batch_clear():
     """Clear all pending URLs."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         batch_manager.clear_pending()
         return jsonify({'success': True, 'message': 'Queue cleared'}), 200
@@ -437,6 +514,10 @@ def batch_clear():
 @app.route('/api/batch/start', methods=['POST'])
 def batch_start():
     """Start batch processing."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         if batch_manager.is_batch_running():
             return jsonify({'error': 'Batch already running'}), 400
@@ -505,6 +586,10 @@ def start_reframe(job_id: str):
     VPS: reframes run through job_flow.reframe_clip_hybrid (MediaPipe hybrid,
     9:16 only); reframe_mode is accepted for contract compatibility.
     """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
     try:
         data = request.get_json(silent=True) or {}
         selected_clips = data.get('selected_clips', [])
