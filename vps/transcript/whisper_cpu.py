@@ -1,15 +1,26 @@
 """CPU-only ASR fallback (faster-whisper / CTranslate2, int8). Torch-free.
-The model import is lazy so tests and the subtitle path never load it."""
+The model import is lazy so tests and the subtitle path never load it.
+
+Callers today serialize transcription (the batch manager runs one job at a
+time); the singleton lock guards future concurrent callers from racing into
+a double model download."""
+import threading
 from typing import Iterator, Optional
 
 _MODEL = None
+_LOCK = threading.Lock()
 
 
 def _get_model(size: str = "small", device: str = "cpu", compute_type: str = "int8"):
     global _MODEL
     if _MODEL is None:
-        from faster_whisper import WhisperModel
-        _MODEL = WhisperModel(size, device=device, compute_type=compute_type)
+        with _LOCK:
+            if _MODEL is None:
+                from core.utils import logger
+                logger.info(f"Loading faster-whisper '{size}' ({compute_type}/{device}); first run downloads ~460MB from HuggingFace")
+                from faster_whisper import WhisperModel
+                _MODEL = WhisperModel(size, device=device, compute_type=compute_type)
+                logger.info("faster-whisper model loaded")
     return _MODEL
 
 

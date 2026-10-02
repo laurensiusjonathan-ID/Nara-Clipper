@@ -33,6 +33,7 @@ def test_transcribe_cpu_uses_small_int8(monkeypatch):
     monkeypatch.setattr(wc, "_get_model", lambda: FakeModel("small", "cpu", "int8"))
     t = transcribe_cpu("/tmp/audio.wav", language="id")
     assert captured["args"] == ("small", "cpu", "int8")
+    assert captured["transcribe"] == ("/tmp/audio.wav", "id", True, True)
     assert t["segments"][0]["text"] == "ok"
 
 def test_transcribe_cpu_omits_language_when_none(monkeypatch):
@@ -50,3 +51,17 @@ def test_transcribe_cpu_omits_language_when_none(monkeypatch):
     t = transcribe_cpu("/tmp/audio.wav", language=None)
     assert "language" not in captured["kwargs"]
     assert t["language"] == "ja"  # detected language read off info, not the arg
+
+def test_get_model_builds_small_int8_cpu(monkeypatch):
+    import sys, types
+    import transcript.whisper_cpu as wc
+    captured = {}
+    fake_mod = types.ModuleType("faster_whisper")
+    class FakeWM:
+        def __init__(self, size, device=None, compute_type=None):
+            captured.update(size=size, device=device, compute_type=compute_type)
+    fake_mod.WhisperModel = FakeWM
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_mod)
+    monkeypatch.setattr(wc, "_MODEL", None)
+    wc._get_model()
+    assert captured == {"size": "small", "device": "cpu", "compute_type": "int8"}
