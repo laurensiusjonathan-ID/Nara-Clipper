@@ -1,0 +1,345 @@
+# vps/tests/test_main_pipeline_api.py
+"""Task 10 integration tests: full API surface + torch-free VPS job flow.
+
+Runs from both vps/ and the repo root (conftest.py pins config/core/main_pipeline
+to the vps/ copies). The happy-path test is the integration gate: it drives
+job_flow.process_video_vps end to end against a REAL ffmpeg-generated 1080p
+fixture (real gate, real clip extraction, real MediaPipe hybrid reframe, real
+composition) with only the network legs stubbed (transcript provider, LLM scorer,
+hook-cover TTS).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest
+
+import config
+import job_flow
+from core.job_manager import create_job, get_job_metadata
+from core.utils import load_json
+from gate import GateResult
+
+ROOT_STATUS_KEYS = {
+    'job_id', 'state', 'phase_progress', 'overall_progress',
+    'message', 'eta', 'created_at', 'updated_at', 'error',
+}
+
+
+@pytest.fixture(scope='module')
+def fixture_video(tmp_path_factory):
+    """Real 8s 1920x1080 testsrc2 clip with a sine audio track (ffmpeg lavfi)."""
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        pytest.skip('ffmpeg not available for fixture generation')
+    path = tmp_path_factory.mktemp('media') / 'fixture.mp4'
+    subprocess.run(
+        [ffmpeg, '-y',
+         '-f', 'lavfi', '-i', 'testsrc2=duration=8:size=1920x1080:rate=30',
+         '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8',
+         '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30',
+         '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(path)],
+        capture_output=True, check=True)
+    assert path.exists() and path.stat().st_size > 0
+    return str(path)
+
+
+@pytest.fixture
+def client():
+    from main_pipeline import app
+    app.config['TESTING'] = True
+    return app.test_client()
+
+
+@pytest.fixture
+def vps_dirs(monkeypatch, tmp_path):
+    """Isolate job dirs under tmp_path.
+
+    job_manager/job_flow read config.TEMP_DIR / config.OUTPUT_DIR at call time, so
+    patching the config attributes is enough for them. ClipExtractor captured
+    config.BASE_DIR at import time (root main.py instantiation pattern), so the
+    flow gets a fresh instance whose clips dir lives under the isolated root.
+    """
+    temp = tmp_path / 'temp'
+    output = tmp_path / 'output'
+    temp.mkdir()
+    output.mkdir()
+    monkeypatch.setattr(config, 'TEMP_DIR', str(temp))
+    monkeypatch.setattr(config, 'OUTPUT_DIR', str(output))
+
+    from core.clip_extractor import ClipExtractor
+    monkeypatch.setattr(job_flow, 'clip_extractor', ClipExtractor(base_dir=str(tmp_path)))
+    return tmp_path
+
+
+def test_health_still_works(client):
+    """Regression guard: the Task 2 health contract survives the full API surface."""
+    resp = client.get('/api/health')
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body['app_mode'] == 'vps'
+    assert body['torch_free'] is True
+
+
+def test_download_video_rejects_low_res(monkeypatch, client, vps_dirs):
+    """Pre-gate failure: 422 {'error', 'job_id': None} and NO job/download starts."""
+    from main_pipeline import pre_gate_url  # patch where it is used
+
+    reason = 'Source max resolution 720p is below mandatory 1080p'
+
+    def fake_pre_gate(url):
+        return GateResult(False, 720, reason)
+
+    monkeypatch.setattr('main_pipeline.pre_gate_url', fake_pre_gate)
+
+    class CountingDownloader:
+        def __init__(self):
+            self.info_calls = []
+            self.download_calls = []
+
+        def get_video_info(self, url):
+            self.info_calls.append(url)
+            return {}
+
+        def download(self, url, output_dir=None, filename=None):
+            self.download_calls.append(url)
+            raise AssertionError('download must not run when the pre-gate rejects')
+
+        def download_thumbnail(self, thumbnail_url, output_path):
+            return None
+
+    fake_downloader = CountingDownloader()
+    monkeypatch.setattr('main_pipeline.downloader', fake_downloader)
+
+    resp = client.post('/api/download-video', json={'url': 'https://youtu.be/lowres123'})
+
+    assert resp.status_code == 422
+    body = resp.get_json()
+    assert body['error'] == reason
+    assert body['job_id'] is None
+
+    # Neither the metadata fetch nor the download/job creation path may run
+    assert fake_downloader.info_calls == []
+    assert fake_downloader.download_calls == []
+    assert os.listdir(str(vps_dirs / 'temp')) == []
+    assert job_flow.jobs == {}
+
+
+def test_download_video_creates_job(monkeypatch, client, vps_dirs):
+    """Pre-gate pass: job created, agent-shaped response, thread wired correctly."""
+    captured = {}
+
+    class FakeThread:
+        def __init__(self, target=None, args=(), kwargs=None):
+            self.target = target
+            self.args = args
+            captured['target'] = target
+            captured['args'] = args
+
+        def start(self):
+            captured['started'] = True  # do NOT run the background job here
+
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    monkeypatch.setattr('main_pipeline.pre_gate_url',
+                        lambda url: GateResult(True, 1080, 'OK: 1080p available (>= 1080p)'))
+
+    class FakeDownloader:
+        def get_video_info(self, url):
+            return {'title': 'A Great Video', 'uploader': 'Test Channel', 'thumbnail': ''}
+
+        def download(self, url, output_dir=None, filename=None):
+            raise AssertionError('download runs in the background thread, not in the route')
+
+        def download_thumbnail(self, thumbnail_url, output_path):
+            return None
+
+    monkeypatch.setattr('main_pipeline.downloader', FakeDownloader())
+
+    resp = client.post('/api/download-video', json={'url': 'https://youtu.be/abc123def'})
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    job_id = body.get('job_id')
+    assert job_id, body
+    assert body['message'] == 'Download started'
+
+    # Root contract: the background thread targets the download+process flow
+    assert captured['target'] is job_flow.download_and_process_vps
+    assert captured['args'] == (job_id, 'https://youtu.be/abc123def')
+    assert captured.get('started') is True
+
+    # Job is registered in the in-memory tracker and on disk (metadata.json)
+    assert job_id in job_flow.jobs
+    assert job_flow.jobs[job_id]['status'] == 'downloading'
+    metadata = get_job_metadata(job_id)
+    assert metadata['source_channel'] == 'Test Channel'
+    assert metadata['video_title'] == 'A Great Video'
+
+    # Job appears in /api/jobs (TEMP_DIR metadata scan)
+    resp = client.get('/api/jobs')
+    assert resp.status_code == 200
+    listed = {j['job_id']: j for j in resp.get_json()['jobs']}
+    assert job_id in listed
+    assert listed[job_id]['state'] == 'QUEUED'
+
+
+def test_status_endpoint_shape(monkeypatch, client, vps_dirs):
+    """GET /api/status/<job_id> returns root main.py:763's exact key set."""
+    metadata = create_job('url', 'https://youtu.be/statustest', channel='Test', title='Status')
+    job_id = metadata['job_id']
+
+    # Root's status route only serves jobs known to the in-memory tracker
+    job_flow.jobs[job_id] = {'status': 'processing', 'progress': 0, 'message': ''}
+
+    resp = client.get(f'/api/status/{job_id}')
+    assert resp.status_code == 200
+    body = resp.get_json()
+
+    # Same key set as root (metadata.json present -> merged shape)
+    assert ROOT_STATUS_KEYS <= set(body.keys())
+    assert body['job_id'] == job_id
+    assert body['state'] == 'QUEUED'
+    assert body['overall_progress'] == 0
+    assert body['error'] is None
+    assert 'recovery_suggestion' not in body  # only for FAILED with error
+
+    # Same handler serves /api/batch/progress/<job_id> (root main.py:764)
+    resp = client.get(f'/api/batch/progress/{job_id}')
+    assert resp.status_code == 200
+    assert ROOT_STATUS_KEYS <= set(resp.get_json().keys())
+
+    # Unknown job -> root's 404 shape
+    assert client.get('/api/status/does-not-exist').status_code == 404
+
+
+def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_video):
+    """The money test: full torch-free pipeline on a real 1080p fixture.
+
+    Stubbed: transcript provider (network), LLM scorer, hook-cover TTS.
+    Real: post-download gate, audio extraction, clip extraction, MediaPipe face
+    sampling, PySceneDetect shot detection, hybrid ffmpeg reframe, composition,
+    metadata/output assembly.
+    """
+    # (b) transcript fetch leg -> fake provider that persists transcript.json
+    def fake_get_transcript(url, audio_path, job_dir, language=None):
+        transcript = {
+            'text': 'halo semua. hari ini kita bahas sesuatu yang penting.',
+            'language': 'id',
+            'source': 'youtube_subs',
+            'segments': [
+                {'id': 0, 'start': 0.0, 'end': 4.0, 'text': 'halo semua.', 'words': []},
+                {'id': 1, 'start': 4.0, 'end': 8.0, 'text': 'hari ini kita bahas sesuatu.', 'words': []},
+            ],
+        }
+        from core.utils import save_json
+        save_json(os.path.join(job_dir, 'transcript.json'), transcript)
+        return transcript
+
+    monkeypatch.setattr(job_flow, 'get_transcript', fake_get_transcript)
+
+    # (c) scorer leg -> fixed 2 clips inside the 8s fixture duration
+    fixed_clips = [
+        {'clip_id': 1, 'start': 0.5, 'end': 3.5, 'duration': 3.0,
+         'text': 'halo semua hari ini kita bahas', 'quality_score': 0.9,
+         'reason': 'opening segment'},
+        {'clip_id': 2, 'start': 4.0, 'end': 7.0, 'duration': 3.0,
+         'text': 'kesimpulan dari pembahasan', 'quality_score': 0.8,
+         'reason': 'closing segment'},
+    ]
+
+    class FakeScorer:
+        def score_and_filter(self, clips):
+            self.called = True
+            return [dict(c) for c in fixed_clips]
+
+    fake_scorer = FakeScorer()
+    monkeypatch.setattr(config, 'CLIP_SCORING_ENABLED', True)
+    monkeypatch.setattr(job_flow, 'clip_scorer', fake_scorer)
+
+    # hook-cover TTS hits the network; stub only the cover leg (composition stays real)
+    monkeypatch.setattr(job_flow.hook_cover_generator, 'generate_cover', lambda *a, **k: None)
+
+    job_id = create_job('url', 'https://example.com/watch?v=fixture',
+                        channel='Test', title='Fixture')['job_id']
+
+    job_flow.process_video_vps(job_id, fixture_video, 'https://example.com/watch?v=fixture')
+
+    assert fake_scorer.called
+
+    # Job reached COMPLETED via the real state machine
+    metadata = get_job_metadata(job_id)
+    assert metadata['state'] == 'COMPLETED', metadata
+    assert metadata['processing_duration_seconds'] >= 0
+
+    job_dir = os.path.join(config.TEMP_DIR, job_id)
+
+    # transcript + speaker artifacts written during TRANSCRIBING
+    assert os.path.exists(os.path.join(job_dir, 'transcript.json'))
+    assert os.path.exists(os.path.join(job_dir, 'speaker_data.json'))
+
+    # hybrid reframer produced 9:16 clips in job_dir/clips/ (1080x1920)
+    clips_dir = os.path.join(job_dir, 'clips')
+    nine_by_six = sorted(f for f in os.listdir(clips_dir) if f.endswith('_9x16.mp4'))
+    assert len(nine_by_six) == 2, nine_by_six
+    for name in nine_by_six:
+        w, h = job_flow._probe_dims(os.path.join(clips_dir, name))
+        assert (w, h) == (1080, 1920), (name, w, h)
+
+    # final_clips.json: agent contract artifact with files['9:16'] set to real files
+    final_clips = load_json(os.path.join(job_dir, 'final_clips.json'))
+    assert len(final_clips) == 2
+    assert final_clips[0]['quality_score'] >= final_clips[1]['quality_score']
+    for clip in final_clips:
+        reframed = clip['files']['9:16']
+        assert reframed and os.path.exists(reframed)
+        assert clip['final_path'] and os.path.exists(clip['final_path'])
+
+    # output folder: renamed videos + captions.md + summary.json (agent reads captions.md)
+    output_dir = os.path.join(config.OUTPUT_DIR, 'id', job_id)
+    outputs = sorted(f for f in os.listdir(output_dir) if f.endswith('.mp4'))
+    assert len(outputs) == 2, outputs
+    assert outputs[0].startswith('clip_01_')  # sorted by quality_score DESC
+    assert os.path.exists(os.path.join(output_dir, 'captions.md'))
+    assert os.path.exists(os.path.join(output_dir, 'summary.json'))
+
+
+def test_process_video_vps_fails_on_low_res_file(monkeypatch, tmp_path, vps_dirs):
+    """Post-download gate failure: job FAILED with the gate reason in message."""
+    reason = 'Downloaded file is 1280x720 (short side 720 < 1080)'
+    monkeypatch.setattr(
+        job_flow, 'check_resolution_file',
+        lambda path, min_short_side=None: GateResult(False, 720, reason))
+
+    # Spy: the pipeline must stop before any stage transition / processing
+    transcribe_called = []
+    monkeypatch.setattr(job_flow, 'get_transcript', lambda *a, **k: transcribe_called.append(1))
+
+    job_id = create_job('url', 'https://example.com/watch?v=lowres',
+                        channel='Test', title='LowRes')['job_id']
+
+    job_flow.process_video_vps(job_id, str(tmp_path / 'source.mp4'), 'https://example.com/watch?v=lowres')
+
+    metadata = get_job_metadata(job_id)
+    assert metadata['state'] == 'FAILED'
+    assert metadata['error'] == reason
+    assert reason in metadata['message']
+    assert metadata['overall_progress'] == 0
+    assert transcribe_called == []  # transcription never started
+
+
+def test_status_endpoint_failed_shape(monkeypatch, client, vps_dirs):
+    """FAILED jobs expose root's recovery_suggestion on top of the base shape."""
+    job_id = create_job('url', 'https://youtu.be/failedtest', channel='Test', title='Failed')['job_id']
+    job_flow.jobs[job_id] = {'status': 'failed', 'progress': 0}
+    from core import job_manager as jm
+    jm.transition_job_state(job_id, 'FAILED', error='boom')
+
+    body = client.get(f'/api/status/{job_id}').get_json()
+    assert ROOT_STATUS_KEYS <= set(body.keys())
+    assert body['state'] == 'FAILED'
+    assert body['error'] == 'boom'
+    assert body['recovery_suggestion'] == config.ERROR_RECOVERY_SUGGESTIONS['generic_error']
