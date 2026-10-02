@@ -74,7 +74,7 @@ class VideoDownloader:
         # yt-dlp options - prefer HD formats explicitly
         ydl_opts = {
             # Prefer 1080p > 720p > best available, with audio
-            'format': 'bestvideo[height>=720]+bestaudio/bestvideo+bestaudio/best',
+            'format': 'bestvideo[height<=1080]+bestaudio/best[height<=1080]',
             'outtmpl': output_template,
             'quiet': False,
             'no_warnings': False,
