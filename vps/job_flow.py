@@ -10,14 +10,19 @@ Replaces the root GPU pipeline stage by stage:
   Root's ``full/ai_clip_detector`` is NOT vendored, so the AI branch is not available
   on VPS (documented limitation).
 - COMPOSING crop branch: MediaPipe hybrid reframe (``reframe/``) replaces the YOLO
-  dynamic-crop + SpeakerFaceMatcher flow. The scale_to_fit branch is a verbatim root
-  copy (``core/reframer`` vendored verbatim from root — torch-free).
+  dynamic-crop + SpeakerFaceMatcher flow. Captions follow root's placement: the ASS
+  file is generated from the transcript per clip (root main.py:1774 pattern) and
+  burned INTO the 9:16 output by the hybrid reframer; the caption JSON is saved per
+  clip via CaptionManager (root main.py:1936-1943 pattern) so the editor routes and
+  the /api/reframe flow can reuse it. The scale_to_fit branch is a verbatim root
+  copy (``core/reframer`` vendored verbatim from root — torch-free, burns captions).
 - Batch mode: the whole VPS job is CPU-bound, so the BatchManager GPU lock — the
   1-concurrent-job knob — is held for the entire job (gpu_lock_callback is invoked
   only after the job settles).
 
-Known limitation: hybrid reframe does not burn ASS captions (root burns them during
-reframe); final VPS clips are caption-free.
+Note: ASS burn-in uses libass fonts available on the host/container; the hormozi
+style's "Bebas Neue" falls back to the default font when not installed (same as
+root's scale_to_fit path without bundled fonts).
 """
 import json
 import os
@@ -36,6 +41,7 @@ from core.clip_scorer import ClipScorer
 from core.clip_extractor import ClipExtractor
 from core.clip_composer import ClipComposer
 from core.caption_generator import CaptionGenerator
+from core.caption_manager import CaptionManager
 from core.hook_cover_generator import HookCoverGenerator
 from core.downloader import VideoDownloader
 from core.reframer import VideoReframer
@@ -323,8 +329,59 @@ def _detect_shots(video_path: str) -> list:
     return shots
 
 
-def reframe_clip_hybrid(job_id: str, clip: dict, video_path: str, job_dir: str) -> dict:
-    """MediaPipe hybrid reframe for one clip (spec §5). Replaces YOLO/speaker flow."""
+def _generate_clip_caption(job_id: str, clip: Dict, transcript_data: Dict, job_dir: str,
+                           reframe_mode: str = "crop", language: str = None) -> str:
+    """Generate the clip's ASS caption + per-clip caption JSON (spec §5 burn-in).
+
+    Mirrors root's placement — the ASS is generated BEFORE COMPOSING burns it:
+    - ASS: job_dir/clips/clip_{id:02d}_caption.ass, built from the FULL transcript
+      with clip_start/clip_end (generate_captions filters and rebases timings to
+      the extracted clip's 0-based timeline) — root main.py:1774 pattern.
+    - JSON: captions/clip_{id:02d}_caption.json via CaptionManager (root
+      main.py:1936-1943 pattern) for the editor routes and the /api/reframe flow.
+
+    Returns the ASS path, or '' when generation fails — the reframe then proceeds
+    caption-free (root passes caption_file only when the file exists).
+    """
+    clip_id = clip.get('clip_id', 1)
+    clips_dir = os.path.join(job_dir, "clips")
+    os.makedirs(clips_dir, exist_ok=True)
+    caption_path = os.path.join(clips_dir, f"clip_{clip_id:02d}_caption.ass")
+
+    try:
+        target_width, target_height = config.VIDEO_FORMATS["9:16"]
+        caption_generator.generate_captions(
+            transcript=transcript_data,
+            output_path=caption_path,
+            video_width=target_width,
+            video_height=target_height,
+            style=config.CAPTION_STYLE,
+            clip_start=clip['start'],
+            clip_end=clip['end'],
+            reframe_mode=reframe_mode,
+            language=language
+        )
+    except Exception as e:
+        logger.error(f"Clip {clip_id}: caption generation failed: {e}")
+        return ''
+
+    # Caption JSON for the editor routes + /api/reframe flow (root main.py:1936 pattern)
+    try:
+        caption_manager = CaptionManager()
+        caption_data = caption_manager.extract_caption_for_clip(transcript_data, clip['start'], clip['end'])
+        caption_manager.save_caption(job_id, clip_id, caption_data['segments'], edited=False)
+    except Exception as e:
+        logger.warning(f"Clip {clip_id}: caption JSON save failed: {e}")
+
+    return caption_path
+
+
+def reframe_clip_hybrid(job_id: str, clip: dict, video_path: str, job_dir: str,
+                        caption_file: str = None) -> dict:
+    """MediaPipe hybrid reframe for one clip (spec §5). Replaces YOLO/speaker flow.
+
+    caption_file (ASS, clip-relative timings) is burned into the 9:16 output when
+    provided and present — root burns captions during reframe (main.py:1786-1795)."""
     from reframe.face_sampler import sample_faces
     from reframe.hybrid_reframer import decide_shot_modes
     from reframe.hybrid_reframer import reframe_clip as ffmpeg_reframe
@@ -348,8 +405,8 @@ def reframe_clip_hybrid(job_id: str, clip: dict, video_path: str, job_dir: str) 
     shots = _detect_shots(raw_path)
     modes = decide_shot_modes(samples, shots, src_w=src_w, src_h=src_h)
     logger.info(f"Job {job_id} clip {clip.get('clip_id', 1)}: {len(shots)} shot(s), "
-                f"modes={[m['mode'] for m in modes]}")
-    ok = ffmpeg_reframe(raw_path, out_path, modes)
+                f"modes={[m['mode'] for m in modes]}, captions={'yes' if caption_file else 'no'}")
+    ok = ffmpeg_reframe(raw_path, out_path, modes, caption_file=caption_file)
     clip["file_9x16"] = out_path if ok else None
     clip["reframe_modes"] = modes
     if not ok:
@@ -374,11 +431,13 @@ def process_clip_with_dynamic_crop(
 ) -> Dict:
     """VPS replacement of root main.py:2134 ``process_clip_with_dynamic_crop``.
 
-    Root steps 2-6 (YOLO scene cuts, per-scene face analysis, SpeakerFaceMatcher
-    crop timeline, caption burn during speaker-tracked reframe) are replaced by the
-    MediaPipe hybrid reframe. Extraction (root step 1) and hook cover generation
-    (root step 7) are kept. crop_x is unknown in the hybrid flow, so the cover
-    generator falls back to its scale mode (root behavior when crop_x is None).
+    Root steps 2-4 (YOLO scene cuts, per-scene face analysis, SpeakerFaceMatcher
+    crop timeline) are replaced by the MediaPipe hybrid reframe. Caption
+    generation (root step 5, main.py:1774) is kept and the ASS file is burned
+    into the 9:16 output by the hybrid reframer. Extraction (root step 1) and
+    hook cover generation (root step 7) are kept. crop_x is unknown in the
+    hybrid flow, so the cover generator falls back to its scale mode (root
+    behavior when crop_x is None).
     """
     clip_id = clip.get('clip_id', 1)
     clips_dir = os.path.join(job_dir, "clips")
@@ -404,8 +463,19 @@ def process_clip_with_dynamic_crop(
     raw_clip_path = extract_result['output_path']
     clip['file_16x9'] = raw_clip_path
 
-    # Steps 2-6: hybrid reframe (per-shot face-aware crop / blurred fill)
-    clip = reframe_clip_hybrid(job_id, clip, video_path, job_dir)
+    # Step 2 (root step 5): generate ASS caption for this clip window — burned
+    # into the 9:16 output by the hybrid reframer below.
+    caption_path = _generate_clip_caption(
+        job_id, clip, transcript_data, job_dir,
+        reframe_mode="crop", language=language
+    )
+    clip['caption_file'] = caption_path if caption_path else None
+
+    # Steps 3-6: hybrid reframe (per-shot face-aware crop / blurred fill + caption burn)
+    clip = reframe_clip_hybrid(
+        job_id, clip, video_path, job_dir,
+        caption_file=caption_path if caption_path and os.path.exists(caption_path) else None
+    )
     reframed_path = clip.get('file_9x16')
     if reframed_path:
         clip['files'] = {'9:16': reframed_path}
@@ -880,6 +950,26 @@ def batch_process_video_vps(job_id: str, video_path: str, gpu_lock_callback=None
     process_video_vps(job_id, video_path, video_url, gpu_lock_callback=gpu_lock_callback)
 
 
+def _ass_from_caption_data(job_dir: str, clip: Dict, caption_data: Dict,
+                           language: str = None) -> str:
+    """Build a clip-relative ASS from saved caption JSON (root main.py:3208-3224
+    process_reframe_job pattern: load_caption -> generate_captions -> burn)."""
+    clip_id = clip.get('clip_id', 1)
+    caption_file = os.path.join(job_dir, f"clip_{clip_id:02d}_temp.ass")
+    caption_generator.generate_captions(
+        transcript={"segments": caption_data.get("segments", [])},
+        output_path=caption_file,
+        video_width=1080,
+        video_height=1920,
+        style=config.CAPTION_STYLE,
+        clip_start=clip['start'],
+        clip_end=clip['end'],
+        reframe_mode=config.REFRAME_MODE,
+        language=language
+    )
+    return caption_file
+
+
 def process_reframe_job_vps(
     reframe_job_id: str,
     job_id: str,
@@ -891,9 +981,11 @@ def process_reframe_job_vps(
     """VPS replacement of root main.py:3108 process_reframe_job.
 
     Per-clip hybrid reframe (reframe_clip_hybrid) instead of VideoReframer speaker
-    tracking. The VPS hybrid geometry is 9:16 only; other resolutions are skipped
-    and reported with path=None. Progress/results use root's /api/reframe status
-    shape: {status, progress, completed_clips, total_clips, results[]}.
+    tracking. Captions follow root: when caption_enabled, the saved caption JSON
+    (prefer_edited) is converted to ASS and burned into the 9:16 output. The VPS
+    hybrid geometry is 9:16 only; other resolutions are skipped and reported with
+    path=None. Progress/results use root's /api/reframe status shape:
+    {status, progress, completed_clips, total_clips, results[]}.
     """
     job_dir = os.path.join(config.TEMP_DIR, job_id)
     source_video = os.path.join(job_dir, "source.mp4")
@@ -919,6 +1011,18 @@ def process_reframe_job_vps(
         return
 
     all_clips = load_json(clip_ai_path)
+
+    # Language resolution from job metadata (root main.py:3160-3169 pattern)
+    metadata = load_json(os.path.join(job_dir, "metadata.json")) if os.path.exists(
+        os.path.join(job_dir, "metadata.json")) else {}
+    language_setting = metadata.get('whisper_language', config.WHISPER_LANGUAGE)
+    if language_setting == 'auto':
+        transcript_path = os.path.join(job_dir, "transcript.json")
+        language = load_json(transcript_path).get('language', 'id') if os.path.exists(transcript_path) else 'id'
+    else:
+        language = language_setting
+
+    caption_manager = CaptionManager()
 
     logger.info(f"Starting reframe job: {reframe_job_id}")
     logger.info(f"Processing {len(selected_clips)} clips x {len(resolutions)} resolutions")
@@ -952,8 +1056,18 @@ def process_reframe_job_vps(
                         continue
                     raw_path = extract_result['output_path']
 
+                # Captions: load edited-or-original caption JSON -> ASS -> burn (root pattern)
+                caption_file = None
+                if caption_enabled and config.CAPTION_ENABLED:
+                    try:
+                        caption_data = caption_manager.load_caption(job_id, clip_id, prefer_edited=True)
+                        caption_file = _ass_from_caption_data(job_dir, clip_info, caption_data, language)
+                    except FileNotFoundError:
+                        logger.warning(f"No caption found for clip {clip_id}, skipping captions")
+
                 clip_info['file_16x9'] = raw_path
-                clip_info = reframe_clip_hybrid(job_id, clip_info, source_video, job_dir)
+                clip_info = reframe_clip_hybrid(job_id, clip_info, source_video, job_dir,
+                                                caption_file=caption_file)
                 output_path = clip_info.get('file_9x16')
                 success = bool(output_path and os.path.exists(output_path))
 

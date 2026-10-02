@@ -63,6 +63,8 @@ def vps_dirs(monkeypatch, tmp_path):
     patching the config attributes is enough for them. ClipExtractor captured
     config.BASE_DIR at import time (root main.py instantiation pattern), so the
     flow gets a fresh instance whose clips dir lives under the isolated root.
+    config.BASE_DIR is patched for call-time readers (CaptionManager saves the
+    per-clip caption JSON under <BASE_DIR>/temp/<job>/captions/).
     """
     temp = tmp_path / 'temp'
     output = tmp_path / 'output'
@@ -70,6 +72,7 @@ def vps_dirs(monkeypatch, tmp_path):
     output.mkdir()
     monkeypatch.setattr(config, 'TEMP_DIR', str(temp))
     monkeypatch.setattr(config, 'OUTPUT_DIR', str(output))
+    monkeypatch.setattr(config, 'BASE_DIR', str(tmp_path))
 
     from core.clip_extractor import ClipExtractor
     monkeypatch.setattr(job_flow, 'clip_extractor', ClipExtractor(base_dir=str(tmp_path)))
@@ -263,6 +266,19 @@ def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_v
     # hook-cover TTS hits the network; stub only the cover leg (composition stays real)
     monkeypatch.setattr(job_flow.hook_cover_generator, 'generate_cover', lambda *a, **k: None)
 
+    # Caption burn-in spy: wrap the REAL hybrid reframer so the assertion checks
+    # the reframe actually received the clip's ASS file (and still burns it for real)
+    import reframe.hybrid_reframer as hr
+    real_reframe_clip = hr.reframe_clip
+    caption_files_seen = []
+
+    def spy_reframe_clip(video_path, out_path, modes, out_w=1080, out_h=1920, caption_file=None):
+        caption_files_seen.append(caption_file)
+        return real_reframe_clip(video_path, out_path, modes, out_w=out_w, out_h=out_h,
+                                 caption_file=caption_file)
+
+    monkeypatch.setattr(hr, 'reframe_clip', spy_reframe_clip)
+
     job_id = create_job('url', 'https://example.com/watch?v=fixture',
                         channel='Test', title='Fixture')['job_id']
 
@@ -288,6 +304,25 @@ def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_v
     for name in nine_by_six:
         w, h = job_flow._probe_dims(os.path.join(clips_dir, name))
         assert (w, h) == (1080, 1920), (name, w, h)
+
+    # caption burn-in (spec §5): ASS generated per clip BEFORE the burn and
+    # handed to the hybrid reframer; real Dialogue events from the transcript
+    for clip_id in (1, 2):
+        ass_path = os.path.join(clips_dir, f'clip_{clip_id:02d}_caption.ass')
+        assert os.path.exists(ass_path), ass_path
+        with open(ass_path, encoding='utf-8') as f:
+            ass_content = f.read()
+        assert '[Script Info]' in ass_content
+        assert 'Dialogue:' in ass_content
+    assert len(caption_files_seen) == 2, caption_files_seen
+    for caption_file in caption_files_seen:
+        assert caption_file and os.path.exists(caption_file)
+        assert caption_file.endswith('_caption.ass')
+
+    # caption JSON saved per clip via CaptionManager (editor routes + /api/reframe)
+    captions_json_dir = os.path.join(str(tmp_path), 'temp', job_id, 'captions')
+    for clip_id in (1, 2):
+        assert os.path.exists(os.path.join(captions_json_dir, f'clip_{clip_id:02d}_caption.json'))
 
     # final_clips.json: agent contract artifact with files['9:16'] set to real files
     final_clips = load_json(os.path.join(job_dir, 'final_clips.json'))

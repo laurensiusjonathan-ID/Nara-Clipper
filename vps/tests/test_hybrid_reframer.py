@@ -122,3 +122,97 @@ def test_reframe_clip_returns_false_on_ffmpeg_failure(monkeypatch):
     monkeypatch.setattr("subprocess.run", lambda *a, **k: FakeCompleted())
     modes = [{"mode": "crop", "crop_x": 100, "start": 0.0, "end": 1.0}]
     assert hr.reframe_clip("in.mp4", "out.mp4", modes) is False
+
+
+# ============================================================
+# Caption burn-in (spec §5) — controller follow-up Task 10
+# ============================================================
+
+def test_filter_complex_burns_caption(tmp_path):
+    """ass= appended AFTER the final concat/null step, on the [vout] chain."""
+    ass = tmp_path / "clip_01_caption.ass"
+    ass.write_text("[Script Info]\n", encoding="utf-8")
+    modes = [{"mode": "crop", "crop_x": 100, "start": 0.0, "end": 2.0}]
+    graph, out_label = build_filter_complex(modes, out_w=1080, out_h=1920, caption_file=str(ass))
+    # escaping copied from vendored core/reframer.py (:93/:307):
+    # backslashes -> forward slashes, ':' escaped for the filtergraph
+    escaped = str(ass).replace("\\", "/").replace(":", "\\:")
+    assert f",ass='{escaped}'" in graph
+    # single mode: null passthrough output -> ass -> [vout]
+    assert f"null,ass='{escaped}'[vout]" in graph
+    assert out_label == "[vout]"
+
+
+def test_filter_complex_caption_burned_after_concat(tmp_path):
+    """Multi-shot: concat output -> ass -> [vout] (captions follow the final geometry)."""
+    ass = tmp_path / "clip_02_caption.ass"
+    ass.write_text("[Script Info]\n", encoding="utf-8")
+    modes = [
+        {"mode": "crop", "crop_x": 100, "start": 0.0, "end": 1.0},
+        {"mode": "fill", "start": 1.0, "end": 2.0},
+    ]
+    graph, out_label = build_filter_complex(modes, out_w=1080, out_h=1920, caption_file=str(ass))
+    escaped = str(ass).replace("\\", "/").replace(":", "\\:")
+    assert f"concat=n=2:v=1:a=0,ass='{escaped}'[vout]" in graph
+    assert out_label == "[vout]"
+
+
+def test_filter_complex_without_caption_has_no_ass():
+    modes = [{"mode": "crop", "crop_x": 100, "start": 0.0, "end": 2.0}]
+    graph, _ = build_filter_complex(modes, out_w=1080, out_h=1920)
+    assert "ass=" not in graph
+
+    graph, _ = build_filter_complex(modes, out_w=1080, out_h=1920, caption_file=None)
+    assert "ass=" not in graph
+
+
+def test_filter_complex_missing_caption_file_is_noop(tmp_path):
+    """Missing ASS file falls back to caption-free output (root's if-exists behavior)."""
+    modes = [{"mode": "crop", "crop_x": 100, "start": 0.0, "end": 2.0}]
+    graph, _ = build_filter_complex(modes, caption_file=str(tmp_path / "missing.ass"))
+    assert "ass=" not in graph
+
+
+def test_reframe_clip_threads_caption_to_ffmpeg(monkeypatch, tmp_path):
+    """reframe_clip passes caption_file through into the ffmpeg filter_complex."""
+    import reframe.hybrid_reframer as hr
+
+    ass = tmp_path / "c.ass"
+    ass.write_text("[Script Info]\n", encoding="utf-8")
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = list(cmd)
+
+        class FakeCompleted:
+            returncode = 0
+        return FakeCompleted()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    modes = [{"mode": "crop", "crop_x": 0, "start": 0.0, "end": 1.0}]
+    assert hr.reframe_clip("in.mp4", "out.mp4", modes, caption_file=str(ass)) is True
+    graph = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
+    assert ",ass='" in graph
+    escaped = str(ass).replace("\\", "/").replace(":", "\\:")
+    assert f"ass='{escaped}'" in graph
+
+
+def test_reframe_clip_without_caption_keeps_pure_cmd(monkeypatch, tmp_path):
+    """_build_ffmpeg_cmd stays pure: no caption -> graph unchanged, no ass=."""
+    import reframe.hybrid_reframer as hr
+
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = list(cmd)
+
+        class FakeCompleted:
+            returncode = 0
+        return FakeCompleted()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    modes = [{"mode": "crop", "crop_x": 0, "start": 0.0, "end": 1.0}]
+    assert hr.reframe_clip("in.mp4", "out.mp4", modes) is True
+    graph = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
+    assert "ass=" not in graph
+    assert graph.endswith("[vout]")

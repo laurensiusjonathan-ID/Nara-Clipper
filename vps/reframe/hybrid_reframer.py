@@ -3,12 +3,15 @@
 >=2 faces -> blurred fill (whole frame visible, nobody cut off).
 0 faces -> center crop fallback.
 Output is a per-shot ffmpeg filter_complex; audio passes through untouched
-(shots are contiguous and cover the whole clip).
+(shots are contiguous and cover the whole clip). An optional ASS caption file
+is burned into the 9:16 output by appending ass= to the final concat/null chain
+(same escaping as vendored core/reframer.py — spec §5 caption burn-in).
 
 Known limitation: build_filter_complex assumes a 1080p LANDSCAPE source
 (src_h=1080) for its crop-width math — the pipeline gate (Task 3) guarantees
 short side >= 1080 for the landscape path, which is the only caller today.
 Portrait sources would need their own crop geometry and are not handled here."""
+import os
 from statistics import median
 
 
@@ -40,10 +43,27 @@ def decide_shot_modes(samples: list, shots: list, out_w: int = 1080, out_h: int 
     return modes
 
 
-def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920) -> tuple:
+def _caption_filter(caption_file) -> str:
+    """`ass=` fragment appended to the final video chain, or '' without captions.
+
+    Path escaping copied verbatim from vendored core/reframer.py (:93 / :307):
+    backslashes become forward slashes and colons are escaped for the filtergraph.
+    """
+    if caption_file and os.path.exists(caption_file):
+        escaped_caption = caption_file.replace("\\", "/").replace(":", "\\:")
+        return f",ass='{escaped_caption}'"
+    return ""
+
+
+def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920,
+                         caption_file: str = None) -> tuple:
     """Build one filter_complex string + final label.
     Source is assumed 1080p landscape (gate guarantees short side >= 1080).
-    Crop segments use the 9:16 crop width at source height."""
+    Crop segments use the 9:16 crop width at source height.
+
+    caption_file: optional ASS subtitle path — burned into the 9:16 output by
+    appending ass= AFTER the final concat/null step (captions render over the
+    already-normalized [vout] chain, so they follow the crop/fill geometry)."""
     src_h = 1080
     crop_w = _crop_width(src_h, out_w, out_h)
     parts = []
@@ -70,9 +90,11 @@ def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920) -> t
     graph = ";".join(parts)
     n = len(modes)
     if n == 1:
-        graph += f";{labels[0]}null[vout]"
+        graph += f";{labels[0]}null"
     else:
-        graph += ";" + "".join(labels) + f"concat=n={n}:v=1:a=0[vout]"
+        graph += ";" + "".join(labels) + f"concat=n={n}:v=1:a=0"
+    # Caption burn-in rides on the final chain: concat/null output -> ass -> [vout]
+    graph += _caption_filter(caption_file) + "[vout]"
     return graph, "[vout]"
 
 
@@ -90,9 +112,13 @@ def _build_ffmpeg_cmd(video_path: str, out_path: str, graph: str, vout: str) -> 
 
 
 def reframe_clip(video_path: str, out_path: str, modes: list, out_w: int = 1080,
-                 out_h: int = 1920) -> bool:
-    """Run the ffmpeg reframe. Returns True on success."""
+                 out_h: int = 1920, caption_file: str = None) -> bool:
+    """Run the ffmpeg reframe. Returns True on success.
+
+    caption_file (ASS) is burned into the 9:16 output when provided and present
+    on disk; a missing file silently falls back to caption-free output (root's
+    caption_file-if-exists behavior)."""
     import subprocess
-    graph, vout = build_filter_complex(modes, out_w, out_h)
+    graph, vout = build_filter_complex(modes, out_w, out_h, caption_file=caption_file)
     cmd = _build_ffmpeg_cmd(video_path, out_path, graph, vout)
     return subprocess.run(cmd, capture_output=True).returncode == 0
