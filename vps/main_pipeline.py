@@ -213,7 +213,10 @@ def download_video():
         # Get per-video settings
         language = data.get('language', config.WHISPER_LANGUAGE)
 
-        # Get video info first (for channel/title in job ID)
+        # Get video info first (for channel/title in job ID).
+        # NOTE: this is the second yt-dlp pass (pre_gate_url already fetched raw
+        # info) — kept separate so the gate stays a standalone, individually
+        # patchable check and the metadata fetch stays root-faithful (:571).
         video_info = downloader.get_video_info(url)
         source_channel = video_info.get('uploader', '')
         video_title = video_info.get('title', '')
