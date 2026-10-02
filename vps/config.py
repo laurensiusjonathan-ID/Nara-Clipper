@@ -82,7 +82,7 @@ REFRAME_MODE = "crop"  # Options: "crop", "scale_to_fit"
 VPS_FACE_SAMPLE_FPS = int(os.getenv("VPS_FACE_SAMPLE_FPS", "2"))
 VPS_MIN_SOURCE_SHORT_SIDE = int(os.getenv("VPS_MIN_SOURCE_SHORT_SIDE", "1080"))
 VPS_TRANSCRIPT_MODE = os.getenv("VPS_TRANSCRIPT_MODE", "auto")  # auto|force_subs|force_whisper
-VPS_JOBS_DIR = os.getenv("VPS_JOBS_DIR", "downloads")
+VPS_JOBS_DIR = os.getenv("VPS_JOBS_DIR", DOWNLOAD_DIR)
 
 FACE_DETECTION_MODEL = "yolov8n-face.pt"  # Face-specific YOLOv8 model (compatible with ultralytics <8.2)
 FACE_CENTERING = False if LITE_MODE else True  # Lite: no YOLO, just center crop
