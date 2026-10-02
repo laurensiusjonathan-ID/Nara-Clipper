@@ -61,30 +61,45 @@ def parse_json3(data: dict, language: str = FIXTURE_LANGUAGE_DEFAULT) -> dict:
     }
 
 
-def _read_subtitle_file(dest_dir: str, video_id: str) -> Optional[dict]:
-    """Look for a downloaded json3 subtitle file and parse it. Returns None if absent."""
-    for root, _dirs, files in os.walk(dest_dir):
-        for name in files:
-            if name.startswith(video_id) and name.endswith(".json3"):
-                with open(os.path.join(root, name), encoding="utf-8") as f:
-                    return parse_json3(json.load(f))
+def _read_subtitle_file(dest_dir: str, video_id: str,
+                        language: str = FIXTURE_LANGUAGE_DEFAULT) -> Optional[dict]:
+    """Read the best json3 subtitle file for `video_id` from the flat dest_dir.
+
+    yt-dlp downloads every requested language that exists (e.g. abc123.id.json3
+    next to abc123.en.json3), so the requested language wins over alphabetical
+    order and threads into parse_json3 instead of relying on its default.
+    Returns None when no json3 file is present.
+    """
+    if not os.path.isdir(dest_dir):
+        return None
+    with os.scandir(dest_dir) as entries:
+        names = [e.name for e in entries
+                 if e.name.startswith(video_id) and e.name.endswith(".json3")]
+    names.sort(key=lambda n: (0 if n.startswith(f"{video_id}.{language}") else 1, n))
+    for name in names:
+        with open(os.path.join(dest_dir, name), encoding="utf-8") as f:
+            return parse_json3(json.load(f), language)
     return None
 
 
 def fetch_subtitles(url: str, dest_dir: str, language: str = FIXTURE_LANGUAGE_DEFAULT,
                     cookiefile: Optional[str] = None) -> Optional[dict]:
-    """Download manual+auto subtitles (json3) for `url` into dest_dir.
+    """Download manual+auto subtitles (json3) for a single `url` into dest_dir.
 
-    Returns transcript dict, or None when the video has no usable subtitle track.
+    The requested `language` is preferred when yt-dlp lands several subtitle
+    tracks in dest_dir. Returns transcript dict, or None when the video has no
+    usable subtitle track.
     """
     os.makedirs(dest_dir, exist_ok=True)
     opts = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
+        "noplaylist": True,
         "writesubtitles": True,
         "writeautomaticsub": True,
-        "subtitleslangs": [language, f"{language}-*", "en"],
+        # yt-dlp treats these as regex: lang.* also matches lang-US style codes.
+        "subtitleslangs": [language, f"{language}.*", "en.*"],
         "subtitlesformat": "json3/best",
         "outtmpl": os.path.join(dest_dir, "%(id)s.%(ext)s"),
     }
@@ -99,5 +114,7 @@ def fetch_subtitles(url: str, dest_dir: str, language: str = FIXTURE_LANGUAGE_DE
         close = getattr(ydl, "close", None)
         if callable(close):
             close()
+    if not info or not info.get("id"):
+        return None
     video_id = info.get("id")
-    return _read_subtitle_file(dest_dir, video_id)
+    return _read_subtitle_file(dest_dir, video_id, language=language)
