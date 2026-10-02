@@ -42,9 +42,23 @@ def test_filter_complex_crop_only():
     modes = [{"mode": "crop", "crop_x": 100, "start": 0.0, "end": 2.0}]
     graph, out_label = build_filter_complex(modes, out_w=1080, out_h=1920)
     assert "crop=608:1080:100:0" in graph
+    # setsar=1 after scale: without it the 608x1080 crop carries SAR 1216:1215
+    # into the encode (and concat rejects mismatched SAR against fill segments)
+    assert "setsar=1" in graph
     # single segment: no concat, just a null passthrough to [vout]
     assert "null[vout]" in graph
     assert "concat" not in graph
+    assert out_label == "[vout]"
+
+
+def test_filter_complex_fill_only():
+    modes = [{"mode": "fill", "start": 0.0, "end": 2.0}]
+    graph, out_label = build_filter_complex(modes, out_w=1080, out_h=1920)
+    assert "boxblur" in graph and "overlay" in graph
+    # the scale-increase+crop background path yields SAR 10240:10239; setsar=1
+    # forces square pixels so the encode does not carry non-square SAR
+    assert "setsar=1" in graph
+    assert "null[vout]" in graph and "concat" not in graph
     assert out_label == "[vout]"
 
 
@@ -56,6 +70,9 @@ def test_filter_complex_mixed():
     graph, out_label = build_filter_complex(modes, out_w=1080, out_h=1920)
     assert "split" in graph and "boxblur" in graph and "overlay" in graph
     assert "concat=n=2" in graph
+    # one setsar=1 per branch (crop scale + fill overlay): concat rejects
+    # mismatched SAR between the two segment outputs otherwise
+    assert graph.count("setsar=1") == 2
     assert out_label == "[vout]"
 
 

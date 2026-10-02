@@ -53,7 +53,7 @@ def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920) -> t
         if m["mode"] == "crop":
             parts.append(
                 f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS,"
-                f"crop={crop_w}:{src_h}:{m['crop_x']}:0,scale={out_w}:{out_h}[c{i}]"
+                f"crop={crop_w}:{src_h}:{m['crop_x']}:0,scale={out_w}:{out_h},setsar=1[c{i}]"
             )
             labels.append(f"[c{i}]")
         else:
@@ -65,7 +65,7 @@ def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920) -> t
                 f"crop={out_w}:{out_h},boxblur=20:2[bb{i}]"
             )
             parts.append(f"[f{i}]scale={out_w}:-2[fs{i}]")
-            parts.append(f"[bb{i}][fs{i}]overlay=0:(H-h)/2[fl{i}]")
+            parts.append(f"[bb{i}][fs{i}]overlay=0:(H-h)/2,setsar=1[fl{i}]")
             labels.append(f"[fl{i}]")
     graph = ";".join(parts)
     n = len(modes)
