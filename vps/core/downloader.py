@@ -71,10 +71,12 @@ class VideoDownloader:
         else:
             output_template = os.path.join(output_dir, "%(title)s.%(ext)s")
 
-        # yt-dlp options - prefer HD formats explicitly
+        # yt-dlp options - the 1080p hard cap is the VPS quality gate: landscape
+        # videos hit the height cap, portrait videos the width cap. The trailing
+        # /best exists only so the selector can't hard-fail; the post-download
+        # quality gate stays authoritative.
         ydl_opts = {
-            # Prefer 1080p > 720p > best available, with audio
-            'format': 'bestvideo[height<=1080]+bestaudio/best[height<=1080]',
+            'format': 'bestvideo[height<=1080]+bestaudio/bestvideo[width<=1080]+bestaudio/best[height<=1080]/best',
             'outtmpl': output_template,
             'quiet': False,
             'no_warnings': False,
@@ -170,6 +172,37 @@ class VideoDownloader:
 
         except Exception as e:
             logger.error(f"Failed to get video info: {str(e)}")
+            raise
+
+    def get_raw_info(self, url: str) -> dict:
+        """
+        Get the raw yt-dlp info dict (includes formats) for resolution gating
+
+        Args:
+            url: Video URL
+
+        Returns:
+            Raw info dictionary from yt-dlp
+        """
+        logger.info(f"Fetching raw video info: {url}")
+
+        ydl_opts = {
+            'quiet': True,
+            'no_warnings': True,
+            'skip_download': True,
+            'noplaylist': True,
+            **self._get_cookie_opts(),
+            **self._get_youtube_opts(),
+        }
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                logger.info(f"Raw video info retrieved: {info.get('title', 'Unknown')}")
+                return info
+
+        except Exception as e:
+            logger.error(f"Failed to get raw video info: {str(e)}")
             raise
 
     def download_thumbnail(self, thumbnail_url: str, output_path: str) -> Optional[str]:

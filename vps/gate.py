@@ -3,6 +3,7 @@ Pre-download: judge yt-dlp info dict. Post-download: judge the actual file via f
 import json
 import subprocess
 from dataclasses import dataclass
+from typing import Optional
 
 import config
 
@@ -18,9 +19,9 @@ def _short_side(width: int, height: int) -> int:
     return min(width, height)
 
 
-def check_resolution_meta(info: dict, min_short_side: int = None) -> GateResult:
-    """Judge a yt-dlp info dict (from get_video_info / dump_single_json)."""
-    limit = min_short_side or config.VPS_MIN_SOURCE_SHORT_SIDE
+def check_resolution_meta(info: dict, min_short_side: Optional[int] = None) -> GateResult:
+    """Judge a yt-dlp info dict (from get_raw_info / dump_single_json)."""
+    limit = config.VPS_MIN_SOURCE_SHORT_SIDE if min_short_side is None else min_short_side
     best = 0
     for f in info.get("formats", []):
         if f.get("vcodec") in (None, "none"):
@@ -35,14 +36,20 @@ def check_resolution_meta(info: dict, min_short_side: int = None) -> GateResult:
     return GateResult(True, best, f"OK: {best}p available (>= {limit}p)")
 
 
-def check_resolution_file(path: str, min_short_side: int = None) -> GateResult:
+def check_resolution_file(path: str, min_short_side: Optional[int] = None) -> GateResult:
     """Judge the downloaded file via ffprobe (authoritative post-download check)."""
-    limit = min_short_side or config.VPS_MIN_SOURCE_SHORT_SIDE
+    limit = config.VPS_MIN_SOURCE_SHORT_SIDE if min_short_side is None else min_short_side
     cmd = [
         "ffprobe", "-v", "error", "-select_streams", "v:0",
         "-show_entries", "stream=width,height", "-of", "json", path,
     ]
-    out = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE).communicate()[0]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        return GateResult(False, 0, "ffprobe binary not found on PATH")
+    out, err = proc.communicate()
+    if proc.returncode != 0:
+        return GateResult(False, 0, f"ffprobe failed: {err.decode('utf-8', 'replace')[:200]}")
     streams = json.loads(out.decode("utf-8") or "{}").get("streams", [])
     if not streams:
         return GateResult(False, 0, "ffprobe found no video stream")
@@ -54,7 +61,8 @@ def check_resolution_file(path: str, min_short_side: int = None) -> GateResult:
 
 
 def pre_gate_url(url: str) -> GateResult:
-    """Convenience: fetch info via vendored downloader and run the pre-gate."""
+    """Convenience: fetch raw info via vendored downloader and run the pre-gate."""
+    # Lazy import defers the yt-dlp import until this helper is actually used.
     from core.downloader import VideoDownloader
-    info = VideoDownloader().get_video_info(url)
+    info = VideoDownloader().get_raw_info(url)
     return check_resolution_meta(info)
