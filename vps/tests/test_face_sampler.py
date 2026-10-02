@@ -39,20 +39,28 @@ class FakeDetector:
 class FakeCap:
     """Stands in for cv2.VideoCapture with controllable fps/total and a real
     sequential grab()/retrieve() flow, so the sampler's cheap-decode path is
-    exercised."""
-    def __init__(self, fps, total):
+    exercised. Fail-at knobs simulate mid-stream failures."""
+    def __init__(self, fps, total, opened=True, fail_grab_at=None, fail_retrieve_at=None):
         self.fps, self.total = fps, total
+        self.opened = opened
+        self.fail_grab_at = fail_grab_at          # grab() returns False at this frame index
+        self.fail_retrieve_at = fail_retrieve_at  # retrieve() returns (False, None) at this frame index
         self.grab_index = -1  # index of last grabbed frame
         self.released = False
     def get(self, prop):
         # cv2.CAP_PROP_FPS / cv2.CAP_PROP_FRAME_COUNT (literals vary by build)
         return {cv2.CAP_PROP_FPS: self.fps, cv2.CAP_PROP_FRAME_COUNT: self.total}.get(prop, 0.0)
+    def isOpened(self):
+        return self.opened
     def grab(self):
-        if self.grab_index + 1 >= self.total:
+        nxt = self.grab_index + 1
+        if nxt >= self.total or nxt == self.fail_grab_at:
             return False
-        self.grab_index += 1
+        self.grab_index = nxt
         return True
     def retrieve(self):
+        if self.grab_index == self.fail_retrieve_at:
+            return False, None
         return True, [self.grab_index]  # trivial non-None frame
     def release(self):
         self.released = True
@@ -104,3 +112,36 @@ def test_zero_faces_recorded(monkeypatch):
     assert len(samples) == 10
     assert samples[0]["n"] == 0 and samples[0]["cx"] == []
     assert samples[3]["t"] == 0.6  # frame 15 / 25 fps
+
+
+def test_grab_failure_stops_early(monkeypatch):
+    import reframe.face_sampler as fs
+    monkeypatch.setattr(fs.mp.solutions.face_detection, "FaceDetection", lambda **k: FakeDetector([1]))
+    monkeypatch.setattr(fs.cv2, "VideoCapture", lambda path: FakeCap(fps=30.0, total=300, fail_grab_at=100))
+    monkeypatch.setattr(fs.cv2, "cvtColor", lambda frame, code: frame)
+    samples = sample_faces("fake.mp4", sample_fps=2)
+    # interval 15: sampled frames 0,15,...,90 before grab dies at 100 -> 7 samples
+    assert len(samples) == 7
+    assert samples[-1]["t"] == 3.0
+
+
+def test_retrieve_failure_skips_sample(monkeypatch):
+    import reframe.face_sampler as fs
+    monkeypatch.setattr(fs.mp.solutions.face_detection, "FaceDetection", lambda **k: FakeDetector([1]))
+    monkeypatch.setattr(fs.cv2, "VideoCapture", lambda path: FakeCap(fps=30.0, total=300, fail_retrieve_at=30))
+    monkeypatch.setattr(fs.cv2, "cvtColor", lambda frame, code: frame)
+    samples = sample_faces("fake.mp4", sample_fps=2)
+    # 20 sampled frames minus frame 30 (retrieve fails) = 19
+    assert len(samples) == 19
+    assert all(s["t"] != 1.0 for s in samples)
+
+
+def test_sample_fps_above_fps_clamps_interval(monkeypatch):
+    import reframe.face_sampler as fs
+    monkeypatch.setattr(fs.mp.solutions.face_detection, "FaceDetection", lambda **k: FakeDetector([1]))
+    monkeypatch.setattr(fs.cv2, "VideoCapture", lambda path: FakeCap(fps=30.0, total=10))
+    monkeypatch.setattr(fs.cv2, "cvtColor", lambda frame, code: frame)
+    # interval = max(1, round(30/60)) = max(1, 0) = 1 -> every frame sampled
+    samples = sample_faces("fake.mp4", sample_fps=60)
+    assert len(samples) == 10
+    assert samples[3]["t"] == 0.1
