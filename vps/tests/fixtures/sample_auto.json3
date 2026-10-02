@@ -1,0 +1,9 @@
+{
+  "events": [
+    {"tStartMs": 0, "dDurationMs": 2000,
+     "segs": [{"utf8": "halo", "tOffsetMs": 0}, {"utf8": " ", "tOffsetMs": 300}, {"utf8": "semua", "tOffsetMs": 480}]},
+    {"tStartMs": 2000, "dDurationMs": 2500,
+     "segs": [{"utf8": "hari ini kita", "tOffsetMs": 0}]},
+    {"aAppend": 1, "segs": [{"utf8": "\n"}]}
+  ]
+}
