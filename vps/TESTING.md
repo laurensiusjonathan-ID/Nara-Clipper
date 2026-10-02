@@ -1,0 +1,171 @@
+# Panduan Testing — Nara VPS Pipeline
+
+Tiga lapis pengujian: unit (PC lokal), integration (PC lokal, Docker Desktop),
+dan E2E (di VPS sungguhan).
+
+---
+
+## 1. Unit test (PC lokal)
+
+Dari folder `vps/` dengan venv khusus VPS (Windows; venv ada di root repo):
+
+```bash
+cd vps
+../venv-vps/Scripts/python.exe -m pytest tests/ -v
+```
+
+Python 3.11 apa pun dengan `vps/requirements.txt` terpasang juga bisa:
+
+```bash
+python -m pytest tests/ -v
+```
+
+Total **66 test**, mencakup:
+
+| File | Cakupan |
+|---|---|
+| `tests/test_youtube_subs.py` | Parser subtitle (json3 / auto-subs) |
+| `tests/test_gate.py` | Pre-gate 1080p (meta yt-dlp + ffprobe) |
+| `tests/test_provider.py` | Rantai transcript provider (subs → whisper) |
+| `tests/test_whisper_cpu.py` | Fallback faster-whisper CPU |
+| `tests/test_face_sampler.py` | Sampler wajah MediaPipe |
+| `tests/test_hybrid_reframer.py` | Reframer hybrid (mode crop/fill, setsar) |
+| `tests/test_main_pipeline_api.py` | Kontrak API (`/api/download-video`, status, gate 422) |
+| `tests/test_same_origin_guard.py` | Same-origin guard |
+| `tests/test_app.py` | Entrypoint `app_vps.py` |
+
+Menjalankan dari **root repo** juga menghasilkan hasil yang sama — `vps/conftest.py`
+menghapus `config`, `core`, `main_pipeline`, `job_flow` dari `sys.modules` sehingga
+modul root tidak bocor ke dalam test VPS.
+
+---
+
+## 2. Integration test (PC lokal, Docker Desktop)
+
+Pastikan `vps/.env` sudah ada (copy dari `.env.example` — compose menuntutnya saat
+membaca project), lalu build:
+
+```bash
+cd vps/docker
+docker compose build
+docker compose up -d nara-vps
+curl http://127.0.0.1:5000/api/health
+# -> {"app_mode":"vps","torch_free":true,"version":"1.0.0"}
+```
+
+### Fixture video uji (60 detik, 1080p, ada audio)
+
+```bash
+ffmpeg -f lavfi -i testsrc2=duration=60:size=1920x1080:rate=30 \
+       -f lavfi -i sine=frequency=440:duration=60 \
+       -c:v libx264 -c:a aac fixture.mp4
+```
+
+### Cek perilaku hybrid reframe (crop + fill campuran)
+
+Setelah ada job selesai (atau pakai unit `test_hybrid_reframer.py` untuk level filter),
+reframe beberapa clip sekaligus via API:
+
+```bash
+curl -H "Origin: http://127.0.0.1:5000" -H "Content-Type: application/json" \
+     -d '{"selected_clips":[1,2],"resolutions":["9:16"]}' \
+     http://127.0.0.1:5000/api/reframe/<job_id>
+```
+
+Poll `GET /api/reframe/<reframe_job_id>/status` hingga `status: "completed"`, lalu
+verifikasi file hasil dengan `ffprobe`.
+
+Hasil yang diharapkan: daftar mode campuran `crop` + `fill` menghasilkan file
+**1080x1920**. Verifikasi dengan `ffprobe` (dimensi 1080x1920, SAR tetap 1:1).
+Regresi `setsar=1` dijaga oleh unit test: tanpa `setsar=1`, crop 608x1080 membawa
+SAR 1216:1215 dan jalur fill SAR 10240:10239 — concat menolak stream dengan SAR
+berbeda; `test_filter_complex_mixed` mematok tepat satu `setsar=1` per cabang.
+
+### Job nyata via API (video YouTube pendek)
+
+Dari PC lokal melalui tunnel (`ssh -L 5000:127.0.0.1:5000`), atau langsung di mesin
+lokal bila server dijalankan di sana — header `Origin` diperlukan agar lolos guard:
+
+```bash
+curl -H "Origin: http://127.0.0.1:5000" -H "Content-Type: application/json" \
+     -d '{"url":"https://www.youtube.com/watch?v=<VIDEO_PENDEK_DENGAN_AUTO_SUBS>"}' \
+     http://127.0.0.1:5000/api/download-video
+# -> {"job_id":"...","message":"Download started"}
+
+curl http://127.0.0.1:5000/api/status/<job_id>
+```
+
+Yang diharapkan: state berjalan `DOWNLOADING → TRANSCRIBING → ANALYZING → CLIPPING →
+COMPOSING → COMPLETED`, clips tersedia di `/api/clips/<job_id>`, dan caption ter-burn
+terlihat pada video hasil reframe.
+
+### Fallback Whisper (video TANPA subtitle)
+
+Set `VPS_TRANSCRIPT_MODE=force_whisper` di `vps/.env`, recreate container
+(`docker compose up -d --force-recreate`), lalu proses video tanpa subtitle.
+Job harus tetap selesai lewat fallback faster-whisper `small` int8.
+Catatan: **run pertama mengunduh ±460 MB** model dari HuggingFace — stage
+`TRANSCRIBING` akan sangat lama pada run pertama ini saja; setelah itu model ter-cache
+di `models/hf/`.
+
+### Gate 1080p (sumber ≤720p ditolak)
+
+```bash
+curl -H "Origin: http://127.0.0.1:5000" -H "Content-Type: application/json" \
+     -d '{"url":"https://www.youtube.com/watch?v=<VIDEO_720P>"}' \
+     http://127.0.0.1:5000/api/download-video
+# -> HTTP 422 {"error":"Source max resolution ...p is below mandatory 1080p","job_id":null}
+```
+
+Tidak ada job dan tidak ada unduhan yang dibuat.
+
+---
+
+## 3. E2E (di VPS)
+
+Prasyarat: deployment lengkap mengikuti `DEPLOYMENT.md` (server jalan, `channels.json`
+terisi, token OAuth tersalin, `docker compose --profile auto up -d`).
+
+### Alur agent end-to-end
+
+1. Upload satu video baru ke channel sumber (atau jalankan backfill manual).
+2. Tunggu satu siklus agent (`AGENT_INTERVAL_SECONDS`, default 3600) — atau
+   `docker logs -f nara-agent` untuk memantau.
+3. Verifikasi: **draft private muncul di YouTube Studio** pada channel tujuan
+   (upload selalu `privacy_status: private`).
+4. Arsip clip terungkap ada di `agent-data/spool/uploaded/<tanggal>/<job_id>/` di VPS.
+
+### Sumber daya dan throughput
+
+Selama job sumber 1 jam berjalan, pantau:
+
+```bash
+docker stats --no-stream
+```
+
+Target (spec desain):
+
+- **RAM peak < 2,5 GB** di `docker stats` (limit container `mem_limit: 3g` + swap 2 GB).
+- **Wall-clock ≤ 40 menit** untuk sumber 1 jam (realistis 20–40 menit).
+
+### Benchmark leg fallback
+
+Proses satu sumber 1 jam TANPA subtitle (`VPS_TRANSCRIPT_MODE=force_whisper`) dan ukur
+durasi stage `TRANSCRIBING` di log `docker logs nara-vps`.
+
+Bila transkripsi Whisper melewati ±30 menit pada 2 core, kecilkan beam dan ukur ulang:
+tambahkan `"beam_size": 1` pada dict `kwargs` di `vps/transcript/whisper_cpu.py`
+(panggilan `model.transcribe(audio_path, **kwargs)`), lalu rebuild
+(`docker compose build && docker compose up -d`). Catatan: plan desain menyebut knob
+env `VPS_WHISPER_BEAM_SIZE` (default 5), tetapi knob env itu belum ada di kode —
+penyesuaian saat ini dilakukan langsung di `whisper_cpu.py`.
+
+### Drill kegagalan
+
+- **Restart server di tengah job** — `docker compose restart` (restart keduanya; jangan
+  server saja — agent berbagi netns server). Percobaan video yang sedang berjalan berakhir
+  gagal: log `nara-agent` mencatat `Failed processing source video ...`, video sumber tidak
+  di-commit sebagai selesai, dan agent melanjutkan ke siklus berikutnya (video dicoba ulang).
+- **Disk < 1 GB tersisa** — isi disk hingga hampir penuh lalu proses satu job: job
+  harus gagal secara bersih (state `FAILED`, pesan error di API) tanpa membuat host
+  kehabisan memori (OOM).
