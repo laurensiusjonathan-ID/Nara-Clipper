@@ -104,7 +104,7 @@ Satu file cookies di host dipakai oleh **dua leg** sekaligus (keduanya read-only
 | Mount di `docker-compose.yml` | Tujuan di container | Dipakai oleh |
 |---|---|---|
 | `../cookies/cookies.txt:/app/cookies.txt:ro` | `/app/cookies.txt` | Leg download — `core/downloader.py` membaca `config.COOKIES_FILE` |
-| `../cookies/cookies.txt:/app/cookies/cookies.txt:ro` | `/app/cookies/cookies.txt` | Leg transkrip — `transcript/provider.py` membaca `YTDLP_COOKIEFILE` |
+| `../cookies:/app/cookies:ro` (mount direktori) | `/app/cookies/` — file efektif yang dibaca: `/app/cookies/cookies.txt` | Leg transkrip — `transcript/provider.py` membaca `YTDLP_COOKIEFILE` |
 
 **FOOTGUN — buat file kosong SEBELUM `up` pertama:**
 
@@ -173,6 +173,9 @@ Loader (`agent/src/settings.py`) mencari `channels.local.json` → `channels.jso
 Flow OAuth membuka browser lokal, jadi lakukan ini di PC:
 
 ```bash
+# 0. Dari root repo, masuk folder vps/
+cd vps
+
 # 1. Install dependensi agent
 pip install -r agent/requirements.txt
 
@@ -196,7 +199,8 @@ menulis token ke `agent/tokens/token_<profile_id>.json` → dengan contoh ini:
 ### 4.3 Salin token ke VPS
 
 Folder `agent-data/tokens/` di host di-bind ke
-`/app/automation/nara-youtube-agent/tokens` di dalam container. Dari root repo di PC lokal:
+`/app/automation/nara-youtube-agent/tokens` di dalam container. Masih dari folder
+`vps/` di PC lokal (cwd yang sama dengan §4.2):
 
 ```bash
 scp agent/tokens/token_main-upload.json agent/tokens/client_secret_main.json \
