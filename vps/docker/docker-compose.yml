@@ -37,9 +37,15 @@ services:
     mem_limit: 512m
     cpus: 0.5
     profiles: ["auto"]
+    # ../.env = vps/.env (relative to this compose file). Loads user config such
+    # as AGENT_INTERVAL_SECONDS directly into the container env — compose ${...}
+    # interpolation only sees the shell / vps/docker/.env, NOT env_file, so the
+    # interval must come through here for the entrypoint's ${AGENT_INTERVAL_SECONDS:-3600}.
+    env_file: ../.env
     environment:
+      # netns-specific, not user config: the agent shares the server's network
+      # namespace, so the server is reachable on loopback.
       - NARA_BASE_URL=http://127.0.0.1:5000
-      - AGENT_INTERVAL_SECONDS=${AGENT_INTERVAL_SECONDS:-3600}
     # Shares the server's network namespace: agent requests originate from
     # 127.0.0.1, so NARA_BASE_URL works without the service name AND the
     # server's same-origin guard passes them via its local-source fall-through.

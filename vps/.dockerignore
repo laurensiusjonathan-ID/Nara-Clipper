@@ -1,0 +1,13 @@
+.env
+downloads/
+temp/
+output/
+logs/
+clips/
+__pycache__/
+.pytest_cache/
+tests/
+.agent-data/
+agent-data/
+models/
+cookies/
