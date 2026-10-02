@@ -1303,7 +1303,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# mediapipe unconditionally pulls opencv-contrib-python (GUI, needs libGL).
+# Enforce headless cv2 AFTER pip install, then smoke-test both imports.
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip uninstall -y opencv-contrib-python opencv-python && \
+    pip install --no-deps --force-reinstall opencv-python-headless==4.10.0.84 && \
+    python -c "import cv2, mediapipe"
 
 COPY . /app
 

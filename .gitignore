@@ -80,3 +80,6 @@ Z.*.md
 CLAUDE.md
 .github/agents/
 docs/project-scan-report.json
+
+# VPS pipeline test venv
+venv-vps/
