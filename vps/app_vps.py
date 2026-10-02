@@ -1,5 +1,6 @@
 """Nara Clipper VPS entrypoint — run: python app_vps.py"""
 import os
+# must precede the main_pipeline import (import order intentional; do not reorder)
 os.environ['NARA_MODE'] = 'vps'
 from main_pipeline import app
 import config
