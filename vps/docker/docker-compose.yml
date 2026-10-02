@@ -10,15 +10,28 @@ services:
     env_file: ../.env
     environment:
       - NARA_MODE=vps
-      - HOST=0.0.0.0
-    ports:
-      - "127.0.0.1:5000:5000"
+    # Host networking (deliberate). The same-origin guard is ported VERBATIM
+    # from root main.py and only passes requests whose remote_addr is real
+    # loopback. Published ports (-p 127.0.0.1:5000:5000) are NATed through
+    # Docker's userland-proxy, which reconnects from the bridge gateway — the
+    # server then sees the client as 172.17.0.1 and would 403 every browser
+    # POST arriving through the SSH tunnel. With network_mode: host the server
+    # binds config.HOST (default 127.0.0.1) directly on the host's loopback:
+    # tunnel traffic arrives as real loopback and passes the guard, and
+    # nothing is exposed beyond loopback.
+    network_mode: host
     volumes:
       - ../downloads:/app/downloads
       - ../temp:/app/temp
       - ../output:/app/output
       - ../logs:/app/logs
       - ../cookies:/app/cookies:ro
+      # Download leg (core/downloader.py reads config.COOKIES_FILE =
+      # /app/cookies.txt): bind the cookies file at the path config expects.
+      # The transcript leg uses YTDLP_COOKIEFILE (see .env.example). The host
+      # file must exist as a regular file BEFORE first up (Docker would create
+      # a directory otherwise and yt-dlp would fail) — see DEPLOYMENT.md.
+      - ../cookies/cookies.txt:/app/cookies.txt:ro
       # persist faster-whisper model (~460MB first download)
       - ../models/hf:/root/.cache/huggingface
     healthcheck:

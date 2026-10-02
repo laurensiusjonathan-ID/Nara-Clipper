@@ -66,3 +66,26 @@ def test_local_same_origin_allowed(client):
         environ_base={'REMOTE_ADDR': '127.0.0.1'},
     )
     assert resp.status_code == 200
+
+
+def test_local_referer_same_origin_allowed(client):
+    # Referer branch: no Origin header, but a Referer that parses back to the
+    # server's own origin (test client base_url = http://localhost) is allowed.
+    resp = client.post(
+        '/api/batch/clear',
+        headers={'Referer': 'http://localhost/page'},
+        environ_base={'REMOTE_ADDR': '127.0.0.1'},
+    )
+    assert resp.status_code == 200
+
+
+def test_non_local_with_local_origin_still_403(client):
+    # Precedence: the local-source check runs first — a non-local remote_addr
+    # is rejected even when it presents a well-formed local Origin header.
+    resp = client.post(
+        '/api/batch/clear',
+        headers={'Origin': 'http://localhost'},
+        environ_base={'REMOTE_ADDR': '203.0.113.7'},
+    )
+    assert resp.status_code == 403
+    assert resp.get_json() == {'success': False, 'error': 'Forbidden origin'}

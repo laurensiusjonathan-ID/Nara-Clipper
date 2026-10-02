@@ -9,7 +9,8 @@ case "$1" in
     while true; do
       python /app/automation/nara-youtube-agent/run_once.py --download-only --max-source-videos-per-run 1 || true
       python /app/automation/nara-youtube-agent/run_upload_only.py --max-candidates-per-run 3 || true
-      sleep "${AGENT_INTERVAL_SECONDS:-3600}"
+      # A malformed AGENT_INTERVAL_SECONDS must not kill the loop (set -e)
+      sleep "${AGENT_INTERVAL_SECONDS:-3600}" 2>/dev/null || sleep 60
     done
     ;;
   *)
