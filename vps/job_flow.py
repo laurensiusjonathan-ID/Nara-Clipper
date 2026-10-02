@@ -303,6 +303,11 @@ def _detect_shots(video_path: str) -> list:
       a single (0, duration) shot.
     - interior shot ends are forced to the next shot's start (no gaps/overlaps) and
       the final shot end is clamped to the ffprobe duration.
+
+    Raises ValueError when neither scenedetect nor ffprobe yields usable
+    boundaries (no shots AND unknown duration) — the reframe graph would have
+    nothing to trim, so the job fails with a legible reason instead of running
+    an empty/degenerate reframe.
     """
     try:
         from scenedetect import detect, ContentDetector
@@ -323,9 +328,17 @@ def _detect_shots(video_path: str) -> list:
         if duration > 0:
             fixed[-1][1] = duration  # clamp (or extend) the final end to the real duration
         shots = [(s, e) for (s, e) in fixed if e > s]
+    elif duration > 0:
+        # No usable scenedetect output (failed, empty, or first scene not at 0):
+        # single shot covering the whole clip.
+        shots = [(0.0, duration)]
+    else:
+        # Misshapen scenedetect output and no duration: unusable either way.
+        shots = []
 
     if not shots:
-        shots = [(0.0, duration)] if duration > 0 else [(0.0, 0.0)]
+        logger.error(f"Could not determine shot boundaries or duration for {video_path}")
+        raise ValueError(f"could not determine shot boundaries or duration for {video_path}")
     return shots
 
 
@@ -713,7 +726,6 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
         # LITE speaker path (core/pipeline_helpers.py:62): no diarization on VPS.
         speaker_data = {'skipped': True, 'segments': [], 'use_lip_sync': True}
         save_json(os.path.join(job_dir, 'speaker_data.json'), speaker_data)
-        face_data = {}
 
         update_progress(job_id, 'TRANSCRIBING', 100, started_at)
 
@@ -778,8 +790,7 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
                 # Get hook cover path (already generated in process_all_clips)
                 hook_cover_path = clip.get('cover_path')
 
-                # Compose final clip (caption already burned during reframe at root;
-                # VPS clips are caption-free — hybrid reframer limitation)
+                # Compose final clip (caption already burned during hybrid reframe — spec §5)
                 result = clip_composer.compose_clip(
                     job_id=job_id,
                     clip_id=clip_id,

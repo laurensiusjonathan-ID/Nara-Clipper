@@ -30,6 +30,24 @@ ROOT_STATUS_KEYS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _clean_job_tracker():
+    """Reset shared in-memory state around every test.
+
+    job_flow.jobs is the module-level tracker shared with main_pipeline; clearing
+    it before/after each test keeps assertions like `job_flow.jobs == {}`
+    independent of test execution order. The BatchManager singleton's pending
+    queue is cleared too so batch state cannot leak between tests.
+    """
+    from core.batch_manager import batch_manager
+
+    job_flow.jobs.clear()
+    batch_manager.clear_pending()
+    yield
+    job_flow.jobs.clear()
+    batch_manager.clear_pending()
+
+
 @pytest.fixture(scope='module')
 def fixture_video(tmp_path_factory):
     """Real 8s 1920x1080 testsrc2 clip with a sine audio track (ffmpeg lavfi)."""
