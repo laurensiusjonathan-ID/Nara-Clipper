@@ -107,8 +107,10 @@ VIDEO_FORMATS = {
 }
 
 # Flask server settings
-HOST = "127.0.0.1"
-PORT = 5000
+# Vendored edit #4 (Task 10): Docker must bind 0.0.0.0 (root hardcodes HOST/PORT);
+# env overrides keep the local 127.0.0.1:5000 default identical to root.
+HOST = os.getenv("HOST", "127.0.0.1")
+PORT = int(os.getenv("PORT", "5000"))
 DEBUG = False  # Set to True for development
 
 # ============================================================

@@ -26,7 +26,9 @@ def create_job(source_type: str, source: str, channel: Optional[str] = None, tit
     Returns:
         Job metadata dict with job_id
     """
-    from main import generate_job_id
+    # Vendored edit #2 (Task 10): root's lazy `from main import generate_job_id` resolves
+    # to the root-only main.py; in vps/ the generator lives in main_pipeline.py.
+    from main_pipeline import generate_job_id
     job_id = generate_job_id(channel=channel, title=title)
 
 
