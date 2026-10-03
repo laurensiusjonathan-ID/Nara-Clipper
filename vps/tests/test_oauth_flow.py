@@ -291,6 +291,9 @@ def test_finish_import_unavailable(agent_files, monkeypatch):
 def test_scopes_match_agent_single_source():
     """SCOPES equals the vendored agent uploader's list (single source of truth;
     the fallback literal in oauth_flow must stay in sync)."""
+    # bare dev machines without the google stack take the module-level fallback
+    # literal — there is nothing to pin there, so skip instead of erroring
+    pytest.importorskip("google_auth_oauthlib")
     from agent.src.youtube_uploader import SCOPES as AGENT_SCOPES
     assert oauth_flow.SCOPES == AGENT_SCOPES
 

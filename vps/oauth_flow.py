@@ -124,10 +124,8 @@ def start_oauth(
             _ACTIVE_FLOWS[profile_id] = flow
 
         return {"ok": True, "auth_url": auth_url, "redirect_uri": REDIRECT_URI}
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def finish_oauth(
@@ -152,17 +150,26 @@ def finish_oauth(
             return {"ok": False, "error": "no code found in the pasted URL"}
 
         with _LOCK:
+            # pop under the lock — past this point the flow is exclusively
+            # owned, so the network call below needs no lock
             flow = _ACTIVE_FLOWS.pop(profile_id, None)
-            if flow is None:
-                return {
-                    "ok": False,
-                    "error": f"no active OAuth flow for {profile_id} — click Login first",
-                }
-            flow.fetch_token(code=code, redirect_uri=REDIRECT_URI)
-            token_json = flow.credentials.to_json()
-            token_path = os.path.join(tokens_dir, f"token_{profile_id}.json")
-            with open(token_path, "w", encoding="utf-8") as fh:
-                fh.write(token_json)
+        if flow is None:
+            return {
+                "ok": False,
+                "error": f"no active OAuth flow for {profile_id} — click Login first",
+            }
+
+        # fetch_token is a network call (potentially seconds) — deliberately
+        # OUTSIDE _LOCK so a slow exchange cannot block other profiles' flows.
+        flow.fetch_token(code=code, redirect_uri=REDIRECT_URI)
+        token_json = flow.credentials.to_json()
+        token_path = os.path.join(tokens_dir, f"token_{profile_id}.json")
+        # atomic write (save_cookies pattern): the agent never sees a partial
+        # token file if the write is interrupted.
+        tmp_path = token_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(token_json)
+        os.replace(tmp_path, token_path)
 
         # Best-effort verification (real Google call) — never loses the token.
         result: Dict[str, Any] = {"ok": True, "verified": False}
