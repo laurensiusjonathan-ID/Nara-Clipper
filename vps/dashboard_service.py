@@ -1,0 +1,299 @@
+"""Dashboard aggregation service (plan 2026-10-03-vps-dashboard, Task 1).
+
+Read-only aggregation behind GET /api/dashboard/summary and
+/api/dashboard/system — the thin Flask routes live in main_pipeline.py, this
+module holds the logic so it stays testable without an app context.
+
+Data sources, all read-only:
+- the in-memory job tracker (job_flow.jobs — passed in by the route)
+- the output folder (core.history_scanner.scan_output_folder)
+- the agent's data dir: upload_log.json / daily_uploads.json / spool manifests
+  / OAuth token files — read as PLAIN FILES. No agent-code imports, no network.
+
+Every path is an injectable parameter whose default is the path the container
+WILL have (BASE_DIR-derived agent-data + /app automation dir). The compose
+mount ../agent-data:/app/agent-data lands in Task 5, and dev machines have no
+/app at all — so a missing or corrupt anything degrades to zeros/nulls/empty
+lists and never raises.
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import time
+from typing import Any, Dict, List, Optional
+
+import config
+from core import history_scanner
+from core.utils import logger
+
+# Container layout defaults (plan D3): ../agent-data mounted at /app/agent-data
+# in the server container. Injectable so tests use tmp_path.
+DEFAULT_AGENT_DATA_DIR = os.path.join(config.BASE_DIR, "agent-data")
+
+# The cookies file the dashboard uploads to / the agent reads (plan Task 2
+# writes here; footgun detection exists because a Docker mount can materialize
+# a DIRECTORY at this path). Injectable via module attr for tests.
+CONTAINER_COOKIES_PATH = "/app/cookies/cookies.txt"
+
+# channels.json is COPIED into the server image at the agent's path (plan
+# Endpoint Spec); read-only, missing outside the container.
+DEFAULT_CHANNELS_PATH = "/app/automation/nara-youtube-agent/config/channels.json"
+
+SUMMARY_CACHE_TTL = 60  # seconds
+SYSTEM_CACHE_TTL = 60   # seconds
+
+# Module-level timestamp caches for the expensive parts (folder walk / du
+# subprocess). Shape: {"at": epoch_seconds, "data": ...}.
+_history_cache: Dict[str, Any] = {"at": 0.0, "data": []}
+_folder_sizes_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+
+# The daily upload cap the agent enforces via its own MAX_DAILY_UPLOADS env
+# (agent process reads it — NOT this one, do not import agent settings).
+# channels.json policy default is 3/day; hardcoded here as display-only.
+DAILY_UPLOAD_CAP = 3
+
+_RECENT_UPLOADS_LIMIT = 5
+
+
+# ============================================================
+# helpers
+# ============================================================
+
+def _read_json_file(path: str) -> Dict[str, Any]:
+    """Read a JSON object file; missing/corrupt → {} (the normal dev case)."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        logger.debug(f"dashboard: unreadable/missing JSON {path}: {exc}")
+        return {}
+
+
+def _history(output_dir: str, force_refresh: bool = False) -> List[Dict]:
+    """scan_output_folder with a 60s module-level cache; error → []."""
+    now = time.time()
+    if not force_refresh and now - _history_cache["at"] < SUMMARY_CACHE_TTL:
+        return _history_cache["data"]
+    try:
+        data = history_scanner.scan_output_folder(output_dir)
+        _history_cache["at"] = now
+        _history_cache["data"] = data
+    except Exception as exc:  # never raise from a dashboard GET
+        logger.warning(f"dashboard: history scan failed: {exc}")
+        data = []
+    return data
+
+
+def _du_size_mb(path: str) -> Optional[int]:
+    """`du -sm <dir>` → megabytes; du unavailable (plain Windows) → None."""
+    try:
+        result = subprocess.run(
+            ["du", "-sm", path], capture_output=True, text=True, timeout=30)
+    except (FileNotFoundError, OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return int(result.stdout.split()[0])
+    except (IndexError, ValueError):
+        return None
+
+
+def _folder_sizes(force_refresh: bool = False) -> Dict[str, Optional[int]]:
+    """Per-folder sizes for downloads/temp/output, cached SYSTEM_CACHE_TTL."""
+    now = time.time()
+    if (not force_refresh and _folder_sizes_cache["data"] is not None
+            and now - _folder_sizes_cache["at"] < SYSTEM_CACHE_TTL):
+        return _folder_sizes_cache["data"]
+    data = {
+        "downloads": _du_size_mb(config.DOWNLOAD_DIR),
+        "temp": _du_size_mb(config.TEMP_DIR),
+        "output": _du_size_mb(config.OUTPUT_DIR),
+    }
+    _folder_sizes_cache["at"] = now
+    _folder_sizes_cache["data"] = data
+    return data
+
+
+def _cookie_entry(path: str) -> Dict[str, Any]:
+    """Status of one cookies path. is_dir=True is THE footgun: a Docker mount
+    can create a directory where the agent expects the cookies FILE."""
+    entry: Dict[str, Any] = {
+        "path": path,
+        "exists": False,
+        "is_dir": False,
+        "size_bytes": None,
+        "age_days": None,
+    }
+    try:
+        if os.path.isdir(path):
+            # Footgun: directory at the file path — upload/validation must 409.
+            entry["exists"] = True
+            entry["is_dir"] = True
+        elif os.path.isfile(path):
+            stat = os.stat(path)
+            entry["exists"] = True
+            entry["size_bytes"] = stat.st_size
+            entry["age_days"] = round((time.time() - stat.st_mtime) / 86400.0, 1)
+    except OSError as exc:
+        logger.warning(f"dashboard: cookies stat failed for {path}: {exc}")
+    return entry
+
+
+def _oauth_profiles(channels_path: str, tokens_dir: str) -> List[Dict[str, Any]]:
+    """Per-upload-profile token status, file-level only (no Google calls).
+
+    Mirrors YouTubeUploader._resolve_token_file naming: tokens/token_<profile_id>.json
+    (creds.to_json() format, whose "expiry" is an ISO string). The client
+    secret is the profile's client_secret_file basename inside tokens_dir; any
+    client_secret_*.json counts too (agent resolves the field relative to its
+    root, which shares the tokens dir).
+    """
+    channels = _read_json_file(channels_path)
+    profiles = channels.get("upload_profiles")
+    if not isinstance(profiles, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        profile_id = profile.get("profile_id")
+        token_path = os.path.join(tokens_dir, f"token_{profile_id}.json")
+        token_exists = os.path.isfile(token_path)
+        expiry = None
+        if token_exists:
+            expiry = _read_json_file(token_path).get("expiry")
+
+        client_secret_exists = False
+        declared = profile.get("client_secret_file")
+        if declared:
+            client_secret_exists = os.path.isfile(
+                os.path.join(tokens_dir, os.path.basename(str(declared))))
+        if not client_secret_exists:
+            try:
+                client_secret_exists = bool(
+                    glob.glob(os.path.join(tokens_dir, "client_secret_*.json")))
+            except OSError:
+                client_secret_exists = False
+
+        out.append({
+            "profile_id": profile_id,
+            "token_file_exists": token_exists,
+            "expiry": expiry,
+            "client_secret_exists": client_secret_exists,
+        })
+    return out
+
+
+# ============================================================
+# public builders
+# ============================================================
+
+def build_summary(
+    jobs: Dict[str, Dict],
+    agent_data_dir: str = DEFAULT_AGENT_DATA_DIR,
+    output_dir: str = config.OUTPUT_DIR,
+    spool_dir: str = os.path.join(DEFAULT_AGENT_DATA_DIR, "spool", "pending"),
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Summary payload: active jobs (memory) + job history (disk) + agent
+    upload state + pending spool count. Missing everything → empty/zero."""
+    # Active jobs: entries are created by main_pipeline routes with the legacy
+    # 'status' key and upgraded by job_flow.update_progress to 'state' — accept
+    # both, prefer 'state'.
+    active_jobs = []
+    for job_id, entry in jobs.items():
+        if not isinstance(entry, dict):
+            continue
+        active_jobs.append({
+            "job_id": job_id,
+            "state": entry.get("state") or entry.get("status"),
+            "progress": entry.get("progress"),
+            "message": entry.get("message"),
+        })
+
+    history = _history(output_dir, force_refresh=force_refresh)
+
+    # Agent upload log/state — plain file reads, graceful when the compose
+    # mount (Task 5) is absent.
+    log_data = _read_json_file(
+        os.path.join(agent_data_dir, "data", "upload_log.json"))
+    uploads = log_data.get("uploads")
+    if not isinstance(uploads, list):
+        uploads = []
+    # Agent appends (newest last) → last N reversed = newest first.
+    recent = list(reversed(uploads[-_RECENT_UPLOADS_LIMIT:]))
+
+    daily_data = _read_json_file(
+        os.path.join(agent_data_dir, "data", "daily_uploads.json"))
+    counts = daily_data.get("counts")
+    if not isinstance(counts, dict):
+        counts = {}
+    today_key = time.strftime("%Y-%m-%d")
+    try:
+        today = int(counts.get(today_key, 0))
+    except (TypeError, ValueError):
+        today = 0
+
+    # Pending spool manifests (agent picks these up for upload-only runs).
+    pending_spool = 0
+    try:
+        if os.path.isdir(spool_dir):
+            pending_spool = sum(
+                1 for name in os.listdir(spool_dir)
+                if name.endswith("_upload_manifest.json"))
+    except OSError as exc:
+        logger.warning(f"dashboard: spool scan failed for {spool_dir}: {exc}")
+        pending_spool = 0
+
+    return {
+        "active_jobs": active_jobs,
+        "history": {"count": len(history), "jobs": history},
+        "uploads": {
+            "recent": recent,
+            "total": len(uploads),
+            "today": today,
+            "daily_cap": DAILY_UPLOAD_CAP,
+        },
+        "pending_spool": pending_spool,
+    }
+
+
+def build_system(
+    agent_data_dir: str = DEFAULT_AGENT_DATA_DIR,
+    tokens_dir: str = os.path.join(DEFAULT_AGENT_DATA_DIR, "tokens"),
+    channels_path: str = DEFAULT_CHANNELS_PATH,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """System health payload: disk, folder sizes, cookies + OAuth access state,
+    config sanity. Every read is wrapped — degrades, never raises."""
+    disk: Optional[Dict[str, Any]] = None
+    try:
+        usage = shutil.disk_usage(config.BASE_DIR)
+        disk = {
+            "total_gb": round(usage.total / (1024 ** 3), 1),
+            "free_gb": round(usage.free / (1024 ** 3), 1),
+            "used_pct": round((usage.used / usage.total) * 100, 1)
+            if usage.total else None,
+        }
+    except OSError as exc:
+        logger.warning(f"dashboard: disk_usage failed: {exc}")
+
+    return {
+        "disk": disk,
+        "folder_sizes": _folder_sizes(force_refresh=force_refresh),
+        "cookies": [
+            _cookie_entry(config.COOKIES_FILE),
+            _cookie_entry(CONTAINER_COOKIES_PATH),
+        ],
+        "oauth": _oauth_profiles(channels_path, tokens_dir),
+        "config": {
+            "llm_api_key_set": bool(config.get_llm_api_key()),
+            "transcript_mode": config.VPS_TRANSCRIPT_MODE,
+            "clip_scoring_enabled": config.CLIP_SCORING_ENABLED,
+        },
+    }

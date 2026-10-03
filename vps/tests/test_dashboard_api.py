@@ -1,0 +1,347 @@
+# vps/tests/test_dashboard_api.py
+"""Task 1 (dashboard plan 2026-10-03) — build_summary/build_system + GET routes.
+
+Runs from both vps/ and the repo root (conftest.py pins config/core/main_pipeline
+to the vps/ copies). All filesystem access goes through tmp_path + monkeypatch —
+no network, no real /app paths, no agent-code imports.
+"""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest
+
+import config
+import dashboard_service
+
+
+@pytest.fixture(autouse=True)
+def _reset_dashboard_caches():
+    """Dashboard caches are module-level; reset around every test so cache-TTL
+    assertions never leak state in either direction."""
+    def _reset():
+        dashboard_service._history_cache["at"] = 0.0
+        dashboard_service._history_cache["data"] = []
+        dashboard_service._folder_sizes_cache["at"] = 0.0
+        dashboard_service._folder_sizes_cache["data"] = None
+
+    _reset()
+    yield
+    _reset()
+
+
+class _FakeDu:
+    """Stands in for dashboard_service.subprocess: `du -sm <dir>` emulation."""
+
+    def __init__(self, fail=False, stdout="123\t/some/dir"):
+        self.calls = 0
+        self.fail = fail
+        self.stdout = stdout
+
+    def run(self, *args, **kwargs):
+        self.calls += 1
+        if self.fail:
+            raise FileNotFoundError("du not available")
+        return _FakeCompleted(0, self.stdout)
+
+
+class _FakeCompleted:
+    def __init__(self, returncode, stdout):
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+# ============================================================
+# build_summary
+# ============================================================
+
+def test_summary_active_jobs_from_memory(tmp_path):
+    """active_jobs mirrors the in-memory job dict (job_flow.jobs shape)."""
+    jobs = {
+        "job-a": {"state": "TRANSCRIBING", "progress": 42, "message": "Whisper..."},
+        # Legacy route-created entry (main_pipeline download): 'status', no 'state'
+        "job-b": {"status": "downloading", "progress": 0, "message": "Starting download..."},
+    }
+    summary = dashboard_service.build_summary(
+        jobs, agent_data_dir=str(tmp_path),
+        output_dir=str(tmp_path / "no-output"),
+        spool_dir=str(tmp_path / "no-spool"))
+
+    active = summary["active_jobs"]
+    assert [j["job_id"] for j in active] == ["job-a", "job-b"]
+    assert active[0]["state"] == "TRANSCRIBING"
+    assert active[0]["progress"] == 42
+    assert active[0]["message"] == "Whisper..."
+    # state falls back to the legacy 'status' key set by main_pipeline routes
+    assert active[1]["state"] == "downloading"
+
+
+def test_summary_history_cached(monkeypatch, tmp_path):
+    """scan_output_folder runs once per TTL; force_refresh bypasses the cache."""
+    calls = []
+
+    def fake_scan(output_base_path=None):
+        calls.append(output_base_path)
+        return [{"job_id": "j1", "clips_count": 3}]
+
+    monkeypatch.setattr(
+        dashboard_service.history_scanner, "scan_output_folder", fake_scan)
+    out_dir = str(tmp_path / "output")
+
+    s1 = dashboard_service.build_summary({}, output_dir=out_dir)
+    s2 = dashboard_service.build_summary({}, output_dir=out_dir)
+    assert len(calls) == 1
+    assert s1["history"]["count"] == 1
+    assert s1["history"]["jobs"] == [{"job_id": "j1", "clips_count": 3}]
+
+    s3 = dashboard_service.build_summary({}, output_dir=out_dir, force_refresh=True)
+    assert len(calls) == 2
+    assert s3["history"]["count"] == 1
+
+
+def test_summary_uploads_graceful_when_missing(tmp_path):
+    """Empty agent_data_dir (the normal dev case — no compose mount yet) → zeros."""
+    summary = dashboard_service.build_summary(
+        {}, agent_data_dir=str(tmp_path),
+        output_dir=str(tmp_path / "no-output"),
+        spool_dir=str(tmp_path / "no-spool"))
+
+    uploads = summary["uploads"]
+    assert uploads["today"] == 0
+    assert uploads["recent"] == []
+    assert uploads["total"] == 0
+    assert summary["pending_spool"] == 0
+
+
+def test_summary_uploads_corrupt_json(tmp_path):
+    """Corrupt JSON files degrade to zeros/empty, never raise."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "upload_log.json").write_text("{not json", encoding="utf-8")
+    (data_dir / "daily_uploads.json").write_text("]]]bad", encoding="utf-8")
+
+    summary = dashboard_service.build_summary(
+        {}, agent_data_dir=str(tmp_path),
+        output_dir=str(tmp_path / "no-output"),
+        spool_dir=str(tmp_path / "no-spool"))
+
+    assert summary["uploads"]["total"] == 0
+    assert summary["uploads"]["recent"] == []
+    assert summary["uploads"]["today"] == 0
+    assert summary["pending_spool"] == 0
+
+
+def test_summary_uploads_parsed(tmp_path):
+    """Real agent file shapes are parsed: totals, today count, newest-first recent, spool."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "upload_log.json").write_text(json.dumps({"uploads": [
+        {"video_id": "vid-a", "title": "first", "uploaded_at": "2026-10-01T01:00:00"},
+        {"video_id": "vid-b", "title": "second", "uploaded_at": "2026-10-02T02:00:00"},
+        {"video_id": "vid-c", "title": "third", "uploaded_at": "2026-10-03T03:00:00"},
+    ]}), encoding="utf-8")
+
+    today_key = time.strftime("%Y-%m-%d")
+    (data_dir / "daily_uploads.json").write_text(json.dumps(
+        {"counts": {today_key: 2, "2026-09-30": 1}}), encoding="utf-8")
+
+    spool = tmp_path / "spool" / "pending"
+    spool.mkdir(parents=True)
+    (spool / "job1_upload_manifest.json").write_text("{}", encoding="utf-8")
+    (spool / "job2_upload_manifest.json").write_text("{}", encoding="utf-8")
+    (spool / "notes.txt").write_text("not a manifest", encoding="utf-8")
+
+    summary = dashboard_service.build_summary(
+        {}, agent_data_dir=str(tmp_path),
+        output_dir=str(tmp_path / "no-output"),
+        spool_dir=str(spool))
+
+    uploads = summary["uploads"]
+    assert uploads["total"] == 3
+    assert uploads["today"] == 2
+    assert uploads["daily_cap"] == 3
+    # newest first (agent appends, so last entry is newest), capped at 5
+    assert [u["video_id"] for u in uploads["recent"]] == ["vid-c", "vid-b", "vid-a"]
+    assert summary["pending_spool"] == 2
+
+
+# ============================================================
+# build_system
+# ============================================================
+
+def test_system_cookies_states(monkeypatch, tmp_path):
+    """(a) real file → exists+size; (b) missing → exists False; (c) directory at
+    path → the Docker footgun flagged via is_dir."""
+    # (a) real file at config.COOKIES_FILE
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("*.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tx", encoding="utf-8")
+    monkeypatch.setattr(config, "COOKIES_FILE", str(cookie_file))
+    system = dashboard_service.build_system()
+    entry = system["cookies"][0]
+    assert entry["path"] == str(cookie_file)
+    assert entry["exists"] is True
+    assert entry["is_dir"] is False
+    assert entry["size_bytes"] == cookie_file.stat().st_size
+    assert entry["age_days"] is not None
+
+    # (b) missing file (vps/cookies.txt absent on a fresh checkout)
+    missing = tmp_path / "missing_cookies.txt"
+    monkeypatch.setattr(config, "COOKIES_FILE", str(missing))
+    system = dashboard_service.build_system()
+    entry = system["cookies"][0]
+    assert entry["exists"] is False
+    assert entry["is_dir"] is False
+    assert entry["size_bytes"] is None
+    assert entry["age_days"] is None
+
+    # (c) THE FOOTGUN: Docker created a directory where the file should be
+    footgun = tmp_path / "cookies_dir" / "cookies.txt"
+    footgun.mkdir(parents=True)
+    monkeypatch.setattr(
+        dashboard_service, "CONTAINER_COOKIES_PATH", str(footgun))
+    system = dashboard_service.build_system()
+    entry = system["cookies"][1]
+    assert entry["exists"] is True
+    assert entry["is_dir"] is True
+    assert entry["size_bytes"] is None
+
+
+def test_system_oauth_profiles(monkeypatch, tmp_path):
+    """channels.json upload_profiles → per-profile token/expiry/client_secret status;
+    missing channels.json → []."""
+    tokens_dir = tmp_path / "tokens"
+    tokens_dir.mkdir()
+    (tokens_dir / "token_main-upload.json").write_text(json.dumps(
+        {"expiry": "2026-10-03T00:00:00+00:00"}), encoding="utf-8")
+    (tokens_dir / "client_secret_main.json").write_text("{}", encoding="utf-8")
+
+    channels_path = tmp_path / "channels.json"
+    channels_path.write_text(json.dumps({
+        "upload_profiles": [{
+            "profile_id": "main-upload",
+            "label": "Main Upload Channel",
+            "client_secret_file": "tokens/client_secret_main.json",
+        }],
+    }), encoding="utf-8")
+
+    system = dashboard_service.build_system(
+        agent_data_dir=str(tmp_path),
+        tokens_dir=str(tokens_dir),
+        channels_path=str(channels_path))
+
+    profiles = system["oauth"]
+    assert len(profiles) == 1
+    profile = profiles[0]
+    assert profile["profile_id"] == "main-upload"
+    assert profile["token_file_exists"] is True
+    assert profile["expiry"] == "2026-10-03T00:00:00+00:00"
+    assert profile["client_secret_exists"] is True
+
+    # token file missing for the profile → exists False, no expiry
+    system = dashboard_service.build_system(
+        agent_data_dir=str(tmp_path / "empty-agent"),
+        tokens_dir=str(tmp_path / "no-tokens"),
+        channels_path=str(channels_path))
+    profile = system["oauth"][0]
+    assert profile["token_file_exists"] is False
+    assert profile["expiry"] is None
+
+    # missing channels.json → empty list (never raises)
+    system = dashboard_service.build_system(
+        agent_data_dir=str(tmp_path),
+        tokens_dir=str(tokens_dir),
+        channels_path=str(tmp_path / "missing_channels.json"))
+    assert system["oauth"] == []
+
+
+def test_system_config_sanity(monkeypatch):
+    """llm_api_key_set flips with the env var; transcript/clip-scoring mirror config."""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-123")
+    system = dashboard_service.build_system()
+    assert system["config"]["llm_api_key_set"] is True
+
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    system = dashboard_service.build_system()
+    assert system["config"]["llm_api_key_set"] is False
+
+    assert system["config"]["transcript_mode"] == config.VPS_TRANSCRIPT_MODE
+    assert system["config"]["clip_scoring_enabled"] == config.CLIP_SCORING_ENABLED
+
+
+def test_system_folder_sizes_du(monkeypatch, tmp_path):
+    """`du -sm` results are parsed per folder and cached 60s; du unavailable → None."""
+    fake = _FakeDu(stdout="123\t/some/dir")
+    # Patch subprocess.run (module attribute, auto-restored) rather than
+    # rebinding the module name — dashboard_service still needs the real
+    # subprocess.SubprocessError for its except clause.
+    monkeypatch.setattr(dashboard_service.subprocess, "run", fake.run)
+    monkeypatch.setattr(config, "DOWNLOAD_DIR", str(tmp_path / "downloads"))
+    monkeypatch.setattr(config, "TEMP_DIR", str(tmp_path / "temp"))
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
+
+    s1 = dashboard_service.build_system()
+    assert s1["folder_sizes"] == {"downloads": 123, "temp": 123, "output": 123}
+    assert fake.calls == 3  # one du per folder
+
+    # cached: second call performs no new subprocess work
+    dashboard_service.build_system()
+    assert fake.calls == 3
+
+    # force_refresh bypasses the cache
+    dashboard_service.build_system(force_refresh=True)
+    assert fake.calls == 6
+
+    # du unavailable (plain Windows) → every folder None, never raises
+    fake_fail = _FakeDu(fail=True)
+    monkeypatch.setattr(dashboard_service.subprocess, "run", fake_fail.run)
+    dashboard_service._folder_sizes_cache["at"] = 0.0  # expire cache
+    s2 = dashboard_service.build_system()
+    assert s2["folder_sizes"] == {"downloads": None, "temp": None, "output": None}
+
+
+def test_system_disk_shape():
+    """disk_usage on BASE_DIR → rounded GB/pct numbers (real call, no mocking)."""
+    system = dashboard_service.build_system()
+    disk = system["disk"]
+    assert disk is not None
+    assert disk["total_gb"] > 0
+    assert disk["free_gb"] >= 0
+    assert 0 <= disk["used_pct"] <= 100
+
+
+# ============================================================
+# Routes
+# ============================================================
+
+@pytest.fixture
+def client():
+    from main_pipeline import app
+    app.config['TESTING'] = True
+    return app.test_client()
+
+
+def test_routes_shape(client, monkeypatch):
+    """GET /api/dashboard/summary + /system → 200 JSON dicts (no same-origin guard
+    on GETs, matching the other read routes)."""
+    # deterministic: no real du subprocess (PATH-dependent on dev machines)
+    monkeypatch.setattr(dashboard_service.subprocess, "run", _FakeDu(fail=True).run)
+
+    resp = client.get("/api/dashboard/summary")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert isinstance(data, dict)
+    assert {"active_jobs", "history", "uploads", "pending_spool"} <= set(data)
+    assert isinstance(data["active_jobs"], list)
+    assert isinstance(data["history"], dict)
+    assert isinstance(data["uploads"], dict)
+    assert isinstance(data["pending_spool"], int)
+
+    resp = client.get("/api/dashboard/system")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert isinstance(data, dict)
+    assert {"disk", "folder_sizes", "cookies", "oauth", "config"} <= set(data)
+    assert len(data["cookies"]) == 2  # config.COOKIES_FILE + container path

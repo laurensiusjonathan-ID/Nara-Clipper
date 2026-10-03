@@ -56,6 +56,10 @@ from core.history_scanner import scan_output_folder
 # update_progress writes (root main.py:64 pattern — single source of truth).
 import job_flow
 
+# Dashboard aggregation (plan 2026-10-03-vps-dashboard): read-only builders for
+# /api/dashboard/*; imports only config/core — no circular import.
+import dashboard_service
+
 app = Flask(__name__)
 CORS(app)
 
@@ -656,6 +660,22 @@ def get_reframe_status(reframe_job_id: str):
     except Exception as e:
         logger.error(f"Error getting reframe status: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================================
+# DASHBOARD (plan 2026-10-03-vps-dashboard, Task 1)
+# ============================================================
+
+@app.route('/api/dashboard/summary')
+def dashboard_summary():
+    """Jobs (active from job_flow.jobs + history scan) + agent upload state."""
+    return jsonify(dashboard_service.build_summary(job_flow.jobs))
+
+
+@app.route('/api/dashboard/system')
+def dashboard_system():
+    """Disk, folder sizes, cookies/OAuth access state, config sanity."""
+    return jsonify(dashboard_service.build_system())
 
 
 # ============================================================
