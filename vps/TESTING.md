@@ -134,6 +134,32 @@ curl -H "Origin: http://127.0.0.1:5000" -H "Content-Type: application/json" \
 
 Tidak ada job dan tidak ada unduhan yang dibuat.
 
+### Dashboard (`/dashboard` via tunnel)
+
+Buka `http://127.0.0.1:5000/dashboard` di browser (via tunnel yang sama dengan API).
+Yang diverifikasi:
+
+1. **4 panel terisi** — Jobs (riwayat dari `output/`), Uploads (`Hari ini: 0 / 3`
+   bila agent belum jalan — normal), Access (status cookies + profil OAuth dari
+   `channels.json`), System (disk real, ukuran folder, chip config). Cek juga:
+   `curl http://127.0.0.1:5000/api/dashboard/system` → 200 JSON.
+2. **OAuth paste-flow menghasilkan channel terikat** — pastikan
+   `agent-data/tokens/client_secret_main.json` ada di host, pilih profil →
+   "Login YouTube" → selesaikan di tab Google → copy URL redirect (halaman
+   `localhost:1` gagal connect — wajar) → paste → "Selesaikan". Yang diharapkan:
+   "Terikat: <nama channel>" muncul dan panel Access menampilkan `token: ada`
+   dengan expiry. File `agent-data/tokens/token_main-upload.json` tercipta di host
+   (sama yang dibaca agent — tanpa restart).
+3. **Upload cookies terdeteksi** — upload `cookies.txt` (format Netscape) lewat
+   panel Access: hasil hijau "Tersimpan", baris status cookies di panel berubah
+   (ukuran/umur terisi), dan file di host `cookies/cookies.txt` berisi sama.
+   Kasus 409 footgun: bikin `cookies/cookies.txt` jadi DIREKTORI di host, upload
+   lagi → 409 + instruksi perbaikan tampil.
+4. **Job FAILED menampilkan alasan** — proses video yang pasti gagal (mis. URL
+   video private/hapus lewat `POST /api/download-video`), tunggu state FAILED:
+   kartu merah di panel Jobs menampilkan blok "Alasan gagal" (field `error` dari
+   `/api/status/<job_id>`).
+
 ---
 
 ## 3. E2E (di VPS)

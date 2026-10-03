@@ -34,6 +34,14 @@ services:
       - ../cookies/cookies.txt:/app/cookies.txt:ro
       # persist faster-whisper model (~460MB first download)
       - ../models/hf:/root/.cache/huggingface
+      # Dashboard (plan 2026-10-03): baca state agent (upload log, daily cap,
+      # spool) + tulis token OAuth; agent memakai host dir yang sama.
+      - ../agent-data:/app/agent-data
+      # oauth_flow (server) baca client_secret + tulis token di path agent-root
+      # (/app/automation/nara-youtube-agent/tokens) — bind host dir yang SAMA
+      # yang dipakai agent di bawah, agar token dashboard langsung terlihat
+      # agent tanpa restart dan tidak hilang saat recreate container.
+      - ../agent-data/tokens:/app/automation/nara-youtube-agent/tokens
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=5)"]
       interval: 60s

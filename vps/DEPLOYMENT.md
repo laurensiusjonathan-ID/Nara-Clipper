@@ -144,7 +144,7 @@ error auth/sign-in dari yt-dlp pada leg download atau transkrip. Solusi:
 1. Ekspor ulang cookies dari browser (langkah di atas).
 2. Ganti isi file di VPS: `cat cookies.txt > ~/nara-vps/cookies/cookies.txt`.
 3. Restart kedua service bersamaan: `docker compose restart`
-   (restart `nara-vps` saja membuat agent tertinggal di network namespace mati — lihat bagian 5).
+   (restart `nara-vps` saja membuat agent tertinggal di network namespace mati — lihat bagian 6).
 
 ---
 
@@ -175,6 +175,10 @@ Loader (`agent/src/settings.py`) mencari `channels.local.json` → `channels.jso
 `channels.example.json` — yang pertama ditemukan yang dipakai.
 
 ### 4.2 OAuth bootstrap di PC LOKAL (bukan di VPS)
+
+> **Cara lebih mudah: dashboard** (bagian 5) — login YouTube langsung dari browser
+> lewat SSH tunnel, tanpa install dependensi agent di PC. Paste-flow-nya dijelaskan
+> di §5.3. Jalur manual di bawah tetap berlaku sebagai fallback.
 
 Flow OAuth membuka browser lokal, jadi lakukan ini di PC:
 
@@ -241,7 +245,72 @@ docker exec nara-agent python /app/automation/nara-youtube-agent/run_once.py --b
 
 ---
 
-## 5. Operasional
+## 5. Dashboard
+
+Server menyertakan dashboard satu file (`dashboard.html`, tanpa dependensi eksternal)
+untuk memantau pipeline, mengelola cookies, dan login YouTube OAuth langsung dari
+browser.
+
+### 5.1 Akses
+
+Model kepercayaan sama dengan API: server bind loopback + same-origin guard di semua
+POST dashboard (tanpa password tambahan — SSH adalah trust boundary). Buka lewat
+SSH tunnel yang sama:
+
+```bash
+ssh -L 5000:127.0.0.1:5000 user@vps
+# lalu buka http://127.0.0.1:5000/dashboard di browser lokal
+```
+
+Dashboard membaca state agent lewat mount baru `../agent-data:/app/agent-data`
+(lihat `docker/docker-compose.yml`) — folder host yang sama yang dipakai agent, jadi
+upload log/token yang ditulis server langsung terlihat agent tanpa restart.
+
+**Isi panel:**
+
+| Panel | Isi |
+|---|---|
+| **Jobs** | Job aktif (state + progress bar + pesan; job FAILED menampilkan **alasan gagal**-nya) dan tabel riwayat job selesai (judul, tanggal, jumlah clip, durasi proses). |
+| **Uploads** | Upload hari ini vs batas harian (default 3), 5 upload terakhir (judul → link YouTube), jumlah manifest menunggu di spool. |
+| **Access** | Status cookies per path (ada/ukuran/umur; deteksi footgun direktori) + form upload; status token OAuth per profil + login paste-flow. |
+| **System** | Disk (bebas/total), ukuran folder downloads/temp/output, sanity config (`LLM_API_KEY`, mode transkrip, clip scoring). |
+
+### 5.2 Upload cookies dari dashboard
+
+Alternatif `scp` manual di bagian 3: ekspor `cookies.txt` dari browser yang login
+YouTube (`yt-dlp --cookies-from-browser <browser>` atau ekstensi "Get cookies.txt
+LOCALLY", format Netscape), lalu di panel **Access** pilih file → **Upload
+cookies.txt**. File tervalidasi (header Netscape / baris 7 kolom tab), ditulis atomik
+ke file yang dibaca kedua leg, dan panel langsung menampilkan ukuran/umur terbaru.
+
+Kalau upload ditolak **409** berarti path target ternyata DIREKTORI (footgun Docker —
+bagian 3): jalankan perintah perbaikan yang ditampilkan di pesan
+(`rm -rf cookies/cookies.txt && touch cookies/cookies.txt` di host), lalu coba lagi.
+
+### 5.3 Login YouTube (OAuth paste-flow)
+
+Satu-satunya flow OAuth yang jalan tanpa browser di VPS: redirect loopback gagal
+connect **by design**, URL-nya yang di-paste.
+
+1. **Siapkan client secret** di `~/nara-vps/agent-data/tokens/` — unduh OAuth client
+   (tipe **Desktop app**, YouTube Data API v3) dari Google Cloud Console, simpan
+   sebagai `client_secret_main.json` (nama mengikuti `client_secret_file` pada profil
+   di `channels.json`, bagian 4.1). Folder ini bind mount yang sama dengan yang
+   dibaca agent.
+2. Di dashboard, panel **Access** → pilih profil (dropdown terisi dari
+   `channels.json`) → **Login YouTube** — tab baru membuka halaman login Google.
+3. Pilih akun/channel tujuan → setuju. Browser lalu redirect ke `localhost:1` dan
+   **GAGAL connect — itu wajar**; copy URL lengkap dari address bar.
+4. Paste URL ke textarea di dashboard → **Selesaikan**. Nama channel muncul =
+   token tersimpan di `agent-data/tokens/token_<profile_id>.json` dan **langsung
+   dipakai agent tanpa restart** (uploader memuat token saat dibutuhkan).
+5. Kalau yang muncul catatan "token tersimpan, tapi verifikasi channel gagal":
+   token sudah aman — cek konektivitas VPS ke `googleapis.com`, lalu refresh
+   halaman; panel Access akan menampilkan channel terikat setelah token valid.
+
+---
+
+## 6. Operasional
 
 **Update versi** — rsync ulang dari repo root, lalu rebuild:
 
@@ -280,7 +349,7 @@ cron hapus file `downloads/` dan `temp/` lebih tua dari 7 hari:
 
 ---
 
-## 6. Keamanan
+## 7. Keamanan
 
 - **Loopback-only bind** — server bind `127.0.0.1:5000` di netns host; tidak ada port
   yang dipublish ke luar. Ufw cukup membuka SSH saja.

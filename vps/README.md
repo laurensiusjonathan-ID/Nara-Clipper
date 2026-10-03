@@ -19,6 +19,7 @@ cp ~/nara-vps/.env.example ~/nara-vps/.env   # isi LLM_API_KEY (sebelum build! â
 cd ~/nara-vps/docker
 docker compose build && docker compose up -d nara-vps
 # akses browser via SSH tunnel: ssh -L 5000:127.0.0.1:5000 user@vps
+# dashboard monitoring + cookies/OAuth: buka http://127.0.0.1:5000/dashboard (via tunnel yang sama)
 docker compose --profile auto up -d          # opsional: agent auto-upload
 ```
 
