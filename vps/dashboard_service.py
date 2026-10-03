@@ -22,7 +22,9 @@ import os
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import config
 from core import history_scanner
@@ -43,6 +45,9 @@ DEFAULT_CHANNELS_PATH = "/app/automation/nara-youtube-agent/config/channels.json
 
 SUMMARY_CACHE_TTL = 60  # seconds
 SYSTEM_CACHE_TTL = 60   # seconds
+
+# History list is capped client-facing; `count` stays the full total.
+HISTORY_JOBS_LIMIT = 100
 
 # Module-level timestamp caches for the expensive parts (folder walk / du
 # subprocess). Shape: {"at": epoch_seconds, "data": ...}.
@@ -72,13 +77,35 @@ def _read_json_file(path: str) -> Dict[str, Any]:
         return {}
 
 
+def _today_key() -> str:
+    """Match the agent's daily-cap date key (policy tz, default Asia/Jakarta).
+
+    The agent counts daily uploads by policy tz (state_store uses
+    datetime.now(tz); AGENT_TIMEZONE, documented in vps/.env.example:19 and
+    resolved by agent settings.get_timezone_name). The server container runs
+    UTC — a naive time.strftime() reads the wrong daily_uploads.json row for
+    17:00-24:00 UTC.
+    """
+    tz_name = os.getenv("AGENT_TIMEZONE", "Asia/Jakarta")
+    try:
+        return datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+    except Exception:  # ZoneInfoNotFoundError on Windows dev without tzdata
+        return time.strftime("%Y-%m-%d")
+
+
 def _history(output_dir: str, force_refresh: bool = False) -> List[Dict]:
-    """scan_output_folder with a 60s module-level cache; error → []."""
+    """scan_output_folder with a 60s module-level cache; error → [].
+
+    Cache is not keyed by path: first caller wins for 60s.
+    """
     now = time.time()
     if not force_refresh and now - _history_cache["at"] < SUMMARY_CACHE_TTL:
         return _history_cache["data"]
     try:
         data = history_scanner.scan_output_folder(output_dir)
+        # Defensive re-sort (scanner already sorts processing_date desc) so the
+        # payload contract holds regardless of scanner changes; newest first.
+        data.sort(key=lambda job: job.get("processing_date") or "", reverse=True)
         _history_cache["at"] = now
         _history_cache["data"] = data
     except Exception as exc:  # never raise from a dashboard GET
@@ -88,16 +115,19 @@ def _history(output_dir: str, force_refresh: bool = False) -> List[Dict]:
 
 
 def _du_size_mb(path: str) -> Optional[int]:
-    """`du -sm <dir>` → megabytes; du unavailable (plain Windows) → None."""
+    """`du -sk <dir>` → kilobytes, floored to MB; du unavailable → None.
+
+    -k (not GNU-only -sm) keeps this portable across GNU/BSD/BusyBox du.
+    """
     try:
         result = subprocess.run(
-            ["du", "-sm", path], capture_output=True, text=True, timeout=30)
+            ["du", "-sk", path], capture_output=True, text=True, timeout=30)
     except (FileNotFoundError, OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
     try:
-        return int(result.stdout.split()[0])
+        return int(result.stdout.split()[0]) // 1024
     except (IndexError, ValueError):
         return None
 
@@ -137,7 +167,9 @@ def _cookie_entry(path: str) -> Dict[str, Any]:
             stat = os.stat(path)
             entry["exists"] = True
             entry["size_bytes"] = stat.st_size
-            entry["age_days"] = round((time.time() - stat.st_mtime) / 86400.0, 1)
+            # clamp: future mtimes (clock skew / freshly copied files) → 0.0
+            entry["age_days"] = round(
+                max(0.0, (time.time() - stat.st_mtime) / 86400.0), 1)
     except OSError as exc:
         logger.warning(f"dashboard: cookies stat failed for {path}: {exc}")
     return entry
@@ -204,9 +236,10 @@ def build_summary(
     upload state + pending spool count. Missing everything → empty/zero."""
     # Active jobs: entries are created by main_pipeline routes with the legacy
     # 'status' key and upgraded by job_flow.update_progress to 'state' — accept
-    # both, prefer 'state'.
+    # both, prefer 'state'. list() snapshot: the shared dict is mutated by
+    # threaded POST handlers (RuntimeError on iterate-while-inserting).
     active_jobs = []
-    for job_id, entry in jobs.items():
+    for job_id, entry in list(jobs.items()):
         if not isinstance(entry, dict):
             continue
         active_jobs.append({
@@ -216,7 +249,7 @@ def build_summary(
             "message": entry.get("message"),
         })
 
-    history = _history(output_dir, force_refresh=force_refresh)
+    history_all = _history(output_dir, force_refresh=force_refresh)
 
     # Agent upload log/state — plain file reads, graceful when the compose
     # mount (Task 5) is absent.
@@ -233,7 +266,7 @@ def build_summary(
     counts = daily_data.get("counts")
     if not isinstance(counts, dict):
         counts = {}
-    today_key = time.strftime("%Y-%m-%d")
+    today_key = _today_key()
     try:
         today = int(counts.get(today_key, 0))
     except (TypeError, ValueError):
@@ -252,7 +285,10 @@ def build_summary(
 
     return {
         "active_jobs": active_jobs,
-        "history": {"count": len(history), "jobs": history},
+        "history": {
+            "count": len(history_all),
+            "jobs": history_all[:HISTORY_JOBS_LIMIT],
+        },
         "uploads": {
             "recent": recent,
             "total": len(uploads),

@@ -16,3 +16,7 @@ requests>=2.31.0
 Pillow>=10.0.0
 numpy>=1.22.0,<2.0
 pytest>=8.0.0
+# zoneinfo: stdlib finds the system tz database on Linux; Windows needs this
+# wheel so dashboard_service._today_key (AGENT_TIMEZONE, vps/.env.example:19)
+# resolves the agent's policy tz on dev machines too.
+tzdata>=2024.1

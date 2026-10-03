@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -34,15 +35,17 @@ def _reset_dashboard_caches():
 
 
 class _FakeDu:
-    """Stands in for dashboard_service.subprocess: `du -sm <dir>` emulation."""
+    """Stands in for subprocess.run: `du -sk <dir>` emulation (KB output)."""
 
-    def __init__(self, fail=False, stdout="123\t/some/dir"):
+    def __init__(self, fail=False, stdout="204800\t/some/dir"):
         self.calls = 0
         self.fail = fail
         self.stdout = stdout
+        self.argvs = []
 
     def run(self, *args, **kwargs):
         self.calls += 1
+        self.argvs.append(args[0] if args else None)
         if self.fail:
             raise FileNotFoundError("du not available")
         return _FakeCompleted(0, self.stdout)
@@ -102,6 +105,25 @@ def test_summary_history_cached(monkeypatch, tmp_path):
     assert s3["history"]["count"] == 1
 
 
+def test_summary_history_capped_and_sorted(monkeypatch, tmp_path):
+    """Payload caps the jobs list at the 100 most recent; `count` stays full."""
+    jobs = [
+        {"job_id": f"j{i:03d}", "processing_date": f"{9999 - i:04d}"}
+        for i in range(150)
+    ]
+    monkeypatch.setattr(
+        dashboard_service.history_scanner, "scan_output_folder",
+        lambda path=None: list(jobs))
+
+    summary = dashboard_service.build_summary({}, output_dir=str(tmp_path / "out"))
+
+    assert summary["history"]["count"] == 150
+    assert len(summary["history"]["jobs"]) == 100
+    # newest (highest processing_date) first
+    assert [j["job_id"] for j in summary["history"]["jobs"]] == \
+        [f"j{i:03d}" for i in range(100)]
+
+
 def test_summary_uploads_graceful_when_missing(tmp_path):
     """Empty agent_data_dir (the normal dev case — no compose mount yet) → zeros."""
     summary = dashboard_service.build_summary(
@@ -144,7 +166,7 @@ def test_summary_uploads_parsed(tmp_path):
         {"video_id": "vid-c", "title": "third", "uploaded_at": "2026-10-03T03:00:00"},
     ]}), encoding="utf-8")
 
-    today_key = time.strftime("%Y-%m-%d")
+    today_key = dashboard_service._today_key()  # pins the tz-aware agent key
     (data_dir / "daily_uploads.json").write_text(json.dumps(
         {"counts": {today_key: 2, "2026-09-30": 1}}), encoding="utf-8")
 
@@ -272,8 +294,9 @@ def test_system_config_sanity(monkeypatch):
 
 
 def test_system_folder_sizes_du(monkeypatch, tmp_path):
-    """`du -sm` results are parsed per folder and cached 60s; du unavailable → None."""
-    fake = _FakeDu(stdout="123\t/some/dir")
+    """`du -sk` output (KB) is floored to MB per folder and cached 60s;
+    du unavailable → None."""
+    fake = _FakeDu(stdout="204800\t/some/dir")  # 204800 KB = 200 MB
     # Patch subprocess.run (module attribute, auto-restored) rather than
     # rebinding the module name — dashboard_service still needs the real
     # subprocess.SubprocessError for its except clause.
@@ -283,8 +306,11 @@ def test_system_folder_sizes_du(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "output"))
 
     s1 = dashboard_service.build_system()
-    assert s1["folder_sizes"] == {"downloads": 123, "temp": 123, "output": 123}
+    assert s1["folder_sizes"] == {"downloads": 200, "temp": 200, "output": 200}
     assert fake.calls == 3  # one du per folder
+    # portable flags: -k (KB, GNU/BSD/BusyBox), not the GNU-only -sm
+    for argv in fake.argvs:
+        assert argv[:2] == ["du", "-sk"]
 
     # cached: second call performs no new subprocess work
     dashboard_service.build_system()
@@ -300,6 +326,23 @@ def test_system_folder_sizes_du(monkeypatch, tmp_path):
     dashboard_service._folder_sizes_cache["at"] = 0.0  # expire cache
     s2 = dashboard_service.build_system()
     assert s2["folder_sizes"] == {"downloads": None, "temp": None, "output": None}
+
+
+def test_today_key_honors_agent_timezone(monkeypatch):
+    """_today_key follows AGENT_TIMEZONE (the agent's policy tz), not the
+    server-local clock; unknown zone falls back without raising."""
+    try:
+        from zoneinfo import ZoneInfo
+        datetime.now(ZoneInfo("UTC"))  # only resolves with a tz database
+    except Exception:
+        pytest.skip("tz database unavailable for zoneinfo")
+
+    monkeypatch.setenv("AGENT_TIMEZONE", "UTC")
+    assert dashboard_service._today_key() == datetime.now(
+        timezone.utc).strftime("%Y-%m-%d")
+
+    monkeypatch.setenv("AGENT_TIMEZONE", "Not/AZone")
+    assert dashboard_service._today_key() == time.strftime("%Y-%m-%d")
 
 
 def test_system_disk_shape():
