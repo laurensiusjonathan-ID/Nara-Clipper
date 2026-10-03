@@ -477,6 +477,14 @@ def test_save_cookies_atomic_write_failure(cookies_target, monkeypatch):
     assert not cookies_target.exists()
 
 
+def test_dashboard_route(client):
+    """GET /dashboard serves the single-file UI (plan Task 4)."""
+    resp = client.get("/dashboard")
+    assert resp.status_code == 200
+    assert resp.content_type.startswith("text/html")
+    assert b"Nara VPS Dashboard" in resp.data
+
+
 def test_cookies_route_upload_ok(client, cookies_target):
     """Multipart upload (local source) → 200 + file written with same bytes."""
     content = (NETSCAPE_HEADER + VALID_LINE).encode("utf-8")

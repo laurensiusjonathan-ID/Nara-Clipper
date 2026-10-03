@@ -666,8 +666,15 @@ def get_reframe_status(reframe_job_id: str):
 
 
 # ============================================================
-# DASHBOARD (plan 2026-10-03-vps-dashboard, Task 1)
+# DASHBOARD (plan 2026-10-03-vps-dashboard)
 # ============================================================
+
+@app.route('/dashboard')
+def dashboard():
+    """Serve the single-file dashboard UI (plan Task 4)."""
+    return send_file(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), 'dashboard.html'))
+
 
 @app.route('/api/dashboard/summary')
 def dashboard_summary():

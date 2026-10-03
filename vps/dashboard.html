@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nara VPS Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #262b36;
+    --text: #e6e9ef; --muted: #8b93a3; --accent: #4f8cff;
+    --green: #34c07c; --red: #ff5c5c; --amber: #ffb84f; --gray: #5a6376;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; padding: 14px 20px;
+    border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  .hdr-meta { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+  .auto-badge { border: 1px solid var(--border); border-radius: 10px; padding: 2px 8px; }
+  main {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    gap: 14px; padding: 14px 20px; max-width: 1200px; margin: 0 auto;
+  }
+  @media (max-width: 480px) { main { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; min-width: 0;
+  }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .panel h2 .cnt { color: var(--text); font-weight: 600; }
+  .err { color: var(--red); font-size: 12px; margin-top: 6px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  code { background: #0d0f13; border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 12px; word-break: break-all; }
+
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em;
+    border-radius: 4px; padding: 1px 7px; text-transform: uppercase;
+  }
+  .st-run   { background: rgba(79,140,255,.18); color: var(--accent); }
+  .st-done  { background: rgba(52,192,124,.18); color: var(--green); }
+  .st-fail  { background: rgba(255,92,92,.18);  color: var(--red); }
+  .st-queue { background: rgba(90,99,118,.25);  color: #aab2c2; }
+
+  .bar { height: 6px; background: #0d0f13; border-radius: 3px; overflow: hidden; margin: 6px 0; }
+  .bar-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s; }
+  .bar-fill.green { background: var(--green); }
+  .bar-fill.red { background: var(--red); }
+
+  .job-card {
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 8px;
+  }
+  .job-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .job-id { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+  .job-title { font-weight: 600; margin-top: 3px; word-break: break-word; }
+  .job-msg { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .job-error {
+    margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+    background: rgba(255,92,92,.12); border: 1px solid rgba(255,92,92,.35); word-break: break-word;
+  }
+  .job-error::before { content: "Alasan gagal: "; font-weight: 700; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; }
+  td { word-break: break-word; }
+
+  .cap-row { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+  .cap-row b { font-size: 16px; }
+  ul.uploads { list-style: none; margin: 8px 0 0; padding: 0; }
+  ul.uploads li {
+    display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  ul.uploads a { color: var(--accent); text-decoration: none; }
+  ul.uploads a:hover { text-decoration: underline; }
+  .chip { display: inline-block; border: 1px solid var(--border); border-radius: 10px; padding: 2px 9px; margin: 3px 4px 3px 0; font-size: 12px; }
+  .chip.ok { color: var(--green); border-color: rgba(52,192,124,.4); }
+  .chip.bad { color: var(--red); border-color: rgba(255,92,92,.4); }
+
+  .access-row {
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 8px; font-size: 13px;
+  }
+  .access-row .path { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted); word-break: break-all; }
+  .footgun {
+    margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+    background: rgba(255,92,92,.12); border: 1px solid rgba(255,92,92,.35);
+  }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 6px;
+    padding: 6px 12px; font-size: 13px; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.1); }
+  button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  select, textarea {
+    background: #0d0f13; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 8px; font: inherit; width: 100%;
+  }
+  textarea { min-height: 56px; margin-top: 8px; resize: vertical; }
+  .oauth-controls { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .oauth-controls select { width: auto; flex: 1; min-width: 160px; }
+  .upload-controls { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .result { margin-top: 8px; font-size: 12px; word-break: break-word; white-space: pre-wrap; }
+  .result.ok { color: var(--green); }
+  .result.warn { color: var(--amber); }
+  .result.bad { color: var(--red); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nara VPS Dashboard</h1>
+  <div class="hdr-meta">
+    <span>Pembaruan terakhir: <span id="last-refresh">—</span></span>
+    <span class="auto-badge">auto: job 10 dtk · ringkasan 15 dtk</span>
+    <button class="ghost" id="btn-refresh-system">Refresh Sistem</button>
+  </div>
+</header>
+<main>
+  <!-- ================= JOBS ================= -->
+  <section class="panel" id="panel-jobs">
+    <h2>Job Aktif <span class="cnt" id="jobs-active-count"></span></h2>
+    <div id="active-jobs"></div>
+    <div class="err hidden" id="active-jobs-err"></div>
+    <h2 style="margin-top:14px">Riwayat <span class="cnt" id="history-count"></span></h2>
+    <div class="small muted" id="history-note"></div>
+    <table>
+      <thead><tr><th>Judul</th><th>Tanggal</th><th>Clip</th><th>Durasi</th></tr></thead>
+      <tbody id="history-body"></tbody>
+    </table>
+    <div class="err hidden" id="history-err"></div>
+  </section>
+
+  <!-- ================= UPLOADS ================= -->
+  <section class="panel" id="panel-uploads">
+    <h2>Upload Agent</h2>
+    <div class="cap-row">Hari ini: <b id="uploads-today">—</b><span class="muted small" id="uploads-cap-label"></span></div>
+    <div class="bar"><div class="bar-fill" id="uploads-cap-bar" style="width:0%"></div></div>
+    <div class="small muted">Total tercatat: <span id="uploads-total">—</span> · Manifest menunggu di spool: <span id="uploads-spool">—</span></div>
+    <ul class="uploads" id="uploads-recent"></ul>
+    <div class="err hidden" id="uploads-err"></div>
+  </section>
+
+  <!-- ================= ACCESS ================= -->
+  <section class="panel" id="panel-access">
+    <h2>Akses: Cookies</h2>
+    <div id="cookies-list"></div>
+    <div class="err hidden" id="cookies-err"></div>
+    <div class="upload-controls">
+      <input type="file" id="cookies-file">
+      <button id="btn-cookies-upload">Upload cookies.txt</button>
+    </div>
+    <div class="result" id="cookies-result"></div>
+
+    <h2 style="margin-top:16px">Akses: YouTube OAuth</h2>
+    <div id="oauth-list"></div>
+    <div class="oauth-controls">
+      <select id="oauth-profile"></select>
+      <button id="btn-oauth-start">Login YouTube</button>
+    </div>
+    <div id="oauth-finish-area" class="hidden">
+      <textarea id="oauth-paste" placeholder="Paste URL redirect di sini (browser akan bilang tidak bisa connect — itu wajar)"></textarea>
+      <div class="oauth-controls"><button id="btn-oauth-finish">Selesaikan</button></div>
+    </div>
+    <div class="result" id="oauth-result"></div>
+    <div class="err hidden" id="oauth-err"></div>
+  </section>
+
+  <!-- ================= SYSTEM ================= -->
+  <section class="panel" id="panel-system">
+    <h2>Sistem</h2>
+    <div class="cap-row">Disk: <b id="disk-text">—</b></div>
+    <div class="bar"><div class="bar-fill" id="disk-bar" style="width:0%"></div></div>
+    <div id="folder-sizes"></div>
+    <div id="config-chips" style="margin-top:8px"></div>
+    <div class="err hidden" id="system-err"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+// ---------- helpers ----------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function fetchJSON(url, opts) {
+  const resp = await fetch(url, opts);
+  let data = {};
+  try { data = await resp.json(); } catch (e) { /* non-JSON error body */ }
+  return { ok: resp.ok, status: resp.status, data };
+}
+
+function fmtBytes(n) {
+  if (n == null || isNaN(n)) return "—";
+  if (n < 1024) return n + " B";
+  if (n < 1024 ** 2) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(1) + " MB";
+  return (n / 1024 ** 3).toFixed(2) + " GB";
+}
+function fmtDuration(s) {
+  if (s == null || isNaN(s)) return "—";
+  s = Math.round(s);
+  const m = Math.floor(s / 60), r = s % 60;
+  return m ? m + " mnt " + r + " dtk" : r + " dtk";
+}
+function fmtDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return isNaN(d) ? String(iso) : d.toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" });
+}
+function setErr(id, msg) {
+  const elx = $(id);
+  if (!msg) { elx.classList.add("hidden"); elx.textContent = ""; return; }
+  elx.classList.remove("hidden");
+  elx.textContent = msg;
+}
+function stampRefresh() { $("last-refresh").textContent = new Date().toLocaleTimeString("id-ID"); }
+
+// ---------- panel: jobs ----------
+const jobsTitle = new Map();  // job_id -> video_title (dari /api/jobs)
+const failedErr = new Map();  // job_id -> error (dari /api/status, untuk FAILED)
+
+function badgeClass(state) {
+  const s = String(state || "").toUpperCase();
+  if (s === "COMPLETED") return "st-done";
+  if (s === "FAILED") return "st-fail";
+  if (s === "QUEUED") return "st-queue";
+  return "st-run"; // DOWNLOADING/TRANSCRIBING/ANALYZING/CLIPPING/COMPOSING/processing
+}
+
+async function pollJobs() {
+  try {
+    const { ok, data } = await fetchJSON("/api/jobs");
+    if (!ok) throw new Error("http " + ok);
+    (data.jobs || []).forEach((j) => jobsTitle.set(j.job_id, j.video_title));
+    setErr("active-jobs-err", null);
+  } catch (e) {
+    setErr("active-jobs-err", "Gagal memuat daftar job (coba lagi di polling berikutnya).");
+  }
+}
+
+async function fetchFailedError(jobId) {
+  if (failedErr.has(jobId)) return failedErr.get(jobId);
+  try {
+    const { data } = await fetchJSON("/api/status/" + encodeURIComponent(jobId));
+    const err = (data && data.error) || "(tanpa pesan error)";
+    failedErr.set(jobId, err);
+    return err;
+  } catch (e) {
+    return "(gagal mengambil detail error)";
+  }
+}
+
+function renderActiveJobs(activeJobs) {
+  const wrap = $("active-jobs");
+  $("jobs-active-count").textContent = activeJobs.length ? "(" + activeJobs.length + ")" : "";
+  if (!activeJobs.length) {
+    wrap.innerHTML = '<div class="muted small">Tidak ada job aktif.</div>';
+    return;
+  }
+  wrap.innerHTML = activeJobs.map((j) => {
+    const title = jobsTitle.get(j.job_id);
+    const progress = (j.progress == null || isNaN(j.progress)) ? null : Math.max(0, Math.min(100, j.progress));
+    return '<div class="job-card" data-job="' + esc(j.job_id) + '">' +
+      '<div class="job-head"><span class="badge ' + badgeClass(j.state) + '">' + esc(j.state || "?") + "</span>" +
+      '<span class="job-id">' + esc(j.job_id) + "</span></div>" +
+      (title ? '<div class="job-title">' + esc(title) + "</div>" : "") +
+      (progress != null ? '<div class="bar"><div class="bar-fill" style="width:' + progress + '%"></div></div>' : "") +
+      (j.message ? '<div class="job-msg">' + esc(j.message) + "</div>" : "") +
+      "</div>";
+  }).join("");
+  // failure reasons: core requirement — fetch + inject error per FAILED card
+  activeJobs.filter((j) => String(j.state).toUpperCase() === "FAILED").forEach(async (j) => {
+    const msg = await fetchFailedError(j.job_id);
+    const card = wrap.querySelector('[data-job="' + CSS.escape(j.job_id) + '"]');
+    if (card && !card.querySelector(".job-error")) {
+      card.insertAdjacentHTML("beforeend", '<div class="job-error">' + esc(msg) + "</div>");
+    }
+  });
+}
+
+function renderHistory(history) {
+  const jobs = (history && history.jobs) || [];
+  const count = (history && history.count) || 0;
+  $("history-count").textContent = "(" + count + ")";
+  $("history-note").textContent = jobs.length < count
+    ? "menampilkan " + jobs.length + " dari " + count + " job selesai (terbaru dulu)"
+    : (count ? "semua " + count + " job selesai (terbaru dulu)" : "");
+  $("history-body").innerHTML = jobs.length ? jobs.map((j) =>
+    "<tr><td>" + esc(j.video_title || j.job_id) + "</td>" +
+    "<td>" + esc(fmtDate(j.processing_date)) + "</td>" +
+    "<td>" + esc(j.clips_count ?? "—") + "</td>" +
+    "<td>" + esc(fmtDuration(j.processing_duration_seconds)) + "</td></tr>"
+  ).join("") : '<tr><td colspan="4" class="muted">Belum ada riwayat.</td></tr>';
+  setErr("history-err", null);
+}
+
+async function pollSummary() {
+  try {
+    const { ok, data } = await fetchJSON("/api/dashboard/summary");
+    if (!ok) throw new Error("http error");
+    renderActiveJobs(data.active_jobs || []);
+    renderHistory(data.history || { count: 0, jobs: [] });
+    renderUploads(data);
+    setErr("active-jobs-err", null);
+    setErr("history-err", null);
+  } catch (e) {
+    setErr("active-jobs-err", "Gagal memuat ringkasan job.");
+  }
+  stampRefresh();
+}
+
+// ---------- panel: uploads ----------
+function renderUploads(summary) {
+  const up = summary.uploads || {};
+  const today = up.today ?? 0, cap = up.daily_cap ?? 3;
+  $("uploads-today").textContent = today + " / " + cap;
+  $("uploads-cap-label").textContent = "(batas harian agent)";
+  const pct = cap > 0 ? Math.min(100, (today / cap) * 100) : 0;
+  const bar = $("uploads-cap-bar");
+  bar.style.width = pct + "%";
+  bar.className = "bar-fill" + (today > cap ? " red" : (pct >= 100 ? " green" : ""));
+  $("uploads-total").textContent = up.total ?? 0;
+  $("uploads-spool").textContent = summary.pending_spool ?? 0;
+
+  const recent = up.recent || [];
+  $("uploads-recent").innerHTML = recent.length ? recent.map((u) => {
+    const link = u.uploaded_youtube_video_id
+      ? '<a href="https://youtu.be/' + esc(u.uploaded_youtube_video_id) + '" target="_blank" rel="noopener">' + esc(u.uploaded_youtube_video_id) + "</a>"
+      : '<span class="muted">—</span>';
+    return "<li><span>" + esc(u.title || u.job_id || "(tanpa judul)") + "</span>" +
+      '<span class="muted small">' + esc(fmtDate(u.uploaded_at)) + " · " + link +
+      (u.quality_score != null ? " · skor " + esc(u.quality_score) : "") + "</span></li>";
+  }).join("") : '<li class="muted">Belum ada upload tercatat.</li>';
+  setErr("uploads-err", null);
+}
+
+// ---------- panel: access ----------
+function renderAccess(system) {
+  const cookies = system.cookies || [];
+  $("cookies-list").innerHTML = cookies.length ? cookies.map((c) => {
+    let status;
+    if (c.is_dir) {
+      status = '<div class="footgun">⚠ Path ini DIREKTORI, bukan file (footgun Docker: ' +
+        'mount membuat direktori karena file host belum ada). Fix di host VPS: ' +
+        "<code>rm -rf cookies/cookies.txt &amp;&amp; touch cookies/cookies.txt</code>, lalu restart container.</div>";
+    } else if (c.exists) {
+      status = '<span class="chip ok">ada</span> <span class="muted small">' +
+        esc(fmtBytes(c.size_bytes)) + " · umur " + esc(c.age_days ?? "—") + " hari</span>";
+    } else {
+      status = '<span class="chip bad">tidak ada</span>';
+    }
+    return '<div class="access-row"><div class="path">' + esc(c.path) + "</div>" + status + "</div>";
+  }).join("") : '<div class="muted small">Status cookies tidak tersedia.</div>';
+  setErr("cookies-err", null);
+
+  const profiles = system.oauth || [];
+  $("oauth-list").innerHTML = profiles.length ? profiles.map((p) => {
+    const expiry = p.expiry ? new Date(p.expiry) : null;
+    const expired = expiry && !isNaN(expiry) && expiry.getTime() < Date.now();
+    return '<div class="access-row"><b>' + esc(p.profile_id || "?") + "</b> " +
+      '<span class="chip ' + (p.token_file_exists ? "ok" : "bad") + '">token: ' +
+      (p.token_file_exists ? "ada" : "belum ada") + "</span> " +
+      '<span class="chip ' + (p.client_secret_exists ? "ok" : "bad") + '">client_secret: ' +
+      (p.client_secret_exists ? "ada" : "hilang") + "</span> " +
+      (p.expiry ? '<span class="muted small">kedaluwarsa: ' + esc(fmtDate(p.expiry)) +
+        (expired ? ' <span style="color:var(--red)">(kedaluwarsa)</span>' : "") + "</span>" : "") +
+      "</div>";
+  }).join("") : '<div class="muted small">Tidak ada profil upload (channels.json tidak terbaca).</div>';
+
+  const sel = $("oauth-profile");
+  const prev = sel.value;
+  sel.innerHTML = profiles.length
+    ? profiles.map((p) => '<option value="' + esc(p.profile_id) + '">' + esc(p.profile_id) + "</option>").join("")
+    : '<option value="">(tidak ada profil)</option>';
+  if (profiles.some((p) => p.profile_id === prev)) sel.value = prev;
+  setErr("oauth-err", null);
+}
+
+$("btn-cookies-upload").addEventListener("click", async () => {
+  const out = $("cookies-result");
+  out.className = "result"; out.textContent = "Mengunggah…";
+  const file = $("cookies-file").files[0];
+  if (!file) { out.className = "result bad"; out.textContent = "Pilih file cookies.txt dulu."; return; }
+  const form = new FormData();
+  form.append("cookiesfile", file);
+  try {
+    const { ok, data } = await fetchJSON("/api/dashboard/cookies", { method: "POST", body: form });
+    if (ok && data.ok) {
+      out.className = "result ok";
+      out.textContent = "Tersimpan (" + fmtBytes(data.size_bytes) + "). " + (data.note || "");
+      $("cookies-file").value = "";
+      loadSystem();
+    } else {
+      out.className = "result bad";
+      out.textContent = "Gagal: " + (data.error || "http " + ok) + (data.footgun ? "\n(Ikuti perintah fix di atas panel.)" : "");
+    }
+  } catch (e) {
+    out.className = "result bad"; out.textContent = "Gagal mengunggah: " + e;
+  }
+});
+
+$("btn-oauth-start").addEventListener("click", async () => {
+  const out = $("oauth-result");
+  const profileId = $("oauth-profile").value;
+  if (!profileId) { out.className = "result bad"; out.textContent = "Pilih profil dulu (channels.json tidak terbaca?)."; return; }
+  out.className = "result"; out.textContent = "Membuat URL login…";
+  try {
+    const { ok, data } = await fetchJSON("/api/dashboard/oauth/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile_id: profileId }),
+    });
+    if (ok && data.ok) {
+      out.className = "result ok";
+      out.textContent = "Tab login dibuka. Setelah Google redirect (halaman gagal connect), salin URL lengkapnya dan paste di bawah.";
+      window.open(data.auth_url, "_blank", "noopener");
+      $("oauth-finish-area").classList.remove("hidden");
+      $("oauth-paste").focus();
+    } else {
+      out.className = "result bad"; out.textContent = "Gagal: " + (data.error || "http " + ok);
+    }
+  } catch (e) {
+    out.className = "result bad"; out.textContent = "Gagal: " + e;
+  }
+});
+
+$("btn-oauth-finish").addEventListener("click", async () => {
+  const out = $("oauth-result");
+  const profileId = $("oauth-profile").value;
+  const url = $("oauth-paste").value.trim();
+  if (!url) { out.className = "result bad"; out.textContent = "Paste URL redirect-nya dulu."; return; }
+  out.className = "result"; out.textContent = "Menukar kode…";
+  try {
+    const { ok, data } = await fetchJSON("/api/dashboard/oauth/finish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile_id: profileId, redirected_url: url }),
+    });
+    if (ok && data.ok && data.verified) {
+      const ch = data.channel || {};
+      out.className = "result ok";
+      out.textContent = "Terikat: " + (ch.title || "(tanpa nama)") + " (" + (ch.custom_url || ch.channel_id || "?") + ")";
+      $("oauth-paste").value = "";
+      $("oauth-finish-area").classList.add("hidden");
+      loadSystem();
+    } else if (ok && data.ok) {
+      out.className = "result warn";
+      out.textContent = "Token tersimpan, tapi verifikasi channel gagal: " + (data.note || data.error || "?");
+    } else {
+      out.className = "result bad"; out.textContent = "Gagal: " + (data.error || "http " + ok);
+    }
+  } catch (e) {
+    out.className = "result bad"; out.textContent = "Gagal: " + e;
+  }
+});
+
+// ---------- panel: system ----------
+function renderSystem(system) {
+  const disk = system.disk;
+  if (disk && disk.total_gb != null) {
+    $("disk-text").textContent = disk.free_gb + " GB bebas dari " + disk.total_gb + " GB (" + disk.used_pct + "% terpakai)";
+    const bar = $("disk-bar");
+    bar.style.width = (disk.used_pct ?? 0) + "%";
+    bar.className = "bar-fill" + ((disk.used_pct ?? 0) >= 90 ? " red" : "");
+  } else {
+    $("disk-text").textContent = "tidak tersedia";
+  }
+
+  const fs = system.folder_sizes || {};
+  $("folder-sizes").innerHTML = ["downloads", "temp", "output"].map((name) => {
+    const v = fs[name];
+    return '<span class="chip">' + name + ": " + (v == null ? "n/a (du tidak tersedia)" : v + " MB") + "</span>";
+  }).join("");
+
+  const cfg = system.config || {};
+  $("config-chips").innerHTML =
+    (cfg.llm_api_key_set
+      ? '<span class="chip ok">✓ LLM_API_KEY terisi</span>'
+      : '<span class="chip bad">✗ LLM_API_KEY kosong — judul YouTube degrades tanpa ini</span>') +
+    '<span class="chip">Mode transkrip: ' + esc(cfg.transcript_mode ?? "?") + "</span>" +
+    '<span class="chip">Clip scoring: ' + (cfg.clip_scoring_enabled ? "aktif" : "nonaktif") + "</span>";
+  setErr("system-err", null);
+}
+
+async function loadSystem() {
+  try {
+    const { ok, data } = await fetchJSON("/api/dashboard/system");
+    if (!ok) throw new Error("http error");
+    renderAccess(data);
+    renderSystem(data);
+    stampRefresh();
+  } catch (e) {
+    setErr("system-err", "Gagal memuat status sistem (coba tombol Refresh Sistem).");
+  }
+}
+$("btn-refresh-system").addEventListener("click", loadSystem);
+
+// ---------- boot + polling ----------
+pollJobs();
+pollSummary();
+loadSystem();
+setInterval(pollJobs, 10000);
+setInterval(pollSummary, 15000);
+</script>
+</body>
+</html>
