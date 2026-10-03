@@ -60,6 +60,9 @@ import job_flow
 # /api/dashboard/*; imports only config/core — no circular import.
 import dashboard_service
 
+# OAuth loopback-paste flow (plan Task 3): auth-URL builder + code exchange.
+import oauth_flow
+
 app = Flask(__name__)
 CORS(app)
 
@@ -703,6 +706,63 @@ def dashboard_cookies_upload():
     except Exception as e:
         logger.exception(f"Cookies upload error: {e}")
         return jsonify({'ok': False, 'error': 'Failed to store cookies file'}), 500
+
+
+@app.route('/api/dashboard/oauth/start', methods=['POST'])
+def dashboard_oauth_start():
+    """Build the Google auth URL for the loopback-paste flow (plan Task 3).
+
+    Body: {'profile_id'}. The user opens auth_url on their PC; Google
+    redirects to http://localhost:1 (refused by design) and the full URL gets
+    pasted into /api/dashboard/oauth/finish.
+    """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
+    try:
+        data = request.get_json(silent=True) or {}
+        profile_id = data.get('profile_id')
+        if not profile_id:
+            return jsonify({'ok': False, 'error': 'profile_id is required'}), 400
+
+        result = oauth_flow.start_oauth(profile_id)
+        return jsonify(result), (200 if result.get('ok') else 400)
+
+    except Exception as e:
+        logger.exception(f"OAuth start error: {e}")
+        return jsonify({'ok': False, 'error': 'OAuth start failed'}), 500
+
+
+@app.route('/api/dashboard/oauth/finish', methods=['POST'])
+def dashboard_oauth_finish():
+    """Exchange the pasted redirect URL for a token and verify the channel.
+
+    Body: {'profile_id', 'redirected_url'} — the full URL Google redirected to
+    (browser shows "can't connect"; that is expected — copy it from the bar).
+    200 with {verified, channel} on success (verified False when the Google
+    check could not run — the token is already saved); 400 on flow/code errors.
+    """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
+    try:
+        data = request.get_json(silent=True) or {}
+        profile_id = data.get('profile_id')
+        redirected_url = data.get('redirected_url')
+        if not profile_id or not redirected_url:
+            return jsonify({
+                'ok': False,
+                'error': 'profile_id and redirected_url are required'
+            }), 400
+
+        result = oauth_flow.finish_oauth(profile_id, redirected_url)
+        return jsonify(result), (200 if result.get('ok') else 400)
+
+    except Exception as e:
+        logger.exception(f"OAuth finish error: {e}")
+        return jsonify({'ok': False, 'error': 'OAuth finish failed'}), 500
 
 
 # ============================================================
