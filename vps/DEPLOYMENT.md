@@ -64,6 +64,12 @@ cp .env.example .env
 # edit .env — minimal isi LLM_API_KEY
 ```
 
+> **Efek runtime `LLM_API_KEY`:** dipakai untuk generate judul/caption/hashtag
+> YouTube per clip (`metadata_gen.py`, satu panggilan batch LLM per job). Key
+> kosong → job tetap jalan sampai COMPLETED, tapi judul upload jatuh ke fallback
+> generik "Clip NN" di sisi agent — isi key ini agar hasil upload berjudul
+> bermakna. Provider/model ditetapkan di `config.py` (`LLM_API_PROVIDER`).
+
 Build dan jalankan server:
 
 ```bash

@@ -20,7 +20,7 @@ Python 3.11 apa pun dengan `vps/requirements.txt` terpasang juga bisa:
 python -m pytest tests/ -v
 ```
 
-Total **66 test**, mencakup:
+Total **78 test**, mencakup:
 
 | File | Cakupan |
 |---|---|
@@ -29,8 +29,9 @@ Total **66 test**, mencakup:
 | `tests/test_provider.py` | Rantai transcript provider (subs → whisper) |
 | `tests/test_whisper_cpu.py` | Fallback faster-whisper CPU |
 | `tests/test_face_sampler.py` | Sampler wajah MediaPipe |
-| `tests/test_hybrid_reframer.py` | Reframer hybrid (mode crop/fill, setsar) |
-| `tests/test_main_pipeline_api.py` | Kontrak API (`/api/download-video`, status, gate 422) |
+| `tests/test_hybrid_reframer.py` | Reframer hybrid (mode crop/fill, setsar, burn caption) |
+| `tests/test_main_pipeline_api.py` | Kontrak API (`/api/download-video`, status, gate 422, merge metadata) |
+| `tests/test_metadata_gen.py` | Metadata YouTube per clip via LLM (prompt, parse, graceful fallback) |
 | `tests/test_same_origin_guard.py` | Same-origin guard |
 | `tests/test_app.py` | Entrypoint `app_vps.py` |
 
@@ -98,6 +99,20 @@ curl http://127.0.0.1:5000/api/status/<job_id>
 Yang diharapkan: state berjalan `DOWNLOADING → TRANSCRIBING → ANALYZING → CLIPPING →
 COMPOSING → COMPLETED`, clips tersedia di `/api/clips/<job_id>`, dan caption ter-burn
 terlihat pada video hasil reframe.
+
+### Metadata YouTube per clip (LLM)
+
+Bila `LLM_API_KEY` terisi, job COMPLETED menyimpan metadata per clip di
+`temp/<job_id>/final_clips.json` — cek field `youtube` per clip:
+
+```bash
+python -c "import json;c=json.load(open('temp/<job_id>/final_clips.json'));print([(x['final_clip_id'],x['youtube'].get('title')) for x in c])"
+```
+
+Yang diharapkan: judul/caption/hashtag bermakna per clip (satu panggilan batch LLM
+per job, lihat log server `Generating YouTube metadata for N clips`). Key kosong →
+`youtube` tetap `{}` dan job tetap COMPLETED — agent memakai fallback "Clip NN"
+(perilaku aman, bukan error). Metadata juga tampak di `output/<lang>/<job_id>/captions.md`.
 
 ### Fallback Whisper (video TANPA subtitle)
 

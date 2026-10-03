@@ -15,7 +15,7 @@ Pipeline clip otomatis yang **self-contained dan torch-free**, dirancang untuk V
 
 ```bash
 rsync -av vps/ user@vps:~/nara-vps/          # dari root repo
-cp ~/nara-vps/.env.example ~/nara-vps/.env   # isi LLM_API_KEY (sebelum build!)
+cp ~/nara-vps/.env.example ~/nara-vps/.env   # isi LLM_API_KEY (sebelum build! — untuk judul/caption/hashtag YouTube per clip)
 cd ~/nara-vps/docker
 docker compose build && docker compose up -d nara-vps
 # akses browser via SSH tunnel: ssh -L 5000:127.0.0.1:5000 user@vps
