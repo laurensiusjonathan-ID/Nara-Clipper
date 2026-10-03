@@ -303,7 +303,11 @@ def save_cookies(file_storage, container_path: str = None) -> Dict[str, Any]:
         return {
             "ok": True,
             "size_bytes": len(data),
-            "note": "berlaku untuk download dan transcript leg (host file yang sama)",
+            # transcript leg (YTDLP_COOKIEFILE) reads this dir directly; the
+            # download leg pins the single-file bind's inode until restart
+            "note": "berlaku untuk download dan transcript leg (host file yang "
+                    "sama). Setelah upload, jalankan `docker compose restart` "
+                    "agar leg download memakai cookies baru (transcript leg otomatis).",
         }
     except OSError as exc:
         logger.warning(f"dashboard: cookies write failed for {container_path}: {exc}")

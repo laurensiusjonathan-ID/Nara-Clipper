@@ -117,7 +117,15 @@ Satu file cookies di host dipakai oleh **dua leg** sekaligus (keduanya read-only
 ```bash
 mkdir -p ~/nara-vps/cookies
 touch ~/nara-vps/cookies/cookies.txt
+# folder token OAuth (dashboard + agent) — buat SEKARANG sebagai user,
+# bukan dibiarkan Docker buat otomatis sebagai root saat `up` pertama:
+mkdir -p ~/nara-vps/agent-data/tokens
 ```
+
+Cek kepemilikan folder token: `ls -ld ~/nara-vps/agent-data/tokens` harus milik
+user anda; kalau `root` (terlanjur dibuat `docker compose up`), perbaiki:
+`sudo chown -R $USER ~/nara-vps/agent-data` — kalau tidak, `scp` client secret
+atau penulisan token dari dashboard akan gagal permission denied.
 
 Docker membuat **DIREKTORI** pada bind source yang tidak ada. Kalau `cookies.txt`
 dibiarkan tidak ada saat `up` pertama, Docker menciptakan direktori `cookies/cookies.txt`
@@ -282,6 +290,8 @@ YouTube (`yt-dlp --cookies-from-browser <browser>` atau ekstensi "Get cookies.tx
 LOCALLY", format Netscape), lalu di panel **Access** pilih file → **Upload
 cookies.txt**. File tervalidasi (header Netscape / baris 7 kolom tab), ditulis atomik
 ke file yang dibaca kedua leg, dan panel langsung menampilkan ukuran/umur terbaru.
+Setelah upload, jalankan `docker compose restart` agar leg download memakai cookies
+baru (leg transkrip otomatis — membaca file yang sama).
 
 Kalau upload ditolak **409** berarti path target ternyata DIREKTORI (footgun Docker —
 bagian 3): jalankan perintah perbaikan yang ditampilkan di pesan

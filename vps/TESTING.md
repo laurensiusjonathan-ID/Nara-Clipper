@@ -151,8 +151,9 @@ Yang diverifikasi:
    dengan expiry. File `agent-data/tokens/token_main-upload.json` tercipta di host
    (sama yang dibaca agent — tanpa restart).
 3. **Upload cookies terdeteksi** — upload `cookies.txt` (format Netscape) lewat
-   panel Access: hasil hijau "Tersimpan", baris status cookies di panel berubah
-   (ukuran/umur terisi), dan file di host `cookies/cookies.txt` berisi sama.
+   panel Access: hasil hijau "Tersimpan" (dengan catatan `docker compose restart`
+   untuk leg download), baris status cookies di panel berubah (ukuran/umur
+   terisi), dan file di host `cookies/cookies.txt` berisi sama.
    Kasus 409 footgun: bikin `cookies/cookies.txt` jadi DIREKTORI di host, upload
    lagi → 409 + instruksi perbaikan tampil.
 4. **Job FAILED menampilkan alasan** — proses video yang pasti gagal (mis. URL

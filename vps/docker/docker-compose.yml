@@ -25,12 +25,16 @@ services:
       - ../temp:/app/temp
       - ../output:/app/output
       - ../logs:/app/logs
-      - ../cookies:/app/cookies:ro
+      # Transcript leg reads /app/cookies/cookies.txt (YTDLP_COOKIEFILE, see
+      # .env.example). RW — the dashboard writes uploaded cookies here
+      # (POST /api/dashboard/cookies); the agent never mounts cookies.
+      - ../cookies:/app/cookies
       # Download leg (core/downloader.py reads config.COOKIES_FILE =
       # /app/cookies.txt): bind the cookies file at the path config expects.
-      # The transcript leg uses YTDLP_COOKIEFILE (see .env.example). The host
-      # file must exist as a regular file BEFORE first up (Docker would create
-      # a directory otherwise and yt-dlp would fail) — see DEPLOYMENT.md.
+      # The host file must exist as a regular file BEFORE first up (Docker
+      # would create a directory otherwise and yt-dlp would fail) — see
+      # DEPLOYMENT.md. Stays RO: dashboard uploads land in ../cookies (above);
+      # a compose restart re-reads this single-file bind (new inode).
       - ../cookies/cookies.txt:/app/cookies.txt:ro
       # persist faster-whisper model (~460MB first download)
       - ../models/hf:/root/.cache/huggingface

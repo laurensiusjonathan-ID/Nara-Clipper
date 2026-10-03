@@ -251,8 +251,10 @@ async function pollJobs() {
 async function fetchFailedError(jobId) {
   if (failedErr.has(jobId)) return failedErr.get(jobId);
   try {
-    const { data } = await fetchJSON("/api/status/" + encodeURIComponent(jobId));
-    const err = (data && data.error) || "(tanpa pesan error)";
+    const { status, data } = await fetchJSON("/api/status/" + encodeURIComponent(jobId));
+    const err = status === 404
+      ? "job hilang (server restart)"
+      : ((data && data.error) || "(tanpa pesan error)");
     failedErr.set(jobId, err);
     return err;
   } catch (e) {
@@ -422,7 +424,10 @@ $("btn-oauth-start").addEventListener("click", async () => {
     });
     if (ok && data.ok) {
       out.className = "result ok";
-      out.textContent = "Tab login dibuka. Setelah Google redirect (halaman gagal connect), salin URL lengkapnya dan paste di bawah.";
+      // window.open may be blocked — always render the URL as a link too
+      out.innerHTML = "Tab login dibuka — kalau popup diblokir browser, " +
+        '<a href="' + esc(data.auth_url) + '" target="_blank" rel="noopener">buka halaman login Google di sini</a>. ' +
+        "Setelah Google redirect (halaman gagal connect), salin URL lengkapnya dan paste di bawah.";
       window.open(data.auth_url, "_blank", "noopener");
       $("oauth-finish-area").classList.remove("hidden");
       $("oauth-paste").focus();
