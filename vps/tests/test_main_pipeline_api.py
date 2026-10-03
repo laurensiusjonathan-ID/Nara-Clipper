@@ -8,6 +8,7 @@ fixture (real gate, real clip extraction, real MediaPipe hybrid reframe, real
 composition) with only the network legs stubbed (transcript provider, LLM scorer,
 hook-cover TTS).
 """
+import json
 import os
 import shutil
 import subprocess
@@ -284,6 +285,40 @@ def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_v
     # hook-cover TTS hits the network; stub only the cover leg (composition stays real)
     monkeypatch.setattr(job_flow.hook_cover_generator, 'generate_cover', lambda *a, **k: None)
 
+    # Per-clip YouTube metadata: spy the real generator (network leg is stubbed
+    # with a fixed response so the REAL parse path feeds the merge)
+    fake_llm_response = json.dumps({'clips': [
+        {'clip_id': 1, 'title': 'Rahasia Sukses Hari Ini', 'caption': 'Pembahasan pembuka.',
+         'hashtags': ['#Shorts', '#sukses']},
+        {'clip_id': 2, 'title': 'Kesimpulan yang Wajib Tahu', 'caption': 'Ringkasan penutup.',
+         'hashtags': ['#Shorts', '#karir']},
+    ]})
+
+    class FakeMetaResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'choices': [{'message': {'content': fake_llm_response}}]}
+
+    meta_calls = []
+    monkeypatch.setattr('metadata_gen.requests.post',
+                        lambda *a, **k: (meta_calls.append(1), FakeMetaResp())[1])
+    # Force a key so the real generator proceeds past its missing-key gate
+    # regardless of the ambient environment
+    monkeypatch.setattr(config, 'get_llm_api_key', lambda: 'test-key', raising=False)
+
+    # Capture what the flow merged (job_flow imports the function by name)
+    real_generate = job_flow.generate_clip_metadata
+    meta_results = []
+
+    def spy_generate(transcript_data, clips, language=None):
+        result = real_generate(transcript_data, clips, language=language)
+        meta_results.append(dict(result))
+        return result
+
+    monkeypatch.setattr(job_flow, 'generate_clip_metadata', spy_generate)
+
     # Caption burn-in spy: wrap the REAL hybrid reframer so the assertion checks
     # the reframe actually received the clip's ASS file (and still burns it for real)
     import reframe.hybrid_reframer as hr
@@ -350,6 +385,22 @@ def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_v
         reframed = clip['files']['9:16']
         assert reframed and os.path.exists(reframed)
         assert clip['final_path'] and os.path.exists(clip['final_path'])
+
+    # Per-clip YouTube metadata merged before save (exactly ONE batched LLM call):
+    # what result_picker reads (youtube.title / caption / hashtags) now carries
+    # real LLM titles instead of degrading to "Clip NN".
+    assert meta_calls == [1], meta_calls
+    assert len(meta_results) == 1 and set(meta_results[0].keys()) == {1, 2}
+    by_id = {clip['clip_id']: clip for clip in final_clips}
+    assert by_id[1]['youtube']['title'] == 'Rahasia Sukses Hari Ini'
+    assert by_id[1]['youtube']['caption'] == 'Pembahasan pembuka.'
+    assert by_id[1]['youtube']['hashtags'] == ['#Shorts', '#sukses']
+    assert by_id[2]['youtube']['title'] == 'Kesimpulan yang Wajib Tahu'
+
+    # captions.md (read by the agent for upload descriptions) carries the titles too
+    with open(os.path.join(config.OUTPUT_DIR, 'id', job_id, 'captions.md'), encoding='utf-8') as f:
+        captions_md = f.read()
+    assert 'Rahasia Sukses Hari Ini' in captions_md
 
     # output folder: renamed videos + captions.md + summary.json (agent reads captions.md)
     output_dir = os.path.join(config.OUTPUT_DIR, 'id', job_id)

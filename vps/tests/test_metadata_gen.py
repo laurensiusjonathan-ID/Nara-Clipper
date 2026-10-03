@@ -1,0 +1,228 @@
+# vps/tests/test_metadata_gen.py
+"""Unit tests for vps/metadata_gen.py — per-clip YouTube metadata via LLM.
+
+All network is mocked (requests.post); nothing here requires LLM_API_KEY.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest
+import requests
+
+import config
+import metadata_gen
+from metadata_gen import (
+    generate_clip_metadata,
+    _build_user_prompt,
+    _build_system_prompt,
+    _parse_response,
+)
+
+TRANSCRIPT = {
+    'text': 'halo semua.',
+    'language': 'id',
+    'segments': [
+        {'id': 0, 'start': 0.0, 'end': 4.0, 'text': 'halo semua selamat datang', 'words': []},
+        {'id': 1, 'start': 4.0, 'end': 8.0, 'text': 'hari ini kita bahas rahasia sukses', 'words': []},
+    ],
+}
+CLIPS = [
+    {'clip_id': 1, 'start': 0.5, 'end': 3.5, 'duration': 3.0, 'text': 'halo semua selamat datang'},
+    {'clip_id': 2, 'start': 4.0, 'end': 7.0, 'duration': 3.0, 'text': 'hari ini kita bahas rahasia'},
+]
+
+VALID_RESPONSE = json.dumps({'clips': [
+    {'clip_id': 1, 'title': 'Rahasia Sukses yang Jarang Dibahas', 'caption': 'Pembahasan menarik.',
+     'hashtags': ['#Shorts', 'sukses', '']},
+    {'clip_id': 2, 'title': 'Kesimpulan Pembahasan', 'caption': 'Ringkasan singkat.',
+     'hashtags': ['#Shorts', '#karir']},
+]})
+
+
+@pytest.fixture
+def no_llm_key(monkeypatch):
+    monkeypatch.setattr(config, 'LLM_API_KEY', '', raising=False)
+
+    def fake_get_key():
+        return ''
+
+    monkeypatch.setattr(config, 'get_llm_api_key', fake_get_key)
+
+
+def test_missing_key_returns_empty_without_network(monkeypatch, no_llm_key):
+    """Graceful path: no key -> {} and requests.post must never be called."""
+    def boom(*a, **k):
+        raise AssertionError('network call attempted without LLM_API_KEY')
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', boom)
+    assert generate_clip_metadata(TRANSCRIPT, CLIPS) == {}
+
+
+def test_no_clips_returns_empty_without_network(monkeypatch, no_llm_key):
+    def boom(*a, **k):
+        raise AssertionError('network call attempted with no clips')
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', boom)
+    assert generate_clip_metadata(TRANSCRIPT, []) == {}
+
+
+def test_prompt_batches_all_clips_with_excerpts():
+    """One prompt carries every clip id + transcript excerpt from its window."""
+    system = _build_system_prompt('id')
+    user = _build_user_prompt(TRANSCRIPT, CLIPS)
+    assert 'clip_id: 1' in user and 'clip_id: 2' in user
+    assert 'halo semua selamat datang' in user       # from segment 0 (overlaps clip 1)
+    assert 'rahasia' in user                          # from segment 1 (overlaps clip 2)
+    assert 'clip_id' in user and 'hashtags' in user   # JSON contract present
+    assert 'JSON' in system
+
+
+def test_generate_makes_exactly_one_llm_call(monkeypatch):
+    """All clips share one batched call; both clips come back parsed."""
+    calls = []
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'choices': [{'message': {'content': VALID_RESPONSE}}]}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append({'url': url, 'headers': headers, 'payload': json})
+        return FakeResp()
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', fake_post)
+
+    result = generate_clip_metadata(TRANSCRIPT, CLIPS, language='id')
+
+    assert len(calls) == 1
+    sent_user = calls[0]['payload']['messages'][-1]['content']
+    assert 'clip_id: 1' in sent_user and 'clip_id: 2' in sent_user
+    assert result[1]['title'] == 'Rahasia Sukses yang Jarang Dibahas'
+    assert result[1]['caption'] == 'Pembahasan menarik.'
+    # hashtag normalization: '#' added, empties dropped
+    assert result[1]['hashtags'] == ['#Shorts', '#sukses']
+    assert result[2]['hashtags'] == ['#Shorts', '#karir']
+
+
+def test_openai_request_format(monkeypatch):
+    """Default provider -> Bearer auth + system role in messages."""
+    captured = {}
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'choices': [{'message': {'content': VALID_RESPONSE}}]}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured['headers'] = headers
+        captured['payload'] = json
+        return FakeResp()
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', fake_post)
+    generate_clip_metadata(TRANSCRIPT, CLIPS, language='id')
+
+    assert 'Authorization' in captured['headers']
+    assert captured['headers']['Authorization'].startswith('Bearer ')
+    roles = [m['role'] for m in captured['payload']['messages']]
+    assert roles == ['system', 'user']
+
+
+def test_anthropic_request_format(monkeypatch):
+    """Provider with format=anthropic (e.g. zai) -> x-api-key + top-level system."""
+    captured = {}
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'content': [{'text': VALID_RESPONSE}]}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured['headers'] = headers
+        captured['payload'] = json
+        return FakeResp()
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', fake_post)
+    monkeypatch.setattr(config, 'LLM_API_PROVIDER', 'zai')
+    monkeypatch.setenv('LLM_API_KEY', 'test-key-zai')
+
+    result = generate_clip_metadata(TRANSCRIPT, CLIPS, language='id')
+
+    assert captured['headers']['x-api-key'] == 'test-key-zai'
+    assert 'anthropic-version' in captured['headers']
+    assert 'system' in captured['payload'] and captured['payload']['messages'] == [
+        {'role': 'user', 'content': captured['payload']['messages'][0]['content']}]
+    assert result[1]['title'] == 'Rahasia Sukses yang Jarang Dibahas'
+
+
+def test_malformed_response_returns_empty(monkeypatch):
+    """Non-JSON LLM output -> {} (no exception, no partial data)."""
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'choices': [{'message': {'content': 'Maaf, saya tidak bisa membuat JSON.'}}]}
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', lambda *a, **k: FakeResp())
+    assert generate_clip_metadata(TRANSCRIPT, CLIPS, language='id') == {}
+
+
+def test_json_with_bad_entries_skipped(monkeypatch):
+    """Wrong clip_id types / non-dict entries are skipped, good ones kept."""
+    response = json.dumps({'clips': [
+        {'clip_id': 'not-an-int', 'title': 'x'},
+        'garbage',
+        {'clip_id': 2, 'title': 'Judul Oke', 'caption': 'c', 'hashtags': ['#a']},
+    ]})
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'choices': [{'message': {'content': response}}]}
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', lambda *a, **k: FakeResp())
+    result = generate_clip_metadata(TRANSCRIPT, CLIPS, language='id')
+    assert set(result.keys()) == {2}
+    assert result[2]['title'] == 'Judul Oke'
+
+
+def test_parse_response_malformed_is_empty():
+    assert _parse_response('') == {}
+    assert _parse_response(None) == {}
+    assert _parse_response('{"clips": "not-a-list"}') == {}
+
+
+def test_llm_http_error_returns_empty(monkeypatch):
+    """HTTP/timeout errors are swallowed -> {} (never fails the job)."""
+
+    def boom(*a, **k):
+        raise requests.exceptions.Timeout('LLM API timeout')
+
+    monkeypatch.setattr(metadata_gen.requests, 'post', boom)
+    assert generate_clip_metadata(TRANSCRIPT, CLIPS, language='id') == {}
+
+
+def test_excerpt_falls_back_to_clip_text():
+    """Transcript without overlapping segments -> clip['text'] as excerpt."""
+    transcript = {'language': 'id', 'segments': [
+        {'id': 0, 'start': 100.0, 'end': 110.0, 'text': 'jauh dari clip', 'words': []}]}
+    excerpt = metadata_gen._clip_excerpt(transcript, {'clip_id': 1, 'start': 0, 'end': 5, 'text': 'fallback teks'})
+    assert excerpt == 'fallback teks'
+
+
+def test_excerpt_truncated_to_limit():
+    long_transcript = {'segments': [{'id': 0, 'start': 0.0, 'end': 10.0, 'text': 'kata ' * 500, 'words': []}]}
+    excerpt = metadata_gen._clip_excerpt(long_transcript, {'clip_id': 1, 'start': 0, 'end': 10, 'text': ''})
+    assert len(excerpt) <= metadata_gen._EXCERPT_CHARS

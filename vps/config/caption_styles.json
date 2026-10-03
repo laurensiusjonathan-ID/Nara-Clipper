@@ -1,0 +1,44 @@
+{
+  "_description": "Caption style definitions. Edit this file to customize caption appearance.",
+
+  "simple": {
+    "font": "Arial",
+    "font_size": 60,
+    "primary_color": "&H00FFFFFF",
+    "outline_color": "&H00000000",
+    "outline_width": 2,
+    "shadow": 0,
+    "margin_v": 80,
+    "alignment": 2,
+    "words_per_group": 6
+  },
+
+  "capcut": {
+    "font": "Arial Black",
+    "font_size": 60,
+    "primary_color": "&H00FFFFFF",
+    "highlight_color": "&H0000FFFF",
+    "outline_color": "&H00000000",
+    "outline_width": 4,
+    "shadow": 0,
+    "margin_v": 80,
+    "alignment": 2,
+    "words_per_group": 4,
+    "fade_duration": 150
+  },
+
+  "hormozi": {
+    "font": "Bebas Neue",
+    "font_size": 110,
+    "primary_color": "&HFFFFFF&",
+    "number_color": "&H00FFFF&",
+    "outline_color": "&H000000&",
+    "outline_width": 7,
+    "shadow": 0,
+    "margin_v": 50,
+    "alignment": 5,
+    "position_y": 800,
+    "uppercase": true,
+    "words_per_chunk": 2
+  }
+}

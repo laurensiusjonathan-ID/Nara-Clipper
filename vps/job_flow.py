@@ -52,6 +52,9 @@ from core.pipeline_helpers import (
 )
 from transcript.provider import get_transcript
 from gate import check_resolution_file
+# Aliased import so tests can monkeypatch job_flow.generate_clip_metadata
+# (same pattern as get_transcript below).
+from metadata_gen import generate_clip_metadata
 
 # In-memory job tracker (root main.py:64). main_pipeline shares this dict so
 # update_progress and the routes see the same state.
@@ -809,6 +812,18 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
 
         # Phase 5: Metadata Assembly
         final_clips = build_final_clip_metadata(clips, speaker_data)
+
+        # Per-clip YouTube metadata (one batched LLM call — root generates these
+        # in full/ai_clip_detector, not vendored). {} on missing key/failure keeps
+        # the clips' empty youtube fields and the agent's "Clip NN" fallback.
+        # Never fails the job: generate_clip_metadata swallows its own errors.
+        youtube_meta = generate_clip_metadata(
+            transcript_data, final_clips, language=whisper_language)
+        if youtube_meta:
+            for clip in final_clips:
+                meta = youtube_meta.get(clip.get('clip_id'))
+                if meta and meta.get('title'):
+                    clip['youtube'] = meta
 
         # Sort clips by quality_score DESC and assign final_clip_id
         sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
