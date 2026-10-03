@@ -10,10 +10,12 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
+from io import BytesIO
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
+from werkzeug.datastructures import FileStorage
 
 import config
 import dashboard_service
@@ -388,3 +390,145 @@ def test_routes_shape(client, monkeypatch):
     assert isinstance(data, dict)
     assert {"disk", "folder_sizes", "cookies", "oauth", "config"} <= set(data)
     assert len(data["cookies"]) == 2  # config.COOKIES_FILE + container path
+
+
+# ============================================================
+# Cookies upload (plan Task 2) — save_cookies + POST route
+# ============================================================
+
+NETSCAPE_HEADER = "# Netscape HTTP Cookie File\n"
+VALID_LINE = ".youtube.com\tTRUE\t/\tTRUE\t1770000000\tSID\tabc123\n"
+
+
+@pytest.fixture
+def cookies_target(tmp_path, monkeypatch):
+    """Redirect the container cookies path at tmp. save_cookies resolves
+    CONTAINER_COOKIES_PATH at call time, so the monkeypatch is honored."""
+    target = tmp_path / "cookies" / "cookies.txt"
+    monkeypatch.setattr(dashboard_service, "CONTAINER_COOKIES_PATH", str(target))
+    return target
+
+
+def _fs(data: bytes, name="cookies.txt"):
+    return FileStorage(stream=BytesIO(data), filename=name, content_type="text/plain")
+
+
+def test_save_cookies_valid_netscape(cookies_target):
+    """Header-validated file → ok, byte-identical write."""
+    content = (NETSCAPE_HEADER + VALID_LINE).encode("utf-8")
+    result = dashboard_service.save_cookies(_fs(content))
+
+    assert result["ok"] is True
+    assert result["size_bytes"] == len(content)
+    assert "note" in result
+    assert cookies_target.read_bytes() == content  # identical content
+
+
+def test_save_cookies_valid_seven_tab_no_header(cookies_target):
+    """No Netscape header, but a 7-tab-field line passes validation."""
+    result = dashboard_service.save_cookies(_fs(VALID_LINE.encode("utf-8")))
+
+    assert result["ok"] is True
+    assert cookies_target.exists()
+
+
+def test_save_cookies_garbage_rejected(cookies_target):
+    """Neither header nor tab lines → validation error, nothing written."""
+    result = dashboard_service.save_cookies(_fs(b"hello world\nnot a cookie file\n"))
+
+    assert result["ok"] is False
+    assert result["error"] == "file does not look like a Netscape cookies.txt export"
+    assert not cookies_target.exists()
+
+
+def test_save_cookies_too_large(cookies_target):
+    """Payload over the 1MB cap → too-large error, nothing written."""
+    result = dashboard_service.save_cookies(_fs(b"x" * (1_000_000 + 1)))
+
+    assert result["ok"] is False
+    assert result["error"] == "cookies file too large (max 1MB)"
+    assert not cookies_target.exists()
+
+
+def test_save_cookies_footgun_directory(cookies_target):
+    """THE FOOTGUN: directory at the target → ok False + footgun flag."""
+    cookies_target.parent.mkdir(parents=True)
+    cookies_target.mkdir()  # Docker created a dir where the file should be
+
+    result = dashboard_service.save_cookies(
+        _fs((NETSCAPE_HEADER + VALID_LINE).encode("utf-8")))
+
+    assert result["ok"] is False
+    assert result["footgun"] is True
+    assert result["error"].startswith("target path is a directory")
+    assert not cookies_target.is_file()  # directory untouched
+
+
+def test_save_cookies_atomic_write_failure(cookies_target, monkeypatch):
+    """os.replace failing → ok False and no partial file at the final path."""
+    def _boom(src, dst):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(os, "replace", _boom)
+    result = dashboard_service.save_cookies(
+        _fs((NETSCAPE_HEADER + VALID_LINE).encode("utf-8")))
+
+    assert result["ok"] is False
+    assert not cookies_target.exists()
+
+
+def test_cookies_route_upload_ok(client, cookies_target):
+    """Multipart upload (local source) → 200 + file written with same bytes."""
+    content = (NETSCAPE_HEADER + VALID_LINE).encode("utf-8")
+    resp = client.post(
+        "/api/dashboard/cookies",
+        data={"cookiesfile": (BytesIO(content), "cookies.txt")},
+        content_type="multipart/form-data",
+        environ_base={"REMOTE_ADDR": "127.0.0.1"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.get_json()["ok"] is True
+    assert cookies_target.read_bytes() == content
+
+
+def test_cookies_route_missing_file_400(client, cookies_target):
+    resp = client.post(
+        "/api/dashboard/cookies",
+        data={},
+        content_type="multipart/form-data",
+        environ_base={"REMOTE_ADDR": "127.0.0.1"},
+    )
+
+    assert resp.status_code == 400
+    assert resp.get_json() == {"ok": False, "error": "no file provided"}
+    assert not cookies_target.exists()
+
+
+def test_cookies_route_non_local_403(client, cookies_target):
+    """Same-origin guard is active on the new POST: non-local remote → 403
+    before any route logic (no file written)."""
+    resp = client.post(
+        "/api/dashboard/cookies",
+        data={"cookiesfile": (BytesIO(b"# Netscape HTTP Cookie File\n"), "cookies.txt")},
+        content_type="multipart/form-data",
+        environ_base={"REMOTE_ADDR": "203.0.113.7"},
+    )
+
+    assert resp.status_code == 403
+    assert resp.get_json() == {"success": False, "error": "Forbidden origin"}
+    assert not cookies_target.exists()
+
+
+def test_cookies_route_local_no_origin_200(client, cookies_target):
+    """The agent's exact shape: no Origin/Referer header, remote 127.0.0.1."""
+    content = (NETSCAPE_HEADER + VALID_LINE).encode("utf-8")
+    resp = client.post(
+        "/api/dashboard/cookies",
+        data={"cookiesfile": (BytesIO(content), "cookies.txt")},
+        content_type="multipart/form-data",
+        environ_base={"REMOTE_ADDR": "127.0.0.1"},  # test client sends no Origin
+    )
+
+    assert resp.status_code == 200
+    assert resp.get_json()["ok"] is True

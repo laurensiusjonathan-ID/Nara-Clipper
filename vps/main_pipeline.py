@@ -678,6 +678,33 @@ def dashboard_system():
     return jsonify(dashboard_service.build_system())
 
 
+@app.route('/api/dashboard/cookies', methods=['POST'])
+def dashboard_cookies_upload():
+    """Upload cookies.txt (multipart field `cookiesfile`) — replaces the file
+    both legs read, with Netscape validation + atomic write (plan Task 2).
+
+    200 on success; 400 on missing/invalid file; 409 when the target path is a
+    directory (the Docker footgun — includes the host-side fix in the body).
+    """
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
+    try:
+        upload = request.files.get('cookiesfile')
+        if upload is None:
+            return jsonify({'ok': False, 'error': 'no file provided'}), 400
+
+        result = dashboard_service.save_cookies(upload)
+        if result.get('ok'):
+            return jsonify(result), 200
+        return jsonify(result), (409 if result.get('footgun') else 400)
+
+    except Exception as e:
+        logger.exception(f"Cookies upload error: {e}")
+        return jsonify({'ok': False, 'error': 'Failed to store cookies file'}), 500
+
+
 # ============================================================
 # FILE SERVING (root main.py:1019-1095)
 # ============================================================

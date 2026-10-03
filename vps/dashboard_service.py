@@ -222,6 +222,105 @@ def _oauth_profiles(channels_path: str, tokens_dir: str) -> List[Dict[str, Any]]
 
 
 # ============================================================
+# cookies upload (plan Task 2)
+# ============================================================
+
+COOKIES_MAX_BYTES = 1_000_000  # 1MB hard cap on the uploaded export
+NETSCAPE_HEADER = "# Netscape HTTP Cookie File"
+
+
+def _is_netscape_content(content: str) -> bool:
+    """Netscape cookies.txt shape: the curl-style header line, or at least one
+    non-comment line with 7 tab-separated fields."""
+    if content.startswith(NETSCAPE_HEADER):
+        return True
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if len(line.split("\t")) >= 7:
+            return True
+    return False
+
+
+def save_cookies(file_storage, container_path: str = None) -> Dict[str, Any]:
+    """Validate + atomically store an uploaded cookies.txt export.
+
+    Writes to <container_path>.tmp then os.replace() so the agent never sees a
+    partial file. Returns {ok: bool, ...} — never raises. container_path
+    resolves CONTAINER_COOKIES_PATH at call time (a def-time default would
+    freeze the module attr and break test redirection; same None-default
+    pattern as history_scanner).
+    """
+    if container_path is None:
+        container_path = CONTAINER_COOKIES_PATH
+    try:
+        if file_storage is None:
+            return {"ok": False, "error": "no file provided"}
+
+        # Hard-capped stream read: a >1MB upload is rejected without buffering.
+        chunks = []
+        total = 0
+        stream = file_storage.stream
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > COOKIES_MAX_BYTES:
+                return {"ok": False, "error": "cookies file too large (max 1MB)"}
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+
+        content = raw.decode("utf-8", errors="replace")
+        if not _is_netscape_content(content):
+            return {
+                "ok": False,
+                "error": "file does not look like a Netscape cookies.txt export",
+            }
+
+        # THE FOOTGUN: a Docker mount materializes a DIRECTORY at this path
+        # when the host file does not exist yet — os.replace would fail (or
+        # write inside the dir), so surface the host-side fix instead.
+        if os.path.isdir(container_path):
+            return {
+                "ok": False,
+                "error": "target path is a directory (Docker created it because "
+                         "the host file was missing). Fix on the VPS host: "
+                         "rm -rf cookies/cookies.txt && touch cookies/cookies.txt, "
+                         "then restart the container",
+                "footgun": True,
+            }
+
+        data = content.encode("utf-8")
+        parent = os.path.dirname(container_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = container_path + ".tmp"
+        with open(tmp_path, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_path, container_path)
+        return {
+            "ok": True,
+            "size_bytes": len(data),
+            "note": "berlaku untuk download dan transcript leg (host file yang sama)",
+        }
+    except OSError as exc:
+        logger.warning(f"dashboard: cookies write failed for {container_path}: {exc}")
+        # best-effort cleanup so no stray .tmp lingers
+        try:
+            tmp_path = container_path + ".tmp"
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return {"ok": False, "error": f"failed to write cookies file: {exc}"}
+    except Exception as exc:  # never raise from a dashboard POST
+        logger.warning(f"dashboard: cookies upload failed: {exc}")
+        return {"ok": False, "error": f"failed to store cookies file: {exc}"}
+
+
+# ============================================================
 # public builders
 # ============================================================
 
