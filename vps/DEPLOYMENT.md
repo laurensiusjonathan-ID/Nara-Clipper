@@ -6,6 +6,45 @@ Semua path dan command di bawah mengacu ke `docker/docker-compose.yml`, `docker/
 
 ---
 
+## 0. Persiapan awal (konek VPS pertama kali)
+
+> Lewati bagian ini kalau VPS sudah punya user non-root + SSH key yang jalan.
+
+**0.1 Koneksi pertama** — provider VPS memberi IP + password `root` (cek panel provider).
+Dari PC (Git Bash di Windows sudah punya `ssh`):
+
+```bash
+ssh root@<IP_VPS>
+# terima fingerprint (yes), masukkan password dari panel provider
+```
+
+**0.2 Update + buat user kerja** (panduan ini memakai user non-root; contoh: `nara` —
+di bagian-bagian berikutnya, `user@vps` = user ini):
+
+```bash
+apt update && apt upgrade -y
+adduser nara              # isi password, sisanya enter
+usermod -aG sudo nara
+```
+
+**0.3 Pasang SSH key dari PC** (Windows OpenSSH tidak punya `ssh-copy-id`;
+pipe `cat` di bawah fungsinya sama):
+
+```bash
+ssh-keygen -t ed25519     # kalau belum punya key (tersimpan di ~/.ssh/id_ed25519)
+
+cat ~/.ssh/id_ed25519.pub | ssh nara@<IP_VPS> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+
+ssh nara@<IP_VPS>         # harus masuk TANPA password — baru lanjut
+```
+
+**0.4 (Opsional, hardening)** setelah key pasti jalan, matikan login root/password:
+edit `/etc/ssh/sshd_config` → `PermitRootLogin no` dan `PasswordAuthentication no`,
+lalu `sudo systemctl restart ssh`. Pastikan sesi SSH yang lama masih terbuka saat
+menguji, jangan lock diri sendiri keluar.
+
+---
+
 ## 1. Prasyarat
 
 **Spesifikasi VPS**
@@ -52,7 +91,14 @@ Dari root repo di PC lokal, copy **hanya folder `vps/`** ke VPS
 (`venv-vps/` ada di root repo, bukan di dalam `vps/`, jadi tidak ikut):
 
 ```bash
-rsync -av vps/ user@vps:~/nara-vps/
+# macOS / Linux / WSL:
+rsync -av vps/ nara@<IP_VPS>:~/nara-vps/
+
+# Windows (Git Bash — rsync tidak tersedia, pakai salah satu dari ini):
+scp -r vps nara@<IP_VPS>:~/nara-vps
+#   (kalau ~/nara-vps sudah ada, hasilnya nyarang jadi ~/nara-vps/vps — hapus dulu)
+# atau lebih bersih tanpa __pycache__:
+tar -cz vps | ssh nara@<IP_VPS> "mkdir -p nara-vps && tar -xz --strip-components=1 -C nara-vps"
 ```
 
 **Buat `vps/.env` SEBELUM build.** Compose memuat `env_file: ../.env` untuk kedua
@@ -322,7 +368,8 @@ connect **by design**, URL-nya yang di-paste.
 
 ## 6. Operasional
 
-**Update versi** — rsync ulang dari repo root, lalu rebuild:
+**Update versi** — copy ulang folder `vps/` (perintah di bagian 2, termasuk varian
+Windows), lalu rebuild:
 
 ```bash
 rsync -av vps/ user@vps:~/nara-vps/
