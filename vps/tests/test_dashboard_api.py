@@ -287,7 +287,11 @@ def test_system_config_sanity(monkeypatch):
     system = dashboard_service.build_system()
     assert system["config"]["llm_api_key_set"] is True
 
+    # get_llm_api_key falls back to provider-specific vars (ZAI_API_KEY,
+    # loaded into os.environ by dotenv), so clear those too
     monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("ZAI_API_KEY", raising=False)
+    monkeypatch.delenv("VIBEDE_API_KEY", raising=False)
     system = dashboard_service.build_system()
     assert system["config"]["llm_api_key_set"] is False
 

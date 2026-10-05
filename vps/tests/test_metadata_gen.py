@@ -110,7 +110,9 @@ def test_generate_makes_exactly_one_llm_call(monkeypatch):
 
 
 def test_openai_request_format(monkeypatch):
-    """Default provider -> Bearer auth + system role in messages."""
+    """OpenAI-format provider (vibede) -> Bearer auth + system role in messages.
+    (Shipped default is zai/anthropic — covered by the test below.)"""
+    monkeypatch.setattr(config, 'LLM_API_PROVIDER', 'vibede')
     captured = {}
 
     class FakeResp:

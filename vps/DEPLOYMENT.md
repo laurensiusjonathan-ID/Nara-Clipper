@@ -107,10 +107,10 @@ service, dan file itu harus sudah ada saat `docker compose` membaca project:
 ```bash
 cd ~/nara-vps
 cp .env.example .env
-# edit .env — minimal isi LLM_API_KEY
+# edit .env — minimal isi ZAI_API_KEY (atau LLM_API_KEY)
 ```
 
-> **Efek runtime `LLM_API_KEY` (WAJIB untuk seleksi clip):** dipakai oleh
+> **Efek runtime key LLM (WAJIB untuk seleksi clip):** dipakai oleh
 > `core/ai_clip_detector.py` — LLM yang **memilih momen clip** (batas waktu,
 > hook, `hook_type`, skor viral, metadata per platform) dari transkrip,
 > satu panggilan per chunk transkrip (`AI_CLIP_CHUNK_CHARS`, default 60K
@@ -118,7 +118,13 @@ cp .env.example .env
 > job **FAILED** dengan alasan di dashboard (tidak ada fallback ke seleksi
 > non-AI; re-run job setelah key/endpoint beres). Setelah seleksi sukses,
 > `metadata_gen.py` hanya mengisi metadata untuk clip yang detector lewatkan
-> tanpa judul. Provider/model ditetapkan di `config.py` (`LLM_API_PROVIDER`).
+> tanpa judul.
+>
+> **Provider default: `zai`** (endpoint Anthropic-compatible
+> `api.z.ai/api/anthropic/v1/messages`, model `glm-4.7`) — key diisi via
+> `ZAI_API_KEY` (nama var yang sama dengan `.env` pipeline utama) atau slot
+> generik `LLM_API_KEY`. Ganti provider via `LLM_API_PROVIDER` (`vibede`
+> sedang tidak resolve; `clipoxy` untuk proxy lokal tanpa key).
 >
 > Prompt seleksi juga menyematkan **campaign guardrails**
 > (`CAMPAIGN_CLIP_RULES`, default: rules campaign Suara Berkelas — no

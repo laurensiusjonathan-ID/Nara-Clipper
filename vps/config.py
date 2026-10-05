@@ -367,9 +367,11 @@ TARGET_CLIP_COUNT = 15                    # Target number of final clips
 KEYWORD_SCORE_THRESHOLD = 5               # Min keyword score to pass filter (0 = keep all)
 LLM_SCORE_THRESHOLD = 5                   # Min LLM score to include (1-10 scale)
 
-# LLM API Settings (VibeDev API - OpenAI compatible)
-# Models: gemini-3-flash-preview, gemini-3-pro-preview, gemini-2.5-flash, claude-sonnet-4-5
-LLM_API_PROVIDER = "vibede"  # Options: "vibede", "clipoxy", "zai"
+# LLM API Settings
+# Default provider: zai (Z.AI Anthropic-compatible endpoint, model glm-4.7).
+# vibede's codex.zumy.dev became unreachable (DNS dead 2026-10-05); switch
+# back via env if it returns. Key resolution in get_llm_api_key().
+LLM_API_PROVIDER = os.getenv("LLM_API_PROVIDER", "zai")  # Options: "zai", "vibede", "clipoxy"
 
 # API Provider configurations
 LLM_API_PROVIDERS = {
@@ -426,9 +428,13 @@ def get_llm_api_url():
 
 def get_llm_api_key():
     provider = LLM_API_PROVIDERS.get(LLM_API_PROVIDER, LLM_API_PROVIDERS["vibede"])
-    if provider.get("requires_key", True):
-        return os.getenv("LLM_API_KEY", "")
-    return provider.get("default_key", "sk-dummy")
+    if not provider.get("requires_key", True):
+        return provider.get("default_key", "sk-dummy")
+    # LLM_API_KEY is the generic slot; provider-specific vars (ZAI_API_KEY,
+    # VIBEDE_API_KEY) also work so the same var names as the full pipeline's
+    # .env drive this pipeline too.
+    return (os.getenv("LLM_API_KEY", "")
+            or os.getenv(f"{LLM_API_PROVIDER.upper()}_API_KEY", ""))
 
 def get_llm_model():
     """Get default model for current provider."""
