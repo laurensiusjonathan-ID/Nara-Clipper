@@ -2,11 +2,19 @@
 Whisper transcript.json schema used by the pipeline."""
 import json
 import os
+import re
 from typing import Optional
 
 import yt_dlp
 
+from core.utils import logger
+
 FIXTURE_LANGUAGE_DEFAULT = "id"
+
+# YouTube video id from the common URL shapes (watch?v=, youtu.be/, shorts/,
+# embed/, live/). Used ONLY by the post-failure salvage path — the happy path
+# takes the id from yt-dlp's info dict.
+_YT_ID_RE = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
 
 
 def parse_json3(data: dict, language: str = FIXTURE_LANGUAGE_DEFAULT) -> dict:
@@ -82,6 +90,17 @@ def _read_subtitle_file(dest_dir: str, video_id: str,
     return None
 
 
+def _salvage_subtitles(dest_dir: str, url: str,
+                        language: str = FIXTURE_LANGUAGE_DEFAULT) -> Optional[dict]:
+    """Best-effort read of subtitle files that landed on disk before an
+    extract_info failure. Returns None when the URL carries no recognizable
+    YouTube id or no json3 file matches it (caller re-raises in that case)."""
+    match = _YT_ID_RE.search(url or "")
+    if not match:
+        return None
+    return _read_subtitle_file(dest_dir, match.group(1), language=language)
+
+
 def fetch_subtitles(url: str, dest_dir: str, language: str = FIXTURE_LANGUAGE_DEFAULT,
                     cookiefile: Optional[str] = None) -> Optional[dict]:
     """Download manual+auto subtitles (json3) for a single `url` into dest_dir.
@@ -110,6 +129,18 @@ def fetch_subtitles(url: str, dest_dir: str, language: str = FIXTURE_LANGUAGE_DE
     ydl = yt_dlp.YoutubeDL(opts)
     try:
         info = ydl.extract_info(url, download=True)
+    except Exception as e:
+        # yt-dlp raises when ANY requested subtitle language fails — observed
+        # live 2026-10-05: the id.json3 track had already been written to disk
+        # but an HTTP 429 on the trailing "en.*" fallback leg failed the whole
+        # job. Salvage whatever landed before propagating.
+        salvaged = _salvage_subtitles(dest_dir, url, language=language)
+        if salvaged is not None and salvaged.get("segments"):
+            logger.warning(
+                f"Subtitle download failed ({e}); salvaged {len(salvaged['segments'])} "
+                f"'{language}' segments already on disk from {dest_dir}")
+            return salvaged
+        raise
     finally:
         close = getattr(ydl, "close", None)
         if callable(close):

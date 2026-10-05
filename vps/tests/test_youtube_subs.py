@@ -1,5 +1,6 @@
 # vps/tests/test_youtube_subs.py
 import sys, os, json
+import yt_dlp
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from transcript.youtube_subs import parse_json3, _read_subtitle_file
 
@@ -137,3 +138,68 @@ def test_fetch_omits_cookiefile_when_none(monkeypatch, tmp_path):
     monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", _fake_ydl(captured, {"id": "abc123"}))
     ys.fetch_subtitles("https://youtu.be/abc123", str(tmp_path / "jobs"), cookiefile=None)
     assert "cookiefile" not in captured["opts"]
+
+def _raising_ydl(captured, fixture, video_id):
+    """Fake YoutubeDL that mimics the observed 429 failure: writes the
+    requested-language json3 to dest_dir, then raises DownloadError on the
+    trailing fallback-language leg."""
+    class RaisingYDL:
+        def __init__(self, opts):
+            captured["opts"] = opts
+            self._opts = opts
+
+        def extract_info(self, url, download=False):
+            dest_dir = os.path.dirname(self._opts["outtmpl"])
+            with open(os.path.join(dest_dir, f"{video_id}.id.json3"),
+                      "w", encoding="utf-8") as f:
+                json.dump(fixture, f)
+            raise yt_dlp.utils.DownloadError(
+                "Unable to download video subtitles for 'en': HTTP Error 429")
+
+    return RaisingYDL
+
+def test_fetch_salvages_subtitles_when_ytdlp_raises(monkeypatch, tmp_path):
+    import transcript.youtube_subs as ys
+
+    captured = {}
+    monkeypatch.setattr(ys.yt_dlp, "YoutubeDL",
+                        _raising_ydl(captured, _load(), "abc123defgh"))
+    result = ys.fetch_subtitles("https://www.youtube.com/watch?v=abc123defgh&pp=x",
+                                str(tmp_path), language="id")
+    # Salvaged from the id.json3 that landed before the 429 killed the en.* leg
+    assert result is not None
+    assert result["language"] == "id"
+    assert result["source"] == "youtube_subs"
+    assert result["segments"], "salvaged transcript must have segments"
+
+def test_fetch_reraises_when_nothing_salvageable(monkeypatch, tmp_path):
+    import transcript.youtube_subs as ys
+
+    class EmptyRaisingYDL:
+        def __init__(self, opts):
+            pass
+
+        def extract_info(self, url, download=False):
+            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests")
+
+    monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", EmptyRaisingYDL)
+    import pytest
+    with pytest.raises(yt_dlp.utils.DownloadError):
+        ys.fetch_subtitles("https://www.youtube.com/watch?v=abc123defgh",
+                           str(tmp_path), language="id")
+
+def test_fetch_reraises_when_url_has_no_youtube_id(monkeypatch, tmp_path):
+    import transcript.youtube_subs as ys
+
+    class EmptyRaisingYDL:
+        def __init__(self, opts):
+            pass
+
+        def extract_info(self, url, download=False):
+            raise yt_dlp.utils.DownloadError("boom")
+
+    monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", EmptyRaisingYDL)
+    import pytest
+    with pytest.raises(yt_dlp.utils.DownloadError):
+        # Non-YouTube URL: salvage can't derive a video id, must propagate
+        ys.fetch_subtitles("https://example.com/video", str(tmp_path), language="id")
