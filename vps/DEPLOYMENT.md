@@ -110,11 +110,21 @@ cp .env.example .env
 # edit .env — minimal isi LLM_API_KEY
 ```
 
-> **Efek runtime `LLM_API_KEY`:** dipakai untuk generate judul/caption/hashtag
-> YouTube per clip (`metadata_gen.py`, satu panggilan batch LLM per job). Key
-> kosong → job tetap jalan sampai COMPLETED, tapi judul upload jatuh ke fallback
-> generik "Clip NN" di sisi agent — isi key ini agar hasil upload berjudul
-> bermakna. Provider/model ditetapkan di `config.py` (`LLM_API_PROVIDER`).
+> **Efek runtime `LLM_API_KEY` (WAJIB untuk seleksi clip):** dipakai oleh
+> `core/ai_clip_detector.py` — LLM yang **memilih momen clip** (batas waktu,
+> hook, `hook_type`, skor viral, metadata per platform) dari transkrip,
+> satu panggilan per chunk transkrip (`AI_CLIP_CHUNK_CHARS`, default 60K
+> karakter — episode 1 jam biasanya 2–3 chunk). Key kosong atau LLM gagal →
+> job **FAILED** dengan alasan di dashboard (tidak ada fallback ke seleksi
+> non-AI; re-run job setelah key/endpoint beres). Setelah seleksi sukses,
+> `metadata_gen.py` hanya mengisi metadata untuk clip yang detector lewatkan
+> tanpa judul. Provider/model ditetapkan di `config.py` (`LLM_API_PROVIDER`).
+>
+> Prompt seleksi juga menyematkan **campaign guardrails**
+> (`CAMPAIGN_CLIP_RULES`, default: rules campaign Suara Berkelas — no
+> diagnosis, no overclaim, no narasi ekstrem, no serangan kelompok, no
+> drama; utamakan nada hangat/reflektif). Override via env untuk campaign
+> lain; kosongkan untuk menonaktifkan.
 
 Build dan jalankan server:
 
