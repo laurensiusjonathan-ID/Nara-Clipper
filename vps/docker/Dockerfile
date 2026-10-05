@@ -19,9 +19,13 @@ RUN pip install --no-cache-dir -r requirements.txt && rm -f /tmp/agent-requireme
 
 # mediapipe unconditionally pulls opencv-contrib-python (GUI, needs libGL).
 # Enforce headless cv2 AFTER pip install, then smoke-test both imports.
+# The symbol_database assertion guards the protobuf pin in requirements.txt:
+# mediapipe 0.10.9's solutions API calls SymbolDatabase.GetPrototype at
+# process() time, which protobuf >= 5 removed — plain "import mediapipe"
+# does NOT catch it (build stays green, runtime crashes).
 RUN pip uninstall -y opencv-contrib-python opencv-python && \
     pip install --no-deps --force-reinstall opencv-python-headless==4.10.0.84 && \
-    python -c "import cv2, mediapipe"
+    python -c "import cv2, mediapipe; from google.protobuf import symbol_database; symbol_database.Default().GetPrototype"
 
 COPY . /app
 
