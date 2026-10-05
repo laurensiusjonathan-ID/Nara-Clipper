@@ -34,11 +34,22 @@ class VideoDownloader:
         return {}
 
     def _get_youtube_opts(self) -> dict:
-        """Get YouTube-specific options to bypass 403 blocks"""
-        return {
-            # android_vr client provides HD formats without requiring PO Token
-            'extractor_args': {'youtube': {'player_client': ['android_vr']}},
-        }
+        """Get YouTube-specific yt-dlp options.
+
+        Read at call time so env/config changes and tests apply without
+        re-instantiating the downloader (provider.py pattern). Default: no
+        override — yt-dlp's own client set. Previously forced
+        player_client=android_vr ("HD formats without PO Token"), but
+        yt-dlp >= 2026.08 skips android_vr formats unless a GVS PO Token is
+        provided, collapsing selection to format 18 (360p) which then fails
+        with HTTP 403 (observed live 2026-10-05).
+        """
+        clients = [c.strip() for c in
+                   (getattr(config, 'YTDLP_PLAYER_CLIENT', '') or '').split(',')
+                   if c.strip()]
+        if not clients:
+            return {}
+        return {'extractor_args': {'youtube': {'player_client': clients}}}
 
     def download(
         self,

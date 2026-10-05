@@ -32,6 +32,12 @@ LOGS_DIR = os.path.join(BASE_DIR, "logs")
 # Note: Chrome locks database when running - close Chrome first or use Firefox
 COOKIES_BROWSER = None  # Disabled - using cookies.txt instead
 COOKIES_FILE = os.path.join(BASE_DIR, "cookies.txt")  # Netscape format cookies file
+# Optional YouTube player-client override for yt-dlp (comma-separated, e.g.
+# "tv,web"). Empty = yt-dlp's default client set. The pipeline previously
+# forced android_vr here ("HD formats without PO token"), but yt-dlp
+# >= 2026.08 skips those formats without a GVS PO Token, collapsing format
+# selection to 18 (360p) which then fails HTTP 403 — default clients work.
+YTDLP_PLAYER_CLIENT = os.getenv("YTDLP_PLAYER_CLIENT", "")
 
 # Video processing settings
 MIN_CLIP_DURATION = 30  # seconds (increased from 15 to reduce clip count)
