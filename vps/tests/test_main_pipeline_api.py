@@ -279,6 +279,10 @@ def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_v
             return [dict(c) for c in fixed_clips]
 
     fake_scorer = FakeScorer()
+    # Force the NON-AI branch: this test pins the clip_generator+scorer path.
+    # (config default AI_CLIP_DETECTION_ENABLED=True routes to the vendored
+    # ai_clip_detector - covered by test_process_video_vps_ai_clip_detection.)
+    monkeypatch.setattr(config, 'AI_CLIP_DETECTION_ENABLED', False)
     monkeypatch.setattr(config, 'CLIP_SCORING_ENABLED', True)
     monkeypatch.setattr(job_flow, 'clip_scorer', fake_scorer)
 
@@ -447,3 +451,109 @@ def test_status_endpoint_failed_shape(monkeypatch, client, vps_dirs):
     assert body['state'] == 'FAILED'
     assert body['error'] == 'boom'
     assert body['recovery_suggestion'] == config.ERROR_RECOVERY_SUGGESTIONS['generic_error']
+
+def test_process_video_vps_ai_clip_detection(monkeypatch, tmp_path, vps_dirs, fixture_video):
+    """AI clip-selection branch (vendored core/ai_clip_detector): the detector's
+    clips drive the whole pipeline — hook_type must reach the hook-cover leg,
+    detector youtube metadata must survive (metadata_gen only fills gaps), and
+    ordering/naming must rank by the detector's quality_score."""
+    def fake_get_transcript(url, audio_path, job_dir, language=None):
+        transcript = {
+            'text': 'halo semua. hari ini kita bahas sesuatu yang penting.',
+            'language': 'id', 'source': 'youtube_subs',
+            'segments': [
+                {'id': 0, 'start': 0.0, 'end': 4.0, 'text': 'halo semua.', 'words': []},
+                {'id': 1, 'start': 4.0, 'end': 8.0, 'text': 'hari ini kita bahas sesuatu.', 'words': []},
+            ],
+        }
+        from core.utils import save_json
+        save_json(os.path.join(job_dir, 'transcript.json'), transcript)
+        return transcript
+
+    monkeypatch.setattr(job_flow, 'get_transcript', fake_get_transcript)
+
+    # Detector clips (schema of core/ai_clip_detector._parse_response), fitted
+    # to the 8s fixture: clip 2 has the higher viral_score -> must rank first.
+    ai_clips = [
+        {'clip_id': 1, 'start': 0.5, 'end': 3.5, 'duration': 3.0,
+         'viral_score': 70, 'quality_score': 0.70, 'hook_strength': 70,
+         'emotional_intensity': 70, 'shareability': 70,
+         'platform_scores': {'tiktok': 70, 'shorts': 70, 'reels': 70},
+         'best_platform': 'tiktok',
+         'text': 'kenapa kita selalu overthinking', 'reason': 'Q&A lengkap',
+         'hook_type': 'question',
+         'youtube': {'title': 'Kenapa Kita Overthinking?',
+                     'caption': 'Jawaban yang jujur.',
+                     'hashtags': ['#Shorts', '#overthinking']},
+         'tiktok': {}, 'instagram': {}},
+        {'clip_id': 2, 'start': 4.0, 'end': 7.0, 'duration': 3.0,
+         'viral_score': 90, 'quality_score': 0.90, 'hook_strength': 90,
+         'emotional_intensity': 90, 'shareability': 90,
+         'platform_scores': {'tiktok': 90, 'shorts': 90, 'reels': 90},
+         'best_platform': 'shorts',
+         'text': 'berhenti mencari validasi dari orang lain', 'reason': 'payoff kuat',
+         'hook_type': 'emotional',
+         'youtube': {'title': 'Berhenti Mencari Validasi',
+                     'caption': 'Rasa cukup dimulai dari dalam.',
+                     'hashtags': ['#Shorts', '#validasi']},
+         'tiktok': {}, 'instagram': {}},
+    ]
+
+    detector_args = {}
+
+    class FakeDetector:
+        def detect_clips(self, transcript, duration, speaker_data, language=None):
+            detector_args.update(transcript=transcript, duration=duration,
+                                 speaker_data=speaker_data, language=language)
+            return [dict(c) for c in ai_clips]
+
+    monkeypatch.setattr(job_flow, 'ai_clip_detector', FakeDetector())
+    monkeypatch.setattr(config, 'AI_CLIP_DETECTION_ENABLED', True)
+    monkeypatch.setattr(config, 'CLIP_SCORING_ENABLED', False)
+
+    # Stub the cover leg but RECORD clip_metadata (hook_type contract check)
+    cover_seen = []
+
+    def fake_cover(video_path, clip_metadata, output_dir, job_id, **kwargs):
+        cover_seen.append(dict(clip_metadata))
+        return None
+
+    monkeypatch.setattr(job_flow.hook_cover_generator, 'generate_cover', fake_cover)
+
+    # metadata_gen must be SKIPPED entirely: all clips carry youtube.title
+    def no_meta(*a, **k):
+        raise AssertionError('metadata_gen must not run when detector provided titles')
+
+    monkeypatch.setattr(job_flow, 'generate_clip_metadata', no_meta)
+
+    job_id = create_job('url', 'https://example.com/watch?v=fixture2',
+                        channel='Test', title='Fixture2')['job_id']
+    job_flow.process_video_vps(job_id, fixture_video, 'https://example.com/watch?v=fixture2')
+
+    # URL jobs carry no whisper_language yet: None threads through (the
+    # detector itself defaults it to config.WHISPER_LANGUAGE — unit-covered)
+    assert detector_args['language'] is None
+    metadata = get_job_metadata(job_id)
+    assert metadata['state'] == 'COMPLETED', metadata
+
+    job_dir = os.path.join(config.TEMP_DIR, job_id)
+    assert os.path.exists(os.path.join(job_dir, 'clips_ai.json'))  # AI-branch artifact
+
+    # hook-cover leg received detector clips with their hook_type (no 'quote' fallback)
+    assert len(cover_seen) == 2
+    types = {c['text']: c['hook_type'] for c in cover_seen}
+    assert types['kenapa kita selalu overthinking'] == 'question'
+    assert types['berhenti mencari validasi dari orang lain'] == 'emotional'
+
+    final_clips = load_json(os.path.join(job_dir, 'final_clips.json'))
+    assert len(final_clips) == 2
+    # ranked by detector quality_score: clip 2 (0.90) first
+    assert final_clips[0]['final_clip_id'] == 1
+    assert final_clips[0]['quality_score'] == 0.90
+    # detector youtube metadata survives untouched (fill-gaps contract)
+    assert final_clips[0]['youtube']['title'] == 'Berhenti Mencari Validasi'
+
+    output_dir = os.path.join(config.OUTPUT_DIR, 'id', job_id)
+    outputs = sorted(f for f in os.listdir(output_dir) if f.endswith('.mp4'))
+    assert len(outputs) == 2, outputs
+    assert outputs[0].startswith('clip_01_score90_')   # detector score drives naming

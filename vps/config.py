@@ -130,6 +130,24 @@ AI_CLIP_MIN_COUNT = 8                     # Minimum clips regardless of duration
 AI_CLIP_MAX_COUNT = 25                    # Maximum clips regardless of duration
 AI_CLIP_MIN_DURATION = 30                 # Minimum clip duration (seconds)
 AI_CLIP_MAX_DURATION = 90                 # Maximum clip duration (seconds)
+# Long-transcript chunking (core/ai_clip_detector): above this size the
+# transcript splits at segment boundaries into per-chunk detect calls,
+# merged afterwards — instead of root's 80K hard truncation that silently
+# drops the tail of 1h+ episodes.
+AI_CLIP_CHUNK_CHARS = int(os.getenv("AI_CLIP_CHUNK_CHARS", "60000"))
+
+# Campaign guardrails appended to the AI clip-selection system prompt
+# (rules from the Suara Berkelas clipper campaign doc: no diagnosis/clinical
+# advice, no overclaim, no extreme narratives, no group attacks, no drama;
+# prefer warm-reflective tone). Override via env for other campaigns;
+# empty string disables the block entirely.
+CAMPAIGN_CLIP_RULES = os.getenv("CAMPAIGN_CLIP_RULES", """- JANGAN pilih clip yang berisi diagnosis atau saran psikologi personal (bukan pengganti konsultasi profesional)
+- JANGAN pilih clip dengan klaim berlebihan atau janji mutlak (contoh: "dijamin sembuh", "pasti berhasil")
+- JANGAN pilih clip dengan narasi ekstrem/absolut (contoh: "cut off semua orang", "putus semua hubungan")
+- JANGAN pilih clip yang menyerang individu atau kelompok tertentu (gender, profesi, introvert/extrovert, dll)
+- JANGAN pilih clip drama, konflik palsu, atau hate-baiting
+- UTAMAKAN clip bernada hangat, jujur, reflektif, dan empatik (hook tipe emotional/quote lebih diprioritaskan daripada shocking yang manipulatif)
+- Kualitas lebih penting dari kuantitas: lebih baik sedikit clip berkualitas daripada banyak clip biasa""")
 
 # ============================================================
 # VIRAL SCORING DIMENSIONS (Story 1.5)

@@ -1,0 +1,161 @@
+{
+  "_description": "Keywords untuk scoring engagement clip. Edit file ini untuk tambah/hapus keywords.",
+  "_usage": "weight = bobot skor. Semakin tinggi weight, semakin berpengaruh ke skor akhir.",
+
+  "high_impact": {
+    "weight": 3,
+    "description": "Hook dan attention grabbers - kata-kata yang bikin orang stop scrolling",
+    "keywords": [
+      "rahasia",
+      "ternyata",
+      "gila",
+      "wow",
+      "luar biasa",
+      "penting banget",
+      "harus tau",
+      "harus tahu",
+      "jangan sampai",
+      "kesalahan terbesar",
+      "kesalahan fatal",
+      "tips",
+      "trik",
+      "cara",
+      "sebenarnya",
+      "faktanya",
+      "kenyataannya",
+      "shocking",
+      "viral",
+      "secret",
+      "mindblown",
+      "game changer",
+      "life changing"
+    ]
+  },
+
+  "emotional": {
+    "weight": 2,
+    "description": "Trigger emosi - konten yang menyentuh perasaan lebih shareable",
+    "keywords": [
+      "sedih",
+      "senang",
+      "kaget",
+      "takut",
+      "marah",
+      "bangga",
+      "malu",
+      "excited",
+      "nervous",
+      "deg-degan",
+      "terharu",
+      "bahagia",
+      "kesal",
+      "frustrasi",
+      "semangat",
+      "termotivasi",
+      "inspired",
+      "grateful",
+      "bersyukur"
+    ]
+  },
+
+  "questions": {
+    "weight": 2,
+    "description": "Pertanyaan - memicu curiosity dan engagement",
+    "keywords": [
+      "kenapa",
+      "mengapa",
+      "bagaimana",
+      "gimana",
+      "apa yang",
+      "kapan",
+      "siapa",
+      "berapa",
+      "dimana",
+      "di mana",
+      "kok bisa",
+      "emang bisa",
+      "beneran",
+      "serius",
+      "masa sih"
+    ]
+  },
+
+  "story": {
+    "weight": 1,
+    "description": "Storytelling hooks - memulai cerita yang engaging",
+    "keywords": [
+      "waktu itu",
+      "ceritanya",
+      "jadi gini",
+      "pengalaman",
+      "pertama kali",
+      "akhirnya",
+      "dulu",
+      "pernah",
+      "kisah",
+      "story",
+      "awalnya",
+      "mulanya",
+      "kejadian"
+    ]
+  },
+
+  "conclusion": {
+    "weight": 2,
+    "description": "Kesimpulan dan takeaways - value yang jelas",
+    "keywords": [
+      "intinya",
+      "kesimpulannya",
+      "poinnya",
+      "yang paling penting",
+      "takeaway",
+      "lesson learned",
+      "pelajaran",
+      "moral of the story",
+      "jadi",
+      "so",
+      "therefore",
+      "makanya",
+      "oleh karena itu"
+    ]
+  },
+
+  "controversy": {
+    "weight": 3,
+    "description": "Kontroversial/unpopular opinion - memicu diskusi",
+    "keywords": [
+      "salah",
+      "keliru",
+      "mitos",
+      "bohong",
+      "tidak benar",
+      "sebenarnya tidak",
+      "banyak yang salah",
+      "unpopular opinion",
+      "controversial",
+      "debatable",
+      "orang tidak tahu",
+      "jarang yang sadar"
+    ]
+  },
+
+  "value": {
+    "weight": 2,
+    "description": "Value proposition - memberikan manfaat jelas",
+    "keywords": [
+      "gratis",
+      "free",
+      "mudah",
+      "simple",
+      "cepat",
+      "efektif",
+      "terbukti",
+      "proven",
+      "hasil",
+      "sukses",
+      "berhasil",
+      "work",
+      "works"
+    ]
+  }
+}

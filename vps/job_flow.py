@@ -43,6 +43,7 @@ from core.clip_composer import ClipComposer
 from core.caption_generator import CaptionGenerator
 from core.caption_manager import CaptionManager
 from core.hook_cover_generator import HookCoverGenerator
+from core.ai_clip_detector import AIClipDetector, AIClipDetectionError
 from core.downloader import VideoDownloader
 from core.reframer import VideoReframer
 from core.pipeline_helpers import (
@@ -63,6 +64,7 @@ jobs: Dict[str, Dict] = {}
 # Service singletons (root main.py:180-198 pattern)
 clip_generator = ClipGeneratorService()
 clip_scorer = ClipScorer()
+ai_clip_detector = AIClipDetector()
 clip_extractor = ClipExtractor()
 clip_composer = ClipComposer()
 caption_generator = CaptionGenerator()
@@ -250,19 +252,32 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
                  speaker_data: Dict, video_duration: float, language: str = None) -> list:
     """Detect clips from the transcript (root main.py:1958, VPS-adapted).
 
-    Root branches on ``config.AI_CLIP_DETECTION_ENABLED`` into ``full.ai_clip_detector``
-    (an LLM service that is NOT vendored into vps/). The VPS pipeline always uses the
-    torch-free non-AI branch: transcript-window candidate generation (``clip_generator``,
-    vendored verbatim from root ``full/clip_generator``) + ``clip_scorer`` (vendored,
-    honors ``config.CLIP_SCORING_ENABLED``).
+    Branches on ``config.AI_CLIP_DETECTION_ENABLED`` exactly like root
+    main.py:1974-1992: the AI branch (vendored core/ai_clip_detector, an LLM
+    that picks boundaries, hooks, hook_type and platform metadata in one
+    pass — chunked for transcripts over config.AI_CLIP_CHUNK_CHARS) FAILS
+    the job on AIClipDetectionError, never silently falling back to the
+    rule-based branch. The non-AI branch (transcript-window candidates via
+    ``clip_generator`` + optional ``clip_scorer``) stays as the disabled
+    fallback.
     """
-    clips = clip_generator.generate(video_path, transcript_data)
-    save_json(os.path.join(job_dir, 'clips_raw.json'), clips)
-    logger.info(f"Generated {len(clips)} raw clips")
+    if config.AI_CLIP_DETECTION_ENABLED:
+        try:
+            clips = ai_clip_detector.detect_clips(
+                transcript_data, video_duration, speaker_data, language=language)
+            save_json(os.path.join(job_dir, 'clips_ai.json'), clips)
+        except AIClipDetectionError as e:
+            logger.error(f"AI clip detection failed for job {job_id}: {e}")
+            raise
+        logger.info(f"AI clip detection: {len(clips)} clips selected")
+    else:
+        clips = clip_generator.generate(video_path, transcript_data)
+        save_json(os.path.join(job_dir, 'clips_raw.json'), clips)
+        logger.info(f"Generated {len(clips)} raw clips")
 
-    if config.CLIP_SCORING_ENABLED:
-        clips = clip_scorer.score_and_filter(clips)
-        logger.info(f"After scoring: {len(clips)} clips selected")
+        if config.CLIP_SCORING_ENABLED:
+            clips = clip_scorer.score_and_filter(clips)
+            logger.info(f"After scoring: {len(clips)} clips selected")
 
     save_json(os.path.join(job_dir, 'clips.json'), clips)
     return clips
@@ -813,17 +828,25 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
         # Phase 5: Metadata Assembly
         final_clips = build_final_clip_metadata(clips, speaker_data)
 
-        # Per-clip YouTube metadata (one batched LLM call — root generates these
-        # in full/ai_clip_detector, not vendored). {} on missing key/failure keeps
-        # the clips' empty youtube fields and the agent's "Clip NN" fallback.
+        # Per-clip YouTube metadata. With AI clip detection enabled the
+        # detector already returns youtube metadata per clip; this leg only
+        # fills the gaps (clips with no youtube.title — non-AI branch, or a
+        # detector clip the LLM skipped). {} on missing key/failure keeps the
+        # clips' existing fields and the agent's "Clip NN" fallback applies.
         # Never fails the job: generate_clip_metadata swallows its own errors.
-        youtube_meta = generate_clip_metadata(
-            transcript_data, final_clips, language=whisper_language)
-        if youtube_meta:
-            for clip in final_clips:
-                meta = youtube_meta.get(clip.get('clip_id'))
-                if meta and meta.get('title'):
-                    clip['youtube'] = meta
+        clips_needing_meta = [c for c in final_clips
+                              if not (c.get('youtube') or {}).get('title')]
+        if clips_needing_meta:
+            youtube_meta = generate_clip_metadata(
+                transcript_data, clips_needing_meta, language=whisper_language)
+            if youtube_meta:
+                for clip in clips_needing_meta:
+                    meta = youtube_meta.get(clip.get('clip_id'))
+                    if meta and meta.get('title'):
+                        clip['youtube'] = meta
+        else:
+            logger.info("All clips carry youtube metadata from AI detection; "
+                        "skipping metadata generation call")
 
         # Sort clips by quality_score DESC and assign final_clip_id
         sorted_clips = sorted(final_clips, key=lambda x: x.get('quality_score', 0), reverse=True)
