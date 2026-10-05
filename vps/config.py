@@ -430,11 +430,11 @@ def get_llm_api_key():
     provider = LLM_API_PROVIDERS.get(LLM_API_PROVIDER, LLM_API_PROVIDERS["vibede"])
     if not provider.get("requires_key", True):
         return provider.get("default_key", "sk-dummy")
-    # LLM_API_KEY is the generic slot; provider-specific vars (ZAI_API_KEY,
-    # VIBEDE_API_KEY) also work so the same var names as the full pipeline's
-    # .env drive this pipeline too.
-    return (os.getenv("LLM_API_KEY", "")
-            or os.getenv(f"{LLM_API_PROVIDER.upper()}_API_KEY", ""))
+    # Provider-specific var (ZAI_API_KEY / VIBEDE_API_KEY — same names as the
+    # full pipeline's .env) wins; LLM_API_KEY is the generic fallback. Specific
+    # first: a stale generic key must not shadow the provider's real one.
+    return (os.getenv(f"{LLM_API_PROVIDER.upper()}_API_KEY", "")
+            or os.getenv("LLM_API_KEY", ""))
 
 def get_llm_model():
     """Get default model for current provider."""

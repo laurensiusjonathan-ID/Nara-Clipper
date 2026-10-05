@@ -661,7 +661,18 @@ TRANSKRIP:
             # Handle Anthropic format
             elif 'content' in data:
                 if isinstance(data['content'], list):
-                    content = data['content'][0].get('text', '')
+                    # GLM-4.7 via z.ai's Anthropic-compatible endpoint prepends
+                    # thinking blocks: [{'type':'thinking','thinking':...},
+                    # {'type':'text','text':...}]. Blindly reading content[0]
+                    # yielded '' and silently ate the whole generation
+                    # (vendored edit #5). Prefer typed text blocks; fall back
+                    # to any block carrying a non-empty 'text' (some
+                    # anthropic-compatible gateways omit 'type').
+                    blocks = [b for b in data['content'] if isinstance(b, dict)]
+                    chosen = next(
+                        (b for b in blocks if b.get('type') == 'text' and b.get('text')),
+                        next((b for b in blocks if b.get('text')), None))
+                    content = (chosen or {}).get('text', '')
                 else:
                     content = data['content']
 

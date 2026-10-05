@@ -261,3 +261,37 @@ def test_job_flow_ai_error_fails_job_no_fallback(monkeypatch, tmp_path):
     with pytest.raises(AIClipDetectionError):
         job_flow.detect_clips('job-x', str(tmp_path), 'video.mp4',
                               {'segments': []}, None, video_duration=600)
+
+
+def test_call_llm_skips_thinking_blocks(monkeypatch):
+    """z.ai GLM-4.7 anthropic-compat prepends {'type':'thinking'} blocks;
+    content[0].text was '' and silently ate the whole generation (live
+    2026-10-05: 4,825 output tokens -> 0 clips)."""
+    import requests as real_requests
+
+    class FakeResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'content': [
+                {'type': 'thinking', 'thinking': 'menganalisis transkrip...'},
+                {'type': 'text', 'text': '{"clips": []}'},
+            ], 'usage': {'output_tokens': 10, 'input_tokens': 20}}
+
+    captured = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured['payload'] = json
+        return FakeResp()
+
+    monkeypatch.setattr(real_requests, 'post', fake_post)
+    import core.ai_clip_detector as acd
+    monkeypatch.setattr(acd.requests, 'post', fake_post)
+
+    det = _detector()
+    content, tokens = det._call_llm_api('sys', 'user')
+    assert content == '{"clips": []}'
+    assert tokens == 30

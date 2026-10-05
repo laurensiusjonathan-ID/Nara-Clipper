@@ -134,7 +134,15 @@ def _call_llm(system_prompt: str, user_prompt: str) -> Optional[str]:
     if 'content' in data:
         content = data['content']
         if isinstance(content, list):
-            return content[0].get('text', '') if content else ''
+            # GLM-4.7 via z.ai's Anthropic-compatible endpoint prepends
+            # thinking blocks before the text block — prefer typed text
+            # blocks, fall back to any block with a non-empty 'text' (same
+            # fix as ai_clip_detector; blind content[0] returned '').
+            blocks = [b for b in content if isinstance(b, dict)]
+            chosen = next(
+                (b for b in blocks if b.get('type') == 'text' and b.get('text')),
+                next((b for b in blocks if b.get('text')), None))
+            return (chosen or {}).get('text', '')
         return content
     logger.warning(f"Unexpected LLM response format: keys={list(data.keys())}")
     return None

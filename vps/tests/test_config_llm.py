@@ -21,9 +21,10 @@ def test_key_falls_back_to_provider_specific_var(monkeypatch):
     # ZAI_API_KEY alone (the full pipeline's .env var name) is enough
     monkeypatch.setenv("ZAI_API_KEY", "zai-key")
     assert config.get_llm_api_key() == "zai-key"
-    # generic LLM_API_KEY wins when both are set
-    monkeypatch.setenv("LLM_API_KEY", "generic-key")
-    assert config.get_llm_api_key() == "generic-key"
+    # provider-specific var WINS when both are set: a stale generic key
+    # (e.g. an old vibede-era LLM_API_KEY) must not shadow the real one
+    monkeypatch.setenv("LLM_API_KEY", "stale-generic-key")
+    assert config.get_llm_api_key() == "zai-key"
 
 
 def test_keyless_provider_uses_default_key(monkeypatch):

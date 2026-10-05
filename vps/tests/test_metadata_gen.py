@@ -154,7 +154,9 @@ def test_anthropic_request_format(monkeypatch):
 
     monkeypatch.setattr(metadata_gen.requests, 'post', fake_post)
     monkeypatch.setattr(config, 'LLM_API_PROVIDER', 'zai')
-    monkeypatch.setenv('LLM_API_KEY', 'test-key-zai')
+    # ZAI_API_KEY wins over the generic slot — set the provider var directly
+    monkeypatch.setenv('ZAI_API_KEY', 'test-key-zai')
+    monkeypatch.delenv('LLM_API_KEY', raising=False)
 
     result = generate_clip_metadata(TRANSCRIPT, CLIPS, language='id')
 
@@ -228,3 +230,24 @@ def test_excerpt_truncated_to_limit():
     long_transcript = {'segments': [{'id': 0, 'start': 0.0, 'end': 10.0, 'text': 'kata ' * 500, 'words': []}]}
     excerpt = metadata_gen._clip_excerpt(long_transcript, {'clip_id': 1, 'start': 0, 'end': 10, 'text': ''})
     assert len(excerpt) <= metadata_gen._EXCERPT_CHARS
+
+
+def test_anthropic_thinking_block_skipped(monkeypatch):
+    """GLM-4.7 z.ai prepends thinking blocks; content[0].text was ''."""
+    from metadata_gen import _call_llm
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {'content': [
+                {'type': 'thinking', 'thinking': '...reasoning...'},
+                {'type': 'text', 'text': VALID_RESPONSE},
+            ]}
+
+    monkeypatch.setattr(metadata_gen.requests, 'post',
+                        lambda *a, **k: FakeResp())
+    monkeypatch.setattr(config, 'LLM_API_PROVIDER', 'zai')
+    monkeypatch.setenv('ZAI_API_KEY', 'k')
+    assert _call_llm('sys', 'user') == VALID_RESPONSE
