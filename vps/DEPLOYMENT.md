@@ -412,13 +412,31 @@ Fallback faster-whisper pertama kali mengunduh ±460 MB — bersiap mengalami sa
 `TRANSCRIBING` yang lama sekali pada job pertama tanpa subtitle. Setelah itu model
 ter-cache dan tidak diunduh lagi.
 
-**Kebersihan disk** — folder `downloads/` dan `temp/` menumpuk file antara; folder
-`output/` adalah arsip clip final (JANGAN dihapus — agent membaca dari situ). Contoh
-cron hapus file `downloads/` dan `temp/` lebih tua dari 7 hari:
+**Kebersihan disk (retensi otomatis)** — satu job 1 jam menghasilkan ±1,7 GB di
+`temp/` (source + intermediates) dan ±160 MB di `output/` (clip final). Tanpa
+pembersihan, disk 60–80 GB penuh dalam 2–3 minggu. Gunakan script `retention.py`
+(di root `vps/`, stdlib-only):
+
+```bash
+# dry-run dulu (default) — lihat apa yang akan dihapus:
+python3 retention.py
+# hapus beneran: temp > 7 hari, output > 30 hari
+python3 retention.py --apply
+```
+
+Pasang cron harian jam off-peak:
 
 ```cron
-0 4 * * * find /home/user/nara-vps/downloads /home/user/nara-vps/temp -type f -mtime +7 -delete
+0 4 * * * cd /home/user/nara-vps && python3 retention.py --apply >> logs/retention.log 2>&1
 ```
+
+> **Retensi `output/` HARUS lebih panjang dari window upload agent.** Clip yang
+> belum ke-upload menunggu di `output/` sampai kuota harian tersedia (realistis
+> maksimal ~5 hari untuk 13 clip @ 3 upload/hari). Default 30 hari memberi
+> margin 6x — jangan diperpendek melewati window, clip yang belum naik akan
+> hilang. `temp/` 7 hari aman: setelah job COMPLETED isinya tidak dibaca lagi.
+> Script hanya menyentuh folder job berdasarkan umur (mtime); file liar di
+> luar folder job tidak disentuh.
 
 ---
 
