@@ -3,6 +3,7 @@ Configuration file for Video Clipper
 Contains all settings for video processing, AI models, and server configuration
 """
 
+import math
 import os
 from dotenv import load_dotenv
 
@@ -89,6 +90,34 @@ VPS_FACE_SAMPLE_FPS = int(os.getenv("VPS_FACE_SAMPLE_FPS", "2"))
 VPS_MIN_SOURCE_SHORT_SIDE = int(os.getenv("VPS_MIN_SOURCE_SHORT_SIDE", "1080"))
 VPS_TRANSCRIPT_MODE = os.getenv("VPS_TRANSCRIPT_MODE", "auto")  # auto|force_subs|force_whisper
 VPS_JOBS_DIR = os.getenv("VPS_JOBS_DIR", DOWNLOAD_DIR)
+
+
+def _env_flag(name: str, default: str = "1") -> bool:
+    """Truthy env flag, whitespace/case tolerant: " FALSE ", "Off", "no" are
+    all off; anything else (incl. unset) is on."""
+    return os.getenv(name, default).strip().lower() not in ("", "0", "false", "off", "no")
+
+
+def _env_float(name: str, default: float) -> float:
+    """Positive finite float from env; unparsable, non-finite (nan/inf) or
+    non-positive values fall back to the default instead of crashing the
+    import or producing nonsense lookbacks."""
+    try:
+        value = float(os.getenv(name, "").strip())
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
+# Boundary snap (job_flow._snap_clip_boundaries): after the detector's
+# mathematical clamp, pull clip END backward to the nearest sentence-ending
+# word/segment (lookback VPS_SNAP_END_LOOKBACK_S), then START to the nearest
+# sentence/word onset (VPS_SNAP_START_LOOKBACK_S), keeping the
+# AI_CLIP_MIN/MAX_DURATION contract. Set VPS_BOUNDARY_SNAP=0 to restore the
+# old behavior (raw clamp boundaries, no snapping).
+VPS_BOUNDARY_SNAP = _env_flag("VPS_BOUNDARY_SNAP", "1")
+VPS_SNAP_END_LOOKBACK_S = _env_float("VPS_SNAP_END_LOOKBACK_S", 8.0)
+VPS_SNAP_START_LOOKBACK_S = _env_float("VPS_SNAP_START_LOOKBACK_S", 3.0)
 
 FACE_DETECTION_MODEL = "yolov8n-face.pt"  # Face-specific YOLOv8 model (compatible with ultralytics <8.2)
 FACE_CENTERING = False if LITE_MODE else True  # Lite: no YOLO, just center crop
@@ -479,19 +508,20 @@ HORMOZI_CAPTION_STYLE = {
 # Caption positioning per reframe mode
 # For 1080x1920 (9:16) video:
 # - margin_v is distance from bottom edge when alignment=2
-# - 65% from top = 35% from bottom = 672px margin_v
+# - 70% from top (text center) = text bottom at 73% = 518px margin_v — keeps
+#   captions below the face zone and above the TikTok/Shorts bottom UI
 CAPTION_POSITION_BY_MODE = {
     "scale_to_fit": {
         "alignment": 2,              # Bottom-center
-        "margin_v": 672,             # 65% from top (35% from bottom)
+        "margin_v": 518,             # text bottom at 73% from top (center ~70%)
     },
     "crop": {
         "alignment": 2,              # Bottom-center
-        "margin_v": 672,             # 65% from top (35% from bottom)
+        "margin_v": 518,             # text bottom at 73% from top (center ~70%)
     },
     "default": {
         "alignment": 2,              # Bottom-center
-        "margin_v": 672,             # 65% from top (35% from bottom)
+        "margin_v": 518,             # text bottom at 73% from top (center ~70%)
     },
 }
 

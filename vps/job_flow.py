@@ -25,6 +25,7 @@ style's "Bebas Neue" falls back to the default font when not installed (same as
 root's scale_to_fit path without bundled fonts).
 """
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -245,6 +246,264 @@ def generate_captions_file(job_id: str, clips: List[Dict], source_info: Dict = N
 
 
 # ============================================================
+# BOUNDARY SNAP — sentence-natural clip edges (spec: snap-clip-edges)
+# ============================================================
+# Pure refinement pass over the detector's validated output. The vendored
+# detector clamps mathematically (end = start + AI_CLIP_MAX_DURATION, see
+# core/ai_clip_detector._validate_clips — READ-ONLY root parity) and happily
+# cuts mid-word/mid-sentence; these helpers pull END backward to the nearest
+# sentence edge (END never moves forward) and START to the nearest sentence /
+# word edge, holding the AI_CLIP_MIN/MAX_DURATION contract.
+
+_TERMINAL_PUNCT = ('.', '!', '?', '…', '。', '！', '？')
+# Trailing closing quotes/brackets stripped before the terminal check so
+# `"selesai."` still reads as sentence-ending. Deliberately no abbreviation
+# logic (out of scope for this pass).
+_CLOSING_WRAPPERS = ('"', '”', "'", ')', ']')
+
+
+def _to_float(value):
+    """Finite float(value) or None — transcript timestamps arrive as str in
+    some providers, and NaN/inf must never leak into clip boundaries."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _word_text(word) -> str:
+    """Word text under either provider key ('word' in whisper json3, 'text'
+    elsewhere). Non-string values are ignored: str() of a number could fake a
+    terminal '.' match."""
+    if not isinstance(word, dict):
+        return ''
+    for key in ('word', 'text'):
+        value = word.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ''
+
+
+def _ends_terminal(text) -> bool:
+    """True when the text ends a sentence: terminal punctuation (incl. U+2026
+    and CJK variants) after stripping trailing whitespace and closing
+    quotes/brackets."""
+    stripped = str(text or '').strip().rstrip(''.join(_CLOSING_WRAPPERS))
+    return stripped.endswith(_TERMINAL_PUNCT)
+
+
+def _flat_words(transcript_data: Dict) -> List[Dict]:
+    """All word timestamps as [{'text', 'start', 'end'}], time-sorted; [] when
+    the transcript carries no usable words (missing/unparseable timestamps or
+    empty/non-string text — word text is accepted under either provider key)."""
+    words = []
+    for seg in (transcript_data or {}).get('segments') or []:
+        for w in seg.get('words') or []:
+            start = _to_float(w.get('start')) if isinstance(w, dict) else None
+            end = _to_float(w.get('end')) if isinstance(w, dict) else None
+            text = _word_text(w).strip()
+            if start is None or end is None or not text:
+                continue
+            words.append({'text': text, 'start': start, 'end': end})
+    words.sort(key=lambda w: (w['start'], w['end']))
+    return words
+
+
+def _sentence_end_candidates(transcript_data: Dict) -> List[float]:
+    """Sorted unique times that legitimately END a sentence: a word whose text
+    ends with . ! ?, or — fallback for transcripts with bare words[] — the last
+    word's end time of a segment whose text ends terminal (the segment end
+    itself when it has no words)."""
+    times = set()
+    for w in _flat_words(transcript_data):
+        if _ends_terminal(w['text']):
+            times.add(w['end'])
+    for seg in (transcript_data or {}).get('segments') or []:
+        if not _ends_terminal(seg.get('text')):
+            continue
+        seg_word_ends = [e for e in (_to_float(w.get('end'))
+                                     for w in seg.get('words') or [] if isinstance(w, dict))
+                         if e is not None]
+        if seg_word_ends:
+            times.add(max(seg_word_ends))  # last word by TIME, not list order
+        else:
+            seg_end = _to_float(seg.get('end'))
+            if seg_end is not None:
+                times.add(seg_end)
+    return sorted(times)
+
+
+def _sentence_onset_candidates(transcript_data: Dict) -> List[float]:
+    """Sorted unique times that legitimately START a sentence: the start of the
+    word right after a terminal-punctuated word, or — segment fallback — the
+    first word's start of the segment following a terminal-ending segment."""
+    times = set()
+    words = _flat_words(transcript_data)
+    for prev, cur in zip(words, words[1:]):
+        if _ends_terminal(prev['text']):
+            times.add(cur['start'])
+    segments = (transcript_data or {}).get('segments') or []
+    # Sort by start time first: json3 document order is not guaranteed to be
+    # chronological, and the predecessor must be the temporally previous one.
+    ordered = sorted((seg for seg in segments if _to_float(seg.get('start')) is not None),
+                     key=lambda seg: _to_float(seg.get('start')))
+    for prev_seg, seg in zip(ordered, ordered[1:]):
+        if not _ends_terminal(prev_seg.get('text')):
+            continue
+        seg_starts = [s for s in (_to_float(w.get('start'))
+                                  for w in seg.get('words') or [] if isinstance(w, dict))
+                      if s is not None]
+        if seg_starts:
+            times.add(min(seg_starts))  # first word by TIME, not list order
+        else:
+            seg_start = _to_float(seg.get('start'))
+            if seg_start is not None:
+                times.add(seg_start)
+    return sorted(times)
+
+
+def _nearest_candidate_at_or_before(candidates: List[float], boundary: float, lookback: float):
+    """Latest candidate within [boundary - lookback, boundary]; None when the
+    window holds no sentence edge (candidates are sorted ascending)."""
+    best = None
+    for t in candidates:
+        if t > boundary:
+            break
+        if t >= boundary - lookback:
+            best = t
+    return best
+
+
+def _discard_incomplete_word(boundary: float, words: List[Dict]) -> float:
+    """A boundary falling inside a word (word.start < b < word.end) pulls back
+    to that word's start — an incomplete word is never included in the clip."""
+    for w in reversed(words):  # time-sorted: the nearest containing word wins
+        if w['start'] < boundary < w['end']:
+            return w['start']
+    return boundary
+
+
+def _snap_clip_boundaries(clips: List[Dict], transcript_data: Dict) -> List[Dict]:
+    """Pull clip boundaries back to natural sentence edges (pure function, no I/O).
+
+    Runs in detect_clips AFTER the detector's mathematical clamp and BEFORE
+    clips.json is written, so both the AI and non-AI branches benefit;
+    clips_ai.json keeps the raw pre-snap LLM output as provenance.
+
+    Boundary invariants (spec Boundaries + I/O matrix):
+    - END never moves forward. START snaps backward to the nearest sentence
+      onset / word start, and stays inside the duration contract
+      ``start >= end - AI_CLIP_MAX_DURATION`` — on clips longer than MAX
+      (possible on the non-AI branch) that constraint pulls start FORWARD, so
+      clips never come out longer than MAX, but "backward-only" is not a
+      start-side invariant.
+    - END snaps first, START second: a settled end is the upper reference for
+      start; the reverse order could exceed MAX.
+    - A boundary falling mid-word first drops the incomplete word (boundary ->
+      that word's start); sentence-edge candidates are terminal-punctuated
+      words, with terminal-ending segments as fallback.
+    - End already at a sentence edge (candidate == end) stays untouched.
+    - No candidate within VPS_SNAP_END_LOOKBACK_S keeps the (word-dropped)
+      end and logs info; start likewise keeps its word-dropped value when no
+      sentence onset lies within VPS_SNAP_START_LOOKBACK_S (debug log).
+    - Duration floor: a snap that would leave less than AI_CLIP_MIN_DURATION
+      clamps the end (partial snap, "snap sepotong"), capped at the original
+      hard end — so a clip that was already malformed may stay below MIN.
+    - Post-snap disjointness: a snapped start overlapping the previous clip's
+      snapped end is pulled forward to that end (warning logged).
+    - Transcript without segments leaves boundaries untouched (no-op + log);
+      malformed clips are skipped with a warning; this function never raises
+      on malformed input.
+    """
+    segments = (transcript_data or {}).get('segments') or []
+    if not clips:
+        return clips
+    if not segments:
+        logger.info("Boundary snap: transcript has no segments; keeping hard clip boundaries")
+        return clips
+
+    words = _flat_words(transcript_data)
+    end_candidates = _sentence_end_candidates(transcript_data)
+    onset_candidates = _sentence_onset_candidates(transcript_data)
+    min_dur = float(config.AI_CLIP_MIN_DURATION)
+    max_dur = float(config.AI_CLIP_MAX_DURATION)
+    end_lookback = float(config.VPS_SNAP_END_LOOKBACK_S)
+    start_lookback = float(config.VPS_SNAP_START_LOOKBACK_S)
+
+    for clip in clips:
+        start = _to_float(clip.get('start'))
+        end = _to_float(clip.get('end'))
+        if start is None or end is None or start >= end:
+            logger.warning(f"Boundary snap clip {clip.get('clip_id', '?')}: unusable "
+                           f"boundaries (start={start}, end={end}); clip skipped")
+            continue
+        clip_id = clip.get('clip_id', '?')
+
+        # --- END first: drop an incomplete word, then the nearest sentence
+        # end at or before that boundary within the lookback window.
+        snapped_end = _discard_incomplete_word(end, words)
+        candidate = _nearest_candidate_at_or_before(end_candidates, snapped_end, end_lookback)
+        if candidate is None:
+            logger.info(f"Boundary snap clip {clip_id}: no sentence end within "
+                        f"{end_lookback:g}s of {end:.2f}s; keeping end at {snapped_end:.2f}s")
+        else:
+            snapped_end = candidate
+
+        # --- START second: drop an incomplete word, then the nearest sentence
+        # onset at or before it within the (shorter) start lookback.
+        snapped_start = _discard_incomplete_word(start, words)
+        onset = _nearest_candidate_at_or_before(onset_candidates, snapped_start, start_lookback)
+        if onset is not None:
+            # An onset can land strictly inside a word (overlapping json3
+            # segments) — align it to that word's start, same as the mid-word
+            # rule, so the clip never opens mid-word.
+            snapped_start = _discard_incomplete_word(onset, words)
+        else:
+            logger.debug(f"Boundary snap clip {clip_id}: no sentence onset within "
+                         f"{start_lookback:g}s of {snapped_start:.2f}s; keeping word-dropped start")
+
+        # Duration contract: never longer than MAX (start >= end - MAX)...
+        snapped_start = max(snapped_start, snapped_end - max_dur)
+        # ...and never shorter than MIN: clamp the end (partial snap), but
+        # never forward past the original hard end.
+        if snapped_end - snapped_start < min_dur:
+            short_by = snapped_end - snapped_start
+            snapped_end = min(snapped_start + min_dur, end)
+            logger.warning(
+                f"Boundary snap clip {clip_id}: snapped window {short_by:.2f}s < AI_CLIP_MIN "
+                f"{min_dur:g}s; end set to {snapped_end:.2f}s (partial snap — capped by the "
+                f"hard end, so MIN may not be reached)")
+
+        if snapped_start != start or snapped_end != end:
+            clip['start'] = snapped_start
+            clip['end'] = snapped_end
+            clip['duration'] = snapped_end - snapped_start
+            logger.info(f"Boundary snap clip {clip_id}: "
+                        f"{start:.2f}-{end:.2f} -> {snapped_start:.2f}-{snapped_end:.2f}s")
+
+    # Disjoint invariant: snaps are per-clip, so a snapped start may still
+    # overlap the previous clip's snapped end — pull it forward to that end.
+    valid = [(_to_float(c.get('start')), _to_float(c.get('end')), c) for c in clips]
+    valid = [v for v in valid if v[0] is not None and v[1] is not None and v[0] < v[1]]
+    valid.sort(key=lambda v: v[0])
+    prev_end = None
+    for start, end, clip in valid:
+        clip_id = clip.get('clip_id', '?')
+        if prev_end is not None and start < prev_end:
+            if prev_end < end:
+                clip['start'] = prev_end
+                clip['duration'] = end - prev_end
+                logger.warning(f"Boundary snap clip {clip_id}: start {start:.2f}s overlaps the "
+                               f"previous clip's end {prev_end:.2f}s; start pulled to {prev_end:.2f}s")
+            else:
+                logger.warning(f"Boundary snap clip {clip_id}: fully overlapped by the previous "
+                               f"clip (ends at {end:.2f}s <= previous end {prev_end:.2f}s); left untouched")
+        prev_end = _to_float(clip.get('end'))
+    return clips
+
+
+# ============================================================
 # ANALYZING (root main.py:1958, VPS-adapted)
 # ============================================================
 
@@ -260,6 +519,12 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
     rule-based branch. The non-AI branch (transcript-window candidates via
     ``clip_generator`` + optional ``clip_scorer``) stays as the disabled
     fallback.
+
+    After either branch, the boundary-snap refinement pass
+    (_snap_clip_boundaries, spec: snap-clip-edges) pulls clip edges back to
+    sentence boundaries before clips.json is written — clips_ai.json keeps
+    the raw pre-snap values as provenance. Disabled by setting
+    config.VPS_BOUNDARY_SNAP falsy (= old behavior).
     """
     if config.AI_CLIP_DETECTION_ENABLED:
         try:
@@ -278,6 +543,14 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
         if config.CLIP_SCORING_ENABLED:
             clips = clip_scorer.score_and_filter(clips)
             logger.info(f"After scoring: {len(clips)} clips selected")
+
+    if config.VPS_BOUNDARY_SNAP:
+        try:
+            clips = _snap_clip_boundaries(clips, transcript_data)
+        except Exception:
+            # The refinement pass must never fail a job on the hot path:
+            # raw (clamped) detector output wins, clips.json still gets written.
+            logger.warning("boundary snap failed; keeping raw clips", exc_info=True)
 
     save_json(os.path.join(job_dir, 'clips.json'), clips)
     return clips
@@ -315,6 +588,15 @@ def _probe_duration(path: str) -> float:
 def _detect_shots(video_path: str) -> list:
     """PySceneDetect shot boundaries within a clip; fallback to one shot.
 
+    Detector chain: AdaptiveDetector first — it catches crossfade-style camera
+    changes whose per-frame delta stays under a fixed ContentDetector threshold
+    (real case: a Suaraberkelas multi-cam clip returned ZERO scenes at threshold
+    27, collapsing 90s of cuts into one "shot" and forcing whole-clip blur
+    fill). ContentDetector(27) stays as the second attempt, tried on BOTH an
+    empty adaptive result and an adaptive exception; the single-shot fallback
+    below is the last resort. The detector that produced the shots is logged
+    at INFO.
+
     The returned shots always cover the WHOLE clip contiguously:
     - scenedetect returns consecutive (start, end) pairs starting at 0; any other
       shape (first start > 0, zero-length scenes, detection failure) falls back to
@@ -327,13 +609,40 @@ def _detect_shots(video_path: str) -> list:
     nothing to trim, so the job fails with a legible reason instead of running
     an empty/degenerate reframe.
     """
+    scene_list = []
+    detector_used = None
     try:
-        from scenedetect import detect, ContentDetector
-        scene_list = detect(video_path, ContentDetector(threshold=27.0))
-        shots = [(s[0].get_seconds(), s[1].get_seconds()) for s in scene_list]
+        from scenedetect import detect, ContentDetector, AdaptiveDetector
     except Exception as e:
-        logger.warning(f"scenedetect failed on {video_path}: {e}; using single-shot fallback")
-        shots = []
+        logger.warning(f"scenedetect import failed on {video_path}: {e}; using single-shot fallback")
+    else:
+        # Attempt chain per docstring: AdaptiveDetector first — it catches
+        # crossfade-style camera changes whose per-frame delta stays under a
+        # fixed ContentDetector threshold. An EMPTY result OR an exception
+        # retries with ContentDetector(27); the single-shot fallback below is
+        # the last resort.
+        try:
+            scene_list = detect(video_path, AdaptiveDetector()) or []
+            detector_used = "adaptive"
+        except Exception as e:
+            logger.warning(f"AdaptiveDetector failed on {video_path}: {e}; "
+                           f"retrying with ContentDetector(27)")
+        if not scene_list:
+            try:
+                scene_list = detect(video_path, ContentDetector(threshold=27.0)) or []
+                detector_used = "content"
+            except Exception as e:
+                logger.warning(f"ContentDetector failed on {video_path}: {e}; "
+                               f"using single-shot fallback")
+        try:
+            shots = [(s[0].get_seconds(), s[1].get_seconds()) for s in scene_list]
+        except Exception as e:
+            logger.warning(f"scenedetect output malformed on {video_path}: {e}; "
+                           f"using single-shot fallback")
+            shots = []
+
+    if shots and detector_used:
+        logger.info(f"scenedetect {detector_used} detector: {len(shots)} shot(s) in {video_path}")
 
     duration = _probe_duration(video_path)
     shots = [(float(s), float(e)) for (s, e) in shots if float(e) > float(s)]
