@@ -365,7 +365,7 @@ source venv/bin/activate
 ### **STEP 2: Start the Server**
 
 ```bash
-python main.py
+python app_full.py
 ```
 
 **Output yang akan muncul:**
@@ -759,7 +759,7 @@ Print this dan check satu per satu:
 - [ ] HuggingFace token obtained
 - [ ] Pyannote model license accepted
 - [ ] Token set in `.env` file
-- [ ] Application started (`python main.py`)
+- [ ] Application started (`python app_full.py`)
 - [ ] Browser opened to `http://localhost:5000`
 - [ ] First video processed successfully
 

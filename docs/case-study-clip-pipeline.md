@@ -49,18 +49,44 @@ The engineering approach used a staged harness model:
 - `2a30e4b` / `7e8f89c` / `7ef3145` — provider formatting and history/upload workflow hardening.
 - `c1c85ef` / `9f9b55c` / `2fb301d` / `a40ae2c` — security and public-readiness reinforcement.
 
+## Second Act: The Torch-Free VPS Pipeline
+
+The same product was re-engineered to run on a 2-core / 4 GB VPS with no GPU
+and no torch (`vps/`), because that is the infrastructure a real production
+deployment can afford. This was a rewrite, not a port: transcription became
+subtitle-first (faster-whisper int8 only as CPU fallback), reframing moved
+from YOLO to MediaPipe hybrid crop/fill, and an auto-upload agent was added
+so clips land as **private drafts** in the target channel's YouTube Studio.
+
+Selected milestones (commit-evidenced):
+
+- `d1c6caa` — switch default LLM provider to zai with env-driven keys.
+- `8599847` — handle zai thinking blocks and prefer provider key.
+- `329870b` — sentence-boundary clip snapping + adaptive shot detection;
+  one live 1-hour podcast source produced 17 captioned shorts in a single run
+  (see `vps/TESTING.md`, "Bukti run nyata").
+- `d239e73` — mtime-based disk retention cleaner for unattended daily operation.
+- `97f0cc7` — live-run evidence recorded in testing docs.
+- `d359938` — repo consolidated to exactly two modes: the VPS pipeline
+  (flagship) and the GPU full mode; the legacy standalone automation agent was
+  removed after its upload client was vendored to `uploader/` for the GPU mode.
+
+The VPS pipeline is guarded by 192 unit/integration tests and deploys
+standalone via Docker Compose (`vps/docker/`).
+
 ## Current Scope
 
 ### Stable for primary use case
 
-- Local app workflow for core clipping operations
+- VPS pipeline end-to-end: gate → transcript → AI selection → reframe →
+  captioned shorts → private draft auto-upload (live-proven)
+- Local GPU app workflow for core clipping operations
 - transcription, reframing, clip scoring, and caption-related flow
 - provider configuration patterns and safer request handling
 - baseline public safety posture for repository sharing
 
 ### Still evolving
 
-- some agent/automation paths are not yet fully mature end-to-end
 - continued quality tuning is expected for edge-case sources
 - optional operational workflows (advanced upload/reconnect scenarios) are in active evolution
 
@@ -80,6 +106,6 @@ The engineering approach used a staged harness model:
 ## Related Docs
 
 - `docs/architecture.md`
-- `docs/data-flow-architecture.md`
+- `docs/archive/data-flow-architecture.md` (historical)
 - `docs/change-log-evidence.md`
 - `docs/public-readiness-checklist.md`

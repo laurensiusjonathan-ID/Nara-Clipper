@@ -1,6 +1,7 @@
 # Nara Clipper - Base Requirements
 # ============================================================
-# Shared dependencies for both Full and Lite modes
+# Base dependencies shared by the GPU full mode stack
+# (see requirements/full.txt for GPU-only extras)
 # ============================================================
 
 # ====================

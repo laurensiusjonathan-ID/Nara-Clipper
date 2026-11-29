@@ -1,5 +1,8 @@
 # ⚡ Video Clipper - Quick Start (TL;DR)
 
+> Panduan ini untuk **GPU full mode** (web app lokal). Untuk pipeline VPS
+> torch-free (flagship, Docker), lihat [`vps/README.md`](../vps/README.md).
+
 Untuk yang sudah familiar dengan Python/dev tools. Butuh detail? Lihat [SETUP_GUIDE.md](SETUP_GUIDE.md)
 
 ---
@@ -68,7 +71,7 @@ Nara Clipper/models/yolov12n-face.pt
 
 ### 5. Run
 ```bash
-python main.py
+python app_full.py
 ```
 
 Browser auto-open: http://localhost:5000
@@ -88,10 +91,10 @@ Browser auto-open: http://localhost:5000
 ## ⚡ Optimized Settings (Already Configured)
 
 ```python
-# config.py - Already optimized for Indonesian podcasts
-WHISPER_MODEL = "small"           # 85-90% accuracy for Indonesian
+# config.py - Current defaults (see config.py for the live values)
+WHISPER_MODEL = "medium"           # Default fallback: tiny..large (per-language overrides in config)
 FACE_CENTERING = True             # Smart outlier filtering
-SPEAKER_DETECTION_ENABLED = True  # Set False if skip HuggingFace setup
+SPEAKER_AWARE_CENTERING = True     # Requires GPU full mode
 TARGET_FORMATS = ["9:16", "4:5", "1:1"]  # Multi-format output
 ```
 
@@ -149,7 +152,7 @@ Download dari UI, clips disimpan di `temp/<job_id>/`
 - [ ] `venv\Scripts\activate` → (venv) appears
 - [ ] `pip list` → flask, whisper, ultralytics installed
 - [ ] `.env` file → token set (optional)
-- [ ] `python main.py` → server starts
+- [ ] `python app_full.py` → server starts
 - [ ] Browser → http://localhost:5000 opens
 - [ ] Upload test video → clips generated with AUDIO
 
@@ -161,7 +164,7 @@ Edit `config.py`:
 
 ```python
 # Transcription quality (higher = slower but more accurate)
-WHISPER_MODEL = "small"   # Recommended for Indonesian
+WHISPER_MODEL = "medium"   # Default fallback; per-language overrides in config.py
 # Options: tiny, base, small, medium, large
 
 # Clip length preferences
@@ -181,7 +184,7 @@ SPEAKER_DETECTION_ENABLED = True
 
 ✅ **Smart Clip Algorithm** - 30-60s clips (not 100+ short clips)
 ✅ **Audio Preserved** - FFmpeg with `-c:a copy` (no degradation)
-✅ **Indonesian Optimized** - Whisper "small" model (85-90% accuracy)
+✅ **Indonesian Optimized** - per-language Whisper overrides in `config.py`
 ✅ **Face Centering** - Outlier filtering for stable positioning
 ✅ **No Duplicates** - Smart upload detection
 ✅ **Multi-format** - 9:16, 4:5, 1:1 in one process
