@@ -211,3 +211,23 @@ penyesuaian saat ini dilakukan langsung di `whisper_cpu.py`.
 - **Disk < 1 GB tersisa** — isi disk hingga hampir penuh lalu proses satu job: job
   harus gagal secara bersih (state `FAILED`, pesan error di API) tanpa membuat host
   kehabisan memori (OOM).
+
+---
+
+## Bukti run nyata (evidence)
+
+Run live yang dipakai sebagai bukti pipeline utuh (dijalankan lokal via runner
+ad-hoc yang mirror route `/api/download-video` tanpa Flask — runner scratch sudah
+dihapus, transkrip log lokal untracked):
+
+- **Run #225 — 2026-11-05, video `zFT1y2WJbxg` (SUARA BERKELAS)**:
+  `JOB_ID=20261105-SuaraBerkelas-CaraMenyulapKeraguan-9922c9`,
+  `FINAL_STATE=COMPLETED`, **17 shorts 9:16 full-bleed + caption**
+  (`clip_01`–`clip_17`, `viral_score` per nama file) di
+  `output/id/<job_id>/`. Run ini memvalidasi jalan bersama: seleksi clip
+  LLM (zai), sentence-boundary snap, adaptive shot detection.
+- **Backlog dari pengujian**: saat uji seleksi AI (video `Givhp73Ojkc`),
+  fetch subtitle sempat dipatch baca-dari-disk dulu untuk menghindari 429
+  YouTube. Native salvage sudah menutup failure case-nya; kandidat
+  improvement = jadikan disk-first default di `transcript/youtube_subs`
+  (menghindari network call, bukan menutup bug).

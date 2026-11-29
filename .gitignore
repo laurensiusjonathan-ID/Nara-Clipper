@@ -52,6 +52,11 @@ _bmad-output/
 # AI coding tools
 .claude/
 .opencode/
+.zcode/
+.zcodeignore
+
+# BMAD skill library (personal setup, bukan kode produk)
+.agents/
 
 # User runtime config
 user_config.json
