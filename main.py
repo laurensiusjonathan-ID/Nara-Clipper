@@ -116,11 +116,11 @@ def _require_same_origin():
     return None
 
 
-def _load_youtube_automation_modules():
-    automation_root = Path(__file__).resolve().parent / "automation" / "nara-youtube-agent"
-    automation_root_str = str(automation_root)
-    if automation_root_str not in sys.path:
-        sys.path.append(automation_root_str)
+def _load_youtube_uploader_modules():
+    uploader_root = Path(__file__).resolve().parent / "uploader"
+    uploader_root_str = str(uploader_root)
+    if uploader_root_str not in sys.path:
+        sys.path.append(uploader_root_str)
 
     from src.settings import build_paths, load_channels_config  # type: ignore
     from src.youtube_uploader import YouTubeUploader  # type: ignore
@@ -129,7 +129,7 @@ def _load_youtube_automation_modules():
 
 
 def _load_youtube_paths_and_config() -> tuple[Any, Dict[str, Any]]:
-    build_paths, load_channels_config, _ = _load_youtube_automation_modules()
+    build_paths, load_channels_config, _ = _load_youtube_uploader_modules()
     paths = build_paths()
     channels_config = load_channels_config(paths.config_dir)
     return paths, channels_config
@@ -1387,7 +1387,7 @@ def history_page():
 def youtube_auth_status():
     """Return YouTube auth status for active upload profile."""
     try:
-        _, _, YouTubeUploader = _load_youtube_automation_modules()
+        _, _, YouTubeUploader = _load_youtube_uploader_modules()
         resolved = _resolve_active_upload_profile()
         uploader = YouTubeUploader(tokens_dir=resolved['paths'].tokens_dir, root_dir=resolved['paths'].root)
 
@@ -1414,7 +1414,7 @@ def youtube_auth_reconnect():
         return origin_error
 
     try:
-        _, _, YouTubeUploader = _load_youtube_automation_modules()
+        _, _, YouTubeUploader = _load_youtube_uploader_modules()
         resolved = _resolve_active_upload_profile()
         uploader = YouTubeUploader(tokens_dir=resolved['paths'].tokens_dir, root_dir=resolved['paths'].root)
         channel = uploader.get_authenticated_channel_info(resolved['profile'])

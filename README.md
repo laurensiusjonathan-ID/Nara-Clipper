@@ -10,7 +10,7 @@ It combines transcription, clip scoring, reframing, composition, and caption-rel
 - Applies AI-assisted scoring to help identify candidate moments
 - Performs reframing and composition tuned for social formats
 - Supports caption-oriented output processing
-- Includes supporting automation paths for extended workflows
+- Includes YouTube draft upload for completed clips from the web UI (`uploader/`)
 
 ## Engineering Approach
 
@@ -50,7 +50,6 @@ Detailed mapping: `docs/change-log-evidence.md`
 
 ### In progress
 
-- Some agent/automation paths are still evolving
 - Additional edge-case quality tuning remains ongoing
 
 ## Quick Start
@@ -84,17 +83,9 @@ Core app:
 python app_full.py
 ```
 
-Automation download-only (example):
-
-```bash
-python automation/nara-youtube-agent/run_once.py --download-only --max-source-videos-per-run 1
-```
-
-Automation upload-only (example):
-
-```bash
-python automation/nara-youtube-agent/run_upload_only.py --since-hours 24 --max-candidates-per-run 3 --upload-profile-id <profile_id>
-```
+VPS pipeline (torch-free flagship) — see `vps/README.md` for deployment; YouTube
+draft upload runs from the web UI (requires `uploader/requirements.txt` deps
+installed in the active venv).
 
 ## Security
 

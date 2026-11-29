@@ -66,10 +66,15 @@ nul
 
 .planning/
 output/
-automation/nara-youtube-agent/data/*.json
-automation/nara-youtube-agent/tokens/*.json
-automation/nara-youtube-agent/logs/*.log
-automation/nara-youtube-agent/spool/uploaded/**
+uploader/config/channels.json
+uploader/config/channels.local.json
+uploader/data/*.json
+uploader/tokens/*.json
+uploader/logs/*
+uploader/spool/pending/*
+!uploader/spool/pending/.gitkeep
+uploader/spool/uploaded/*
+!uploader/spool/uploaded/.gitkeep
 # Debug/test files
 debug_*.jpg
 debug_*.png

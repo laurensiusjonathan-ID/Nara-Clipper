@@ -15,7 +15,7 @@ def test_public_hygiene_patterns_exist_in_gitignore():
 
     required = {
         '.env',
-        'automation/nara-youtube-agent/tokens/*.json',
+        'uploader/tokens/*.json',
         'output/',
         'temp/',
     }

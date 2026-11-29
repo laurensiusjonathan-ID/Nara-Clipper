@@ -7,7 +7,7 @@ from google.auth.exceptions import RefreshError
 
 repo_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo_root))
-sys.path.insert(0, str(repo_root / "automation" / "nara-youtube-agent"))
+sys.path.insert(0, str(repo_root / "uploader"))
 
 from src.youtube_uploader import YouTubeUploader
 

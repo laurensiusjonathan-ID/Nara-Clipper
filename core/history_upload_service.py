@@ -31,12 +31,12 @@ class HistoryClipCandidate:
     privacy_status: str
 
 
-def _automation_root() -> Path:
-    return Path(__file__).resolve().parents[1] / "automation" / "nara-youtube-agent"
+def _uploader_root() -> Path:
+    return Path(__file__).resolve().parents[1] / "uploader"
 
 
-def _load_automation_modules():
-    root = _automation_root()
+def _load_uploader_modules():
+    root = _uploader_root()
     root_str = str(root)
     if root_str not in sys.path:
         sys.path.append(root_str)
@@ -100,8 +100,8 @@ def _parse_youtube_sections(captions_md_path: Path) -> Dict[int, Dict[str, Any]]
 
 
 def _load_channels_config() -> Dict[str, Any]:
-    _, load_channels_config, _, _, _, _ = _load_automation_modules()
-    root = _automation_root()
+    _, load_channels_config, _, _, _, _ = _load_uploader_modules()
+    root = _uploader_root()
     return load_channels_config(root / "config")
 
 
@@ -278,7 +278,7 @@ def _rfc3339_z(dt: datetime) -> str:
 
 
 def submit_history_upload_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
-    build_paths, load_channels_config, get_timezone_name, get_max_daily_uploads, StateStore, YouTubeUploader = _load_automation_modules()
+    build_paths, load_channels_config, get_timezone_name, get_max_daily_uploads, StateStore, YouTubeUploader = _load_uploader_modules()
 
     paths = build_paths()
     channels_config = load_channels_config(paths.config_dir)
