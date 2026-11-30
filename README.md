@@ -49,7 +49,7 @@ Open `http://127.0.0.1:5000`. Details: [`docs/QUICKSTART.md`](docs/QUICKSTART.md
 ## Requirements
 
 - **VPS pipeline**: any Linux host with Docker; 2 cores / 4 GB RAM is enough.
-  FFmpeg and fonts are installed inside the image. An `ZAI_API_KEY` (or other
+  FFmpeg and fonts are installed inside the image. A `ZAI_API_KEY` (or other
   configured LLM provider key) is required for AI clip selection and metadata.
 - **GPU full mode**: Python 3.11.x, FFmpeg in PATH, NVIDIA GPU recommended
   (Whisper / YOLO / pyannote run on CUDA).

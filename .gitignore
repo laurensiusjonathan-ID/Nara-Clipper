@@ -54,6 +54,7 @@ _bmad-output/
 .opencode/
 .zcode/
 .zcodeignore
+.playwright-mcp/
 
 # BMAD skill library (personal setup, bukan kode produk)
 .agents/
