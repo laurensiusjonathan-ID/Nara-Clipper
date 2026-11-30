@@ -2,13 +2,13 @@
 
 ## Overview
 
-Nara Clipper menggunakan **5-Phase AI/ML Processing Pipeline** yang terintegrasi dalam Flask REST API backend. Pipeline ini menggabungkan multiple AI models untuk menghasilkan viral-worthy clips dari video podcast/interview.
+Nara Clipper runs a **5-phase AI/ML processing pipeline** integrated into a Flask REST API backend. The pipeline combines multiple AI models to produce viral-worthy clips from podcast/interview videos.
 
 ## Service Architecture Pattern
 
-**Pattern**: Service-Oriented AI/ML Pipeline dengan Lazy Loading
-**Orchestration**: Flask main.py sebagai orchestrator
-**Concurrency**: Threading untuk background processing + parallel AI analysis
+**Pattern**: a service-oriented AI/ML pipeline with lazy loading
+**Orchestration**: the Flask main.py acts as the orchestrator
+**Concurrency**: threading for background processing + parallel AI analysis
 
 ---
 
@@ -224,7 +224,7 @@ Output: clips[] (clip candidates with scores)
 
 # After optimization (sent to LLM):
 # [00:00] [HOST] Halo selamat datang
-# [00:03] [GUEST] Terima kasih sudah mengundang
+# [00:03] [GUEST] Thanks for having me
 # ...
 
 # Words array preserved in original transcript for caption generation

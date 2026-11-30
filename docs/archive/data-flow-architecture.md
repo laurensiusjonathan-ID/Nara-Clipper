@@ -1,13 +1,13 @@
 # Data Flow Architecture: How ClipsAI Consumes Whisper, Face Detection & Speaker Detection
 
 ## The Question
-"Jadi nanti ClipsAI consume hasil dari Whisper, Face Detection dan Speaker Detection?"
+"So will ClipsAI consume the output of Whisper, Face Detection and Speaker Detection?"
 
 ---
 
-## Answer: **PARTIALLY YES - hanya consume Whisper, yang lain independent**
+## Answer: **PARTIALLY YES - it only consumes Whisper; the others are independent**
 
-Mari saya jelaskan **exact data flow**:
+Let me explain the **exact data flow**:
 
 ---
 
@@ -19,12 +19,12 @@ Mari saya jelaskan **exact data flow**:
 └────────────────┬────────────────────────────────────────┘
                  │
         ┌────────▼────────┐
-        │    WHISPER      │ ← Transcribe ke text
+        │    WHISPER      │ ← Transcribe to text
         │  (Transcribe)   │
         └────────┬────────┘
                  │
          ┌───────▼────────────┐
-         │  CLIPSAI (analyze  │ ← Detect moments dari transcript
+         │  CLIPSAI (analyze  │ ← Detect moments from the transcript
          │  transcript only)  │
          └───────┬────────────┘
                  │
@@ -36,7 +36,7 @@ Mari saya jelaskan **exact data flow**:
 
 ---
 
-## YANG BENAR: ClipsAI HANYA Consume WHISPER
+## WHAT IS CORRECT: ClipsAI ONLY Consumes WHISPER
 
 ```python
 # Step 1: WHISPER transcribe
@@ -211,7 +211,7 @@ def process_video(video_path: str, job_id: str):
 def analyze_clips(video_path: str, job_id: str):
     """ClipsAI only needs transcript, ignores face + speaker data"""
     
-    # Load transcript dari file (from Step 1, Thread 1)
+    # Load the transcript from the file (from Step 1, Thread 1)
     transcript = load_json(f"temp/{job_id}/transcript.json")
     
     # ClipsAI analyze - ONLY uses transcript
@@ -299,7 +299,7 @@ def reframe_clips(job_id: str, clips: list):
     face_positions = load_json(f"temp/{job_id}/face_positions.json")
     
     for clip in clips:
-        # Load 16:9 clip dari Step 3
+        # Load the 16:9 clip from Step 3
         clip_16x9_path = f"temp/{job_id}/clip_{clip['clip_id']}_16x9.mp4"
         
         # Reframe using face positions

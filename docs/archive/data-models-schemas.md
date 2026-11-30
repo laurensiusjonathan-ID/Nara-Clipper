@@ -534,7 +534,7 @@ interface KeywordCategory {
 **Categories**:
 - `high_impact` (weight: 3): Hook words (rahasia, ternyata, gila, wow)
 - `emotional` (weight: 2): Emotion triggers (sedih, senang, kaget)
-- `questions` (weight: 2): Question words (kenapa, bagaimana, apa yang)
+- `questions` (weight: 2): question words (kenapa = why, bagaimana = how, apa yang = what)
 - `story` (weight: 1): Storytelling hooks (waktu itu, ceritanya, pengalaman)
 - `conclusion` (weight: 2): Takeaways (intinya, kesimpulannya, pelajaran)
 - `controversy` (weight: 3): Controversial (salah, mitos, unpopular opinion)

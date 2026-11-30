@@ -323,7 +323,7 @@ class ClipGeneratorService:
         speaker_data = self.speaker_detector.detect_speakers(video_path)
         face_positions = self.reframer.detect_speaker_positions(video_path)
         
-        # Step 3: Cut video untuk setiap format (UPDATED)
+        # Step 3: Cut the video for each format (UPDATED)
         results = []
         
         for clip in clips:

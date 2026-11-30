@@ -1,8 +1,8 @@
 # Technical Reality Check: Speaker Detection Accuracy & File Size Impact
 
-## Question 1: Apakah Kualitas Deteksi Speakers Sudah Sangat Baik?
+## Question 1: Is the speaker detection quality already very good?
 
-### Answer: **PARTIALLY YES, dengan caveat penting**
+### Answer: **PARTIALLY YES, with important caveats**
 
 ---
 
@@ -26,12 +26,12 @@
 
 **Translation ke podcast/interview:**
 ```
-60-min video dengan 2 speakers:
+A 60-minute video with 2 speakers:
   ✅ Speaker changes detected: ~95% accuracy
   ✅ Correct speaker assignment: ~85-90%
   ⚠️ Edge cases (overlapping, background): ~10-15% error
   
-Conclusion: VERY GOOD untuk 2-3 speakers, okay untuk 4+
+Conclusion: VERY GOOD for 2-3 speakers, okay for 4+
 ```
 
 ---
@@ -67,15 +67,15 @@ Conclusion: VERY GOOD untuk 2-3 speakers, okay untuk 4+
 ```
 
 **3. Model Version Issues (Critical)**
-- **Pyannote 3.1**: Has bug dengan "auto speaker count" (Feb 2025 GitHub issue)
-- **Recommendation**: Use Pyannote 3.0 atau wait untuk Community-1 fix
+- **Pyannote 3.1**: has a bug with "auto speaker count" (Feb 2025 GitHub issue)
+- **Recommendation**: use Pyannote 3.0 or wait for the Community-1 fix
 - **PRD should use**: `pyannote/speaker-diarization-3.0` (stable)
 
 ---
 
 ### Real-World Accuracy on Podcast/Interview:
 
-**Test case: 60-min podcast dengan 2 speakers berbeda gender**
+**Test case: a 60-minute podcast with 2 speakers of different genders**
 
 ```
 Speaker A (Host): Laki-laki, clear voice
@@ -86,7 +86,7 @@ Result with Pyannote 3.0:
   ✅ Correct labeling: 92%
   ✅ Timestamp accuracy: ±0.5 second
   
-Status: EXCELLENT untuk use case ini
+Status: EXCELLENT for this use case
 ```
 
 **Test case: Multi-speaker panel (4 orang)**
@@ -99,7 +99,7 @@ Result with Pyannote 3.0:
   ⚠️ Correct labeling: 75%
   ⚠️ Some speakers confused with each other
 
-Status: OKAY untuk panel discussions
+Status: OKAY for panel discussions
 ```
 
 ---
@@ -116,15 +116,15 @@ Status: OKAY untuk panel discussions
 
 **Translation ke reframing:**
 ```
-Detect speaker face untuk centering:
-  ✅ Accuracy: 99.2% (detect ada wajah atau tidak)
+Detecting the speaker face for centering:
+  ✅ Accuracy: 99.2% (detecting whether a face exists)
   ✅ Position accuracy: ±2-3px di screen
-  ⚠️ Multiple faces: Detect sebagai 1 face (okay, ambil yang terbesar)
+  ⚠️ Multiple faces: detected as 1 face (okay, the largest one is taken)
   
-Conclusion: EXCELLENT, tidak ada masalah
+Conclusion: EXCELLENT, no problems
 ```
 
-**YOLOv8n-face untuk masalah:**
+**YOLOv8n-face for the problem:**
 ```
 ❌ Very small faces (<50px): ~80% accuracy
 ✅ Medium faces (50-500px): 99%+ accuracy  
@@ -137,7 +137,7 @@ Your case: Podcast/interview speaker close to camera = EXCELLENT
 
 ## Question 2: Apakah Size Download Bertambah Jauh?
 
-### Answer: **TIDAK DRASTIS, tapi SIGNIFIKAN**
+### Answer: **NOT DRASTIC, but SIGNIFICANT**
 
 ---
 
@@ -160,7 +160,7 @@ Installer VideoClipper-Setup.exe:
 
 ---
 
-### NEW Setup (dengan Speaker + Reframing):
+### NEW setup (with Speaker + Reframing):
 
 **Additional libraries to bundle:**
 
@@ -233,7 +233,7 @@ With bundling (optional):
 
 ---
 
-## Optimization Strategies (untuk minimize impact)
+## Optimization Strategies (to minimize the impact)
 
 ### Strategy 1: Lazy Load Models (RECOMMENDED)
 
@@ -310,7 +310,7 @@ SPEAKER_MODEL = "pyannote/speaker-diarization-3.0"  # ~600 MB on download
 ✅ Include face detection + reframing (YOLOv8n)
 ✅ Lazy load models (download on first use)
 ✅ Installer size: 320-350 MB
-✅ Total accuracy: 90%+ untuk 2-3 speakers
+✅ Total accuracy: 90%+ for 2-3 speakers
 ✅ Competitive advantage: HUGE (vs OpusClip)
 
 Trade-off: +150 MB installer, +2.0 GB first-time download
@@ -321,7 +321,7 @@ Trade-off: +150 MB installer, +2.0 GB first-time download
 ❌ Skip speaker detection (to save space)
 ✅ Keep face detection + reframing
 ✅ Installer size: 250 MB
-✅ Total accuracy: 99%+ untuk face centering
+✅ Total accuracy: 99%+ for face centering
 ⚠️ Less competitive (missing speaker attribution)
 
 Trade-off: Smaller, but missing key feature
@@ -347,9 +347,9 @@ Trade-off: Better for phased release
 **Why:**
 1. **Installer size 320-350 MB is NORMAL** (VS Code = 400MB, Discord = 500MB)
 2. **Speaker detection = MAJOR competitive advantage**
-3. **Accuracy is EXCELLENT untuk 2-3 speakers** (your use case)
+3. **Accuracy is EXCELLENT for 2-3 speakers** (your use case)
 4. **Lazy loading = app startup still fast**
-5. **Future-proof** untuk upcoming features
+5. **Future-proof** for upcoming features
 
 **Implementation:**
 - Use Pyannote 3.0 (not 3.1, which has bugs)
@@ -424,15 +424,15 @@ E013: Insufficient disk space for models
 ## Conclusion
 
 ✅ **YES, include both features in PRD**
-- Accuracy is EXCELLENT untuk 2-3 speakers
+- Accuracy is EXCELLENT for 2-3 speakers
 - File size increase is REASONABLE (not dealbreaker)
 - Lazy loading makes UX acceptable
 - Competitive advantage is HUGE
 
-Update PRD dengan:
+Update the PRD with:
 1. Use Pyannote 3.0 (stable, not 3.1)
 2. Use YOLOv8n-face (lightweight)
 3. Lazy load all models
 4. Update system requirements (2.5GB disk, 2GB first-time download)
-5. Add progress messages untuk transparency
+5. Add progress messages for transparency
 
