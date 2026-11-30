@@ -76,6 +76,17 @@ uploader/spool/pending/*
 !uploader/spool/pending/.gitkeep
 uploader/spool/uploaded/*
 !uploader/spool/uploaded/.gitkeep
+
+# VPS pipeline runtime state — never commit (account cookies, OAuth tokens, agent state)
+vps/cookies.txt
+vps/cookies/
+vps/agent-data/
+vps/agent/config/channels.json
+vps/agent/config/channels.local.json
+vps/agent/tokens/
+vps/agent/data/
+vps/agent/spool/
+vps/models/
 # Debug/test files
 debug_*.jpg
 debug_*.png

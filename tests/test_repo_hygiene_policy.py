@@ -18,6 +18,13 @@ def test_public_hygiene_patterns_exist_in_gitignore():
         'uploader/tokens/*.json',
         'output/',
         'temp/',
+        # vps/ deployment writes account cookies, OAuth tokens and agent state
+        # inside the repo folder (see vps/DEPLOYMENT.md) — all must stay ignored
+        'vps/cookies.txt',
+        'vps/cookies/',
+        'vps/agent-data/',
+        'vps/agent/tokens/',
+        'vps/agent/config/channels.json',
     }
 
     for pattern in required:
