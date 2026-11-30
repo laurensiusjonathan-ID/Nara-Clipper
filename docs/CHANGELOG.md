@@ -1,6 +1,81 @@
-# Changelog - Video Clipper
+# Changelog - Nara Clipper
 
-All notable changes and fixes applied to this project.
+All notable changes to this project. The entry below is not yet assigned a release
+version; it covers everything since 1.0.0.
+
+---
+
+## [Unreleased]
+
+### Added
+
+**VPS pipeline (`vps/`) — self-contained and torch-free, built for a 2-core / 4 GB VPS.**
+It deploys standalone with Docker Compose and imports nothing from the repository root.
+
+- Minimal Flask entrypoint with `/api/health` and the full job API surface.
+- Mandatory 1080p source gate (HTTP 422 before any download) and a 1080p download cap.
+- Subtitle-first transcription: YouTube subtitle tracks (manual, then auto-subs in
+  json3), with faster-whisper `small` int8 on CPU as the fallback for videos without
+  subtitles. On-disk subtitles are salvaged when a fallback language leg fails.
+- LLM clip selection — moments, hooks, viral scores and per-platform metadata are
+  chosen by an LLM, chunked per transcript, with campaign guardrails
+  (`CAMPAIGN_CLIP_RULES`). A missing key or a failed call fails the job explicitly.
+- Sentence-boundary snapping of clip starts and ends (`VPS_BOUNDARY_SNAP`).
+- Adaptive shot detection and hybrid reframing to 9:16 (1080x1920): MediaPipe face
+  sampling, per-shot `crop`/`fill` decisions, burned-in captions.
+- LLM-generated YouTube metadata (title, caption, hashtags) for each clip.
+- Operator dashboard: job history with failure reasons, upload quota, cookie upload,
+  YouTube OAuth paste-flow, disk and config status.
+- Opt-in auto-upload agent (`docker compose --profile auto`) that watches source channels
+  and uploads clips as **private drafts** to a target channel, with daily caps, dedupe
+  and checkpoints.
+- mtime-based disk retention cleaner (`vps/retention.py`).
+
+**GPU mode (repository root), January–May 2026**
+
+- Batch processing with GPU-aware scheduling and per-video settings.
+- History browser with unified output storage, plus bulk upload review and scheduling.
+- Reprocess menu with speaker-aware cropping and an AI clip re-detection step.
+- Lip-sync validation and improved speaker-side mapping.
+- Scene-based dynamic crop, expression-based FFmpeg reframing, source channel overlay.
+- Hook covers: text style presets, TTS voice presets and language-specific voices.
+- English language support alongside Indonesian.
+- Settings UI and a startup script (`start.bat`).
+- Z.AI as an LLM provider (Anthropic request format), and provider-specific request
+  formats for every provider.
+
+### Changed
+
+- The VPS pipeline's default LLM provider is `zai`, with keys read from environment
+  variables; thinking blocks in provider responses are handled.
+- The repository is documented as two modes — the VPS pipeline (flagship) and the GPU
+  mode — and the January 2026 generated docs moved to `docs/archive/`.
+- The `vps/` documentation (README, DEPLOYMENT, TESTING, `.env.example` comments) is
+  written in English.
+- `vps/requirements.txt` constrains protobuf to `>=3.20,<4`.
+
+### Fixed
+
+- `docker build` from a clean clone failed in pip with `ResolutionImpossible`: mediapipe
+  0.10.9 declares `protobuf<4` while the requirements pinned `>=4.25,<5`. Cached image
+  layers hid the break for eight weeks; a fresh-clone audit caught it.
+- `vps/docker/entrypoint.sh` was checked out with CRLF on Windows, which produced a
+  container that could not start. `.gitattributes` now forces LF for `*.sh`.
+- Three tests in `vps/tests/test_metadata_gen.py` passed only when a real LLM key was
+  present in the environment; they are hermetic now.
+
+### Removed
+
+- The legacy standalone agent `automation/nara-youtube-agent`, superseded by `vps/agent/`.
+  Its upload client (settings, state store, YouTube uploader) is vendored to `uploader/`
+  so the GPU mode keeps its draft-upload feature.
+
+### Security
+
+- POST routes of the VPS API are protected by a same-origin guard, and the server binds
+  to loopback only, reachable through an SSH tunnel.
+- `.gitignore` covers everything the deployment guide writes inside the repo folder —
+  account cookies, OAuth tokens and agent state — and a test keeps those rules in place.
 
 ---
 
