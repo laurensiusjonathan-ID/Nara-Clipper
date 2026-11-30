@@ -1,0 +1,5 @@
+# Shell scripts are COPYed into the Linux image as the container entrypoint.
+# A CRLF shebang ("#!/bin/sh\r") makes the kernel refuse to exec it, so every
+# Windows clone (core.autocrlf=true) would build a container that cannot
+# start. Force LF on checkout on every platform.
+*.sh text eol=lf

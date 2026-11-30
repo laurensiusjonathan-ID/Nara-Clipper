@@ -9,11 +9,16 @@ opencv-python-headless>=4.8.0,<4.11.0
 #   pip uninstall -y opencv-contrib-python opencv-python && \
 #   pip install --no-deps --force-reinstall opencv-python-headless==4.10.0.84
 mediapipe==0.10.9
-# mediapipe 0.10.9 solutions API is protobuf-4 only: protobuf >= 5 removes
-# SymbolDatabase.GetPrototype and face detection crashes at import/process
-# time ('SymbolDatabase' object has no attribute 'GetPrototype', observed
-# 2026-10-05 with protobuf 7.x). Keep <5 until mediapipe is upgraded.
-protobuf>=4.25,<5
+# mediapipe 0.10.9's solutions API breaks on protobuf >= 5: it removes
+# SymbolDatabase.GetPrototype and face detection crashes at process time
+# ('SymbolDatabase' object has no attribute 'GetPrototype', observed
+# 2026-10-05 with protobuf 7.x). mediapipe 0.10.9 itself declares
+# protobuf<4, so the upper bound must stay below 4 — a ">=4.25,<5" pin makes
+# pip fail the whole install with ResolutionImpossible, which broke every
+# fresh `docker build` from 2026-10-05 until caught by a fresh-clone audit on
+# 2026-11-30. 3.20.3 is what the last known-good image resolved to. Revisit
+# when mediapipe is upgraded.
+protobuf>=3.20,<4
 scenedetect>=0.6.2,<0.6.5
 faster-whisper>=1.0.0
 edge-tts>=6.1.0
