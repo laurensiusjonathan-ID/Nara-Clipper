@@ -52,6 +52,16 @@ def no_llm_key(monkeypatch):
     monkeypatch.setattr(config, 'get_llm_api_key', fake_get_key)
 
 
+@pytest.fixture
+def dummy_llm_key(monkeypatch):
+    """Hermetic key slot: LLM-path tests behave the same on a fresh clone (no
+    .env) and on a dev box with a real key loaded. Network stays mocked, so
+    the value is never sent anywhere."""
+    monkeypatch.delenv('ZAI_API_KEY', raising=False)
+    monkeypatch.delenv('VIBEDE_API_KEY', raising=False)
+    monkeypatch.setenv('LLM_API_KEY', 'test-key-llm')
+
+
 def test_missing_key_returns_empty_without_network(monkeypatch, no_llm_key):
     """Graceful path: no key -> {} and requests.post must never be called."""
     def boom(*a, **k):
@@ -80,7 +90,7 @@ def test_prompt_batches_all_clips_with_excerpts():
     assert 'JSON' in system
 
 
-def test_generate_makes_exactly_one_llm_call(monkeypatch):
+def test_generate_makes_exactly_one_llm_call(monkeypatch, dummy_llm_key):
     """All clips share one batched call; both clips come back parsed."""
     calls = []
 
@@ -109,7 +119,7 @@ def test_generate_makes_exactly_one_llm_call(monkeypatch):
     assert result[2]['hashtags'] == ['#Shorts', '#karir']
 
 
-def test_openai_request_format(monkeypatch):
+def test_openai_request_format(monkeypatch, dummy_llm_key):
     """OpenAI-format provider (vibede) -> Bearer auth + system role in messages.
     (Shipped default is zai/anthropic — covered by the test below.)"""
     monkeypatch.setattr(config, 'LLM_API_PROVIDER', 'vibede')
@@ -167,7 +177,7 @@ def test_anthropic_request_format(monkeypatch):
     assert result[1]['title'] == 'Rahasia Sukses yang Jarang Dibahas'
 
 
-def test_malformed_response_returns_empty(monkeypatch):
+def test_malformed_response_returns_empty(monkeypatch, dummy_llm_key):
     """Non-JSON LLM output -> {} (no exception, no partial data)."""
 
     class FakeResp:
@@ -181,7 +191,7 @@ def test_malformed_response_returns_empty(monkeypatch):
     assert generate_clip_metadata(TRANSCRIPT, CLIPS, language='id') == {}
 
 
-def test_json_with_bad_entries_skipped(monkeypatch):
+def test_json_with_bad_entries_skipped(monkeypatch, dummy_llm_key):
     """Wrong clip_id types / non-dict entries are skipped, good ones kept."""
     response = json.dumps({'clips': [
         {'clip_id': 'not-an-int', 'title': 'x'},
@@ -208,7 +218,7 @@ def test_parse_response_malformed_is_empty():
     assert _parse_response('{"clips": "not-a-list"}') == {}
 
 
-def test_llm_http_error_returns_empty(monkeypatch):
+def test_llm_http_error_returns_empty(monkeypatch, dummy_llm_key):
     """HTTP/timeout errors are swallowed -> {} (never fails the job)."""
 
     def boom(*a, **k):
