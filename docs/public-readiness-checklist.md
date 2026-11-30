@@ -40,7 +40,7 @@ This checklist captures practical gates used to prepare the repository for publi
 Use explicit scope language in docs:
 
 - Core clip pipeline workflows are stable for primary use cases.
-- Some automation/agent paths are still evolving.
+- The VPS pipeline's clip stages (download → transcript → LLM selection → reframe → caption) are proven on a real source; the opt-in auto-upload agent is still maturing in live operation.
 - The project emphasizes iterative reliability and quality hardening over premature claims of full orchestration maturity.
 
 ## 7) Final Publish Gate

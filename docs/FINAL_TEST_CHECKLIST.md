@@ -299,9 +299,9 @@ OVERALL RESULT: ✅ PASS / ❌ FAIL
 
 **Start Command:**
 ```bash
-cd "D:\__ 01 Vibe coding\00 PROJECT\Nara Clipper"
+cd path\to\nara-clipper
 venv\Scripts\activate
-python main.py
+python app_full.py
 ```
 
 **Monitor Logs:**

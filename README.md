@@ -77,8 +77,11 @@ Open `http://127.0.0.1:5000`. Details: [`docs/QUICKSTART.md`](docs/QUICKSTART.md
 6. **Publish** — clips land as **private drafts** in the target channel's YouTube
    Studio for human review. Nothing is auto-published.
 
-Proven end-to-end on real channels: a 1-hour podcast source produced 17
-captioned shorts in one run (`vps/TESTING.md`, "Bukti run nyata").
+Proven on a real source: a 1-hour podcast episode produced 17 captioned
+shorts in one run — download → transcript → LLM selection → reframing →
+captioning (`vps/TESTING.md`, "Bukti run nyata"). The Docker image builds
+from a fresh clone (verified 2026-11-30); auto-upload is opt-in and was not
+part of that run.
 
 ## Engineering Approach
 
@@ -97,7 +100,7 @@ Selected examples from repository history:
 
 - `3121eac` — input validation and job management baseline
 - `200d077` — complete clipping pipeline implementation
-- `58f2aa7` — batch processing with GPU-aware scheduling
+- `34834a7` — batch processing with GPU-aware scheduling
 - `60e520f` — stream normalization to reduce composition mismatch failures
 - `13c4ff6` — reprocess flow for faster correction loops
 - `c0499aa` — lip-sync validation and speaker-side mapping improvements

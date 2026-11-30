@@ -8,7 +8,7 @@ This document maps notable repository changes to engineering signals relevant fo
 |---|---|---|
 | `3121eac` | Video input validation + job management | Early-stage validation and controlled pipeline entry |
 | `200d077` | Complete clipping pipeline implementation | End-to-end orchestration foundation |
-| `58f2aa7` | Batch processing + GPU-aware scheduling | Throughput and resource-aware execution control |
+| `34834a7` | Batch processing + GPU-aware scheduling | Throughput and resource-aware execution control |
 | `60e520f` | Stream normalization before xfade | Defensive media composition for format/timebase mismatch |
 | `44e2481` | Download client adjustment for HD retrieval | Practical ingestion resilience |
 

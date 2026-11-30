@@ -22,9 +22,10 @@ It ships as two runnable modes from one repository (see
 
 ## Proven Results
 
-- **VPS pipeline:** live end-to-end run on a real 1-hour podcast source
-  produced **17 captioned vertical shorts** in a single job
-  (`vps/TESTING.md` — "Bukti run nyata"). 192 tests green.
+- **VPS pipeline:** a real 1-hour podcast source produced **17 captioned
+  vertical shorts** in a single run (download → transcript → LLM selection →
+  reframe → caption; `vps/TESTING.md` — "Bukti run nyata"). 192 tests green;
+  the Docker image builds from a fresh clone.
 - **GPU mode:** a 30-minute video yields 15-25 candidate clips
   (20-25 min CPU / 6-8 min GPU), tuned for Indonesian speech.
 

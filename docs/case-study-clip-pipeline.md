@@ -40,14 +40,14 @@ The engineering approach used a staged harness model:
 - `3121eac` — input validation and job management baseline for pipeline entry.
 - `200d077` — end-to-end clipping pipeline implementation.
 - `b7c3ba3` — history browser + unified output storage for traceability.
-- `58f2aa7` — batch processing with GPU-aware scheduling for throughput control.
+- `34834a7` — batch processing with GPU-aware scheduling for throughput control.
 - `0340204` — expression-based reframing + diarization config improvements.
 - `60e520f` — stream normalization before transitions to reduce composition mismatch failures.
 - `691b98c` — close-up centering adjustments for face-position stability.
 - `13c4ff6` — reprocess flow for iteration and correction without full reruns.
 - `c0499aa` — lip-sync validation and improved speaker-side mapping.
-- `2a30e4b` / `7e8f89c` / `7ef3145` — provider formatting and history/upload workflow hardening.
-- `c1c85ef` / `9f9b55c` / `2fb301d` / `a40ae2c` — security and public-readiness reinforcement.
+- `64153d2` — provider-specific request formats; `dfab79f` / `e5ab7d6` — history upload workflow (bulk review, scheduling, auth status and reconnect).
+- `33f6dd3` / `c2c0080` / `e36bc1d` / `0aaf4e3` — security and public-readiness reinforcement.
 
 ## Second Act: The Torch-Free VPS Pipeline
 
@@ -73,6 +73,15 @@ Selected milestones (commit-evidenced):
 
 The VPS pipeline is guarded by 192 unit/integration tests and deploys
 standalone via Docker Compose (`vps/docker/`).
+
+A fresh-clone audit before publishing (2026-11-30) caught three defects that
+were invisible on the development machine: a protobuf pin that made every
+clean `docker build` fail with `ResolutionImpossible` (cached image layers
+masked it for eight weeks), a CRLF entrypoint on any Windows checkout, and
+three tests that only passed because a real API key was present in the
+environment. All three were fixed and re-verified from a clean clone with no
+`.env` — the standard this project now holds itself to: evidence must come
+from a fresh clone, not from the machine that wrote the code.
 
 ## Current Scope
 
