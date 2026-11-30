@@ -64,7 +64,7 @@ Selected milestones (commit-evidenced):
 - `8599847` — handle zai thinking blocks and prefer provider key.
 - `329870b` — sentence-boundary clip snapping + adaptive shot detection;
   one live 1-hour podcast source produced 17 captioned shorts in a single run
-  (see `vps/TESTING.md`, "Bukti run nyata").
+  (see `vps/TESTING.md`, "Live-run evidence").
 - `d239e73` — mtime-based disk retention cleaner for unattended daily operation.
 - `97f0cc7` — live-run evidence recorded in testing docs.
 - `d359938` — repo consolidated to exactly two modes: the VPS pipeline

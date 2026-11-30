@@ -1,66 +1,66 @@
-# Panduan Deployment — Nara VPS Pipeline
+# Deployment Guide — Nara VPS Pipeline
 
-Panduan ini mendokumentasikan deployment folder `vps/` ke sebuah VPS 2 core / 4 GB.
-Semua path dan command di bawah mengacu ke `docker/docker-compose.yml`, `docker/Dockerfile`,
-`docker/entrypoint.sh`, `.env.example`, dan `config.py` apa adanya.
+This guide documents deploying the `vps/` folder to a 2-core / 4 GB VPS. Every path and
+command below refers to `docker/docker-compose.yml`, `docker/Dockerfile`,
+`docker/entrypoint.sh`, `.env.example`, and `config.py` exactly as they are.
 
 ---
 
-## 0. Persiapan awal (konek VPS pertama kali)
+## 0. First-time setup (first connection to the VPS)
 
-> Lewati bagian ini kalau VPS sudah punya user non-root + SSH key yang jalan.
+> Skip this section if the VPS already has a working non-root user + SSH key.
 
-**0.1 Koneksi pertama** — provider VPS memberi IP + password `root` (cek panel provider).
-Dari PC (Git Bash di Windows sudah punya `ssh`):
+**0.1 First connection** — the VPS provider gives you an IP + the `root` password (check
+the provider's panel). From your PC (Git Bash on Windows already has `ssh`):
 
 ```bash
-ssh root@<IP_VPS>
-# terima fingerprint (yes), masukkan password dari panel provider
+ssh root@<VPS_IP>
+# accept the fingerprint (yes), enter the password from the provider's panel
 ```
 
-**0.2 Update + buat user kerja** (panduan ini memakai user non-root; contoh: `nara` —
-di bagian-bagian berikutnya, `user@vps` = user ini):
+**0.2 Update + create a working user** (this guide uses a non-root user; example: `nara` —
+in the sections that follow, `user@vps` means this user):
 
 ```bash
 apt update && apt upgrade -y
-adduser nara              # isi password, sisanya enter
+adduser nara              # set a password, press Enter for the rest
 usermod -aG sudo nara
 ```
 
-**0.3 Pasang SSH key dari PC** (Windows OpenSSH tidak punya `ssh-copy-id`;
-pipe `cat` di bawah fungsinya sama):
+**0.3 Install your SSH key from the PC** (Windows OpenSSH has no `ssh-copy-id`;
+the `cat` pipe below does the same job):
 
 ```bash
-ssh-keygen -t ed25519     # kalau belum punya key (tersimpan di ~/.ssh/id_ed25519)
+ssh-keygen -t ed25519     # only if you have no key yet (saved to ~/.ssh/id_ed25519)
 
-cat ~/.ssh/id_ed25519.pub | ssh nara@<IP_VPS> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+cat ~/.ssh/id_ed25519.pub | ssh nara@<VPS_IP> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
 
-ssh nara@<IP_VPS>         # harus masuk TANPA password — baru lanjut
+ssh nara@<VPS_IP>         # must log in WITHOUT a password — only then continue
 ```
 
-**0.4 (Opsional, hardening)** setelah key pasti jalan, matikan login root/password:
-edit `/etc/ssh/sshd_config` → `PermitRootLogin no` dan `PasswordAuthentication no`,
-lalu `sudo systemctl restart ssh`. Pastikan sesi SSH yang lama masih terbuka saat
-menguji, jangan lock diri sendiri keluar.
+**0.4 (Optional, hardening)** once the key is confirmed working, disable root/password
+login: edit `/etc/ssh/sshd_config` → `PermitRootLogin no` and `PasswordAuthentication no`,
+then `sudo systemctl restart ssh`. Keep your existing SSH session open while testing —
+do not lock yourself out.
 
 ---
 
-## 1. Prasyarat
+## 1. Prerequisites
 
-**Spesifikasi VPS**
+**VPS specification**
 
-- 2 vCPU, 4 GB RAM (pipeline memakai `mem_limit: 3g` untuk server + `512m` untuk agent).
-- Disk 20 GB+ (source video 1 jam ≈ 2–4 GB, cache model Whisper ≈ 460 MB, output clips).
+- 2 vCPU, 4 GB RAM (the pipeline uses `mem_limit: 3g` for the server + `512m` for the agent).
+- 20 GB+ disk (a 1-hour source video ≈ 2–4 GB, Whisper model cache ≈ 460 MB, output clips).
 - Ubuntu 22.04 / 24.04.
 
-**Swap 2 GB** (wajib — puncak RAM realistis ~2–2,5 GB dari 4 GB):
+**2 GB swap** (mandatory — the realistic RAM peak is ~2–2.5 GB out of 4 GB):
 
 ```bash
 sudo fallocate -l 2G /swapfile
 sudo chmod 600 /swapfile
 sudo mkswap /swapfile
 sudo swapon /swapfile
-# permanen:
+# make it permanent:
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
@@ -68,71 +68,70 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ```bash
 curl -fsSL https://get.docker.com | sh
-# atau via apt: sudo apt install docker.io docker-compose-v2
-sudo usermod -aG docker $USER   # logout/login agar efek
+# or via apt: sudo apt install docker.io docker-compose-v2
+sudo usermod -aG docker $USER   # log out and back in for it to take effect
 ```
 
-**Firewall (ufw) — hanya SSH:**
+**Firewall (ufw) — SSH only:**
 
 ```bash
 sudo ufw allow OpenSSH
 sudo ufw enable
 ```
 
-> **JANGAN buka port 5000.** Server Flask bind ke `127.0.0.1` di network namespace host
-> (`network_mode: host` + `config.HOST` default `127.0.0.1`), jadi port 5000 tidak
-> pernah ter-expose ke internet. Akses browser hanya lewat SSH tunnel (bagian 2).
+> **Do NOT open port 5000.** The Flask server binds to `127.0.0.1` in the host network
+> namespace (`network_mode: host` + `config.HOST` default `127.0.0.1`), so port 5000 is
+> never exposed to the internet. Browser access is through an SSH tunnel only (section 2).
 
 ---
 
 ## 2. Deploy
 
-Dari root repo di PC lokal, copy **hanya folder `vps/`** ke VPS
-(`venv-vps/` ada di root repo, bukan di dalam `vps/`, jadi tidak ikut):
+From the repo root on your local PC, copy **only the `vps/` folder** to the VPS
+(`venv-vps/` lives at the repo root, not inside `vps/`, so it does not come along):
 
 ```bash
 # macOS / Linux / WSL:
-rsync -av vps/ nara@<IP_VPS>:~/nara-vps/
+rsync -av vps/ nara@<VPS_IP>:~/nara-vps/
 
-# Windows (Git Bash — rsync tidak tersedia, pakai salah satu dari ini):
-scp -r vps nara@<IP_VPS>:~/nara-vps
-#   (kalau ~/nara-vps sudah ada, hasilnya nyarang jadi ~/nara-vps/vps — hapus dulu)
-# atau lebih bersih tanpa __pycache__:
-tar -cz vps | ssh nara@<IP_VPS> "mkdir -p nara-vps && tar -xz --strip-components=1 -C nara-vps"
+# Windows (Git Bash — rsync is not available, use one of these):
+scp -r vps nara@<VPS_IP>:~/nara-vps
+#   (if ~/nara-vps already exists this nests as ~/nara-vps/vps — remove it first)
+# or cleaner, without __pycache__:
+tar -cz vps | ssh nara@<VPS_IP> "mkdir -p nara-vps && tar -xz --strip-components=1 -C nara-vps"
 ```
 
-**Buat `vps/.env` SEBELUM build.** Compose memuat `env_file: ../.env` untuk kedua
-service, dan file itu harus sudah ada saat `docker compose` membaca project:
+**Create `vps/.env` BEFORE building.** Compose loads `env_file: ../.env` for both
+services, and that file must already exist when `docker compose` reads the project:
 
 ```bash
 cd ~/nara-vps
 cp .env.example .env
-# edit .env — minimal isi ZAI_API_KEY (atau LLM_API_KEY)
+# edit .env — at minimum fill in ZAI_API_KEY (or LLM_API_KEY)
 ```
 
-> **Efek runtime key LLM (WAJIB untuk seleksi clip):** dipakai oleh
-> `core/ai_clip_detector.py` — LLM yang **memilih momen clip** (batas waktu,
-> hook, `hook_type`, skor viral, metadata per platform) dari transkrip,
-> satu panggilan per chunk transkrip (`AI_CLIP_CHUNK_CHARS`, default 60K
-> karakter — episode 1 jam biasanya 2–3 chunk). Key kosong atau LLM gagal →
-> job **FAILED** dengan alasan di dashboard (tidak ada fallback ke seleksi
-> non-AI; re-run job setelah key/endpoint beres). Setelah seleksi sukses,
-> `metadata_gen.py` hanya mengisi metadata untuk clip yang detector lewatkan
-> tanpa judul.
+> **Runtime effect of the LLM key (REQUIRED for clip selection):** it is used by
+> `core/ai_clip_detector.py` — the LLM that **picks the clip moments** (time ranges,
+> hook, `hook_type`, viral score, per-platform metadata) from the transcript, one call
+> per transcript chunk (`AI_CLIP_CHUNK_CHARS`, default 60K characters — a 1-hour episode
+> is usually 2–3 chunks). Empty key or LLM failure → the job **FAILS** with the reason
+> shown in the dashboard (there is no fallback to non-AI selection; re-run the job once
+> the key/endpoint is fixed). After selection succeeds, `metadata_gen.py` only fills in
+> metadata for clips the detector returned without a title.
 >
-> **Provider default: `zai`** (endpoint Anthropic-compatible
-> `api.z.ai/api/anthropic/v1/messages`, model `glm-4.7`) — key diisi via
-> `ZAI_API_KEY` (nama var yang sama dengan `.env` pipeline utama) atau slot
-> generik `LLM_API_KEY`. Ganti provider via `LLM_API_PROVIDER` (`vibede`
-> sedang tidak resolve; `clipoxy` untuk proxy lokal tanpa key).
+> **Default provider: `zai`** (Anthropic-compatible endpoint
+> `api.z.ai/api/anthropic/v1/messages`, model `glm-4.7`) — the key comes from
+> `ZAI_API_KEY` (the same variable name as the main pipeline's `.env`) or the generic
+> `LLM_API_KEY` slot. Switch provider via `LLM_API_PROVIDER` (`vibede` is currently not
+> resolving; `clipoxy` is for a local, keyless proxy).
 >
-> Prompt seleksi juga menyematkan **campaign guardrails**
-> (`CAMPAIGN_CLIP_RULES`, default: rules campaign Suara Berkelas — no
-> diagnosis, no overclaim, no narasi ekstrem, no serangan kelompok, no
-> drama; utamakan nada hangat/reflektif). Override via env untuk campaign
-> lain; kosongkan untuk menonaktifkan.
+> The selection prompt also embeds **campaign guardrails**
+> (`CAMPAIGN_CLIP_RULES`, default: the Suara Berkelas campaign rules — no diagnosis,
+> no overclaim, no extreme narratives, no attacks on groups, no drama; prefer a
+> warm/reflective tone). Override it through the env var for another campaign; set it
+> empty to disable.
 
-Build dan jalankan server:
+Build and start the server:
 
 ```bash
 cd ~/nara-vps/docker
@@ -140,93 +139,94 @@ docker compose build
 docker compose up -d nara-vps
 ```
 
-Verifikasi:
+Verify:
 
 ```bash
 curl http://127.0.0.1:5000/api/health
 # -> {"app_mode":"vps","torch_free":true,"version":"1.0.0"}
 ```
 
-**Topologi akses (penting):** server berjalan dengan `network_mode: host` dan bind
-`127.0.0.1:5000` langsung di loopback host. Ini disengaja — same-origin guard hanya
-meloloskan request yang `remote_addr`-nya loopback asli; jika memakai publish port
-(`-p 127.0.0.1:5000:5000`), trafik ter-NAT lewat userland-proxy Docker sehingga server
-melihat client sebagai `172.17.0.1` dan setiap POST browser akan 403.
+**Access topology (important):** the server runs with `network_mode: host` and binds
+`127.0.0.1:5000` directly on the host's loopback. This is deliberate — the same-origin
+guard only lets through requests whose `remote_addr` is genuine loopback; with a
+published port (`-p 127.0.0.1:5000:5000`) traffic is NATed through Docker's userland
+proxy, the server sees the client as `172.17.0.1`, and every browser POST gets a 403.
 
-Akses browser **hanya** via SSH tunnel:
+Browser access is **only** through an SSH tunnel:
 
 ```bash
 ssh -L 5000:127.0.0.1:5000 user@vps
-# lalu buka http://127.0.0.1:5000 di browser lokal
+# then open http://127.0.0.1:5000 in your local browser
 ```
 
-Semua POST yang lewat tunnel tiba di server sebagai `127.0.0.1` (loopback asli) sehingga
-lolos guard; sumber non-lokal otomatis 403 (`Forbidden origin`).
+Every POST arriving through the tunnel reaches the server as `127.0.0.1` (genuine
+loopback) and passes the guard; non-local sources get a 403 (`Forbidden origin`).
 
 ---
 
-## 3. Cookie yt-dlp
+## 3. yt-dlp cookies
 
-Satu file cookies di host dipakai oleh **dua leg** sekaligus (keduanya read-only):
+One cookies file on the host is used by **two legs** at once (both read-only):
 
-| Mount di `docker-compose.yml` | Tujuan di container | Dipakai oleh |
+| Mount in `docker-compose.yml` | Destination in the container | Used by |
 |---|---|---|
-| `../cookies/cookies.txt:/app/cookies.txt:ro` | `/app/cookies.txt` | Leg download — `core/downloader.py` membaca `config.COOKIES_FILE` |
-| `../cookies:/app/cookies:ro` (mount direktori) | `/app/cookies/` — file efektif yang dibaca: `/app/cookies/cookies.txt` | Leg transkrip — `transcript/provider.py` membaca `YTDLP_COOKIEFILE` |
+| `../cookies/cookies.txt:/app/cookies.txt:ro` | `/app/cookies.txt` | Download leg — `core/downloader.py` reads `config.COOKIES_FILE` |
+| `../cookies:/app/cookies:ro` (directory mount) | `/app/cookies/` — the effective file read: `/app/cookies/cookies.txt` | Transcript leg — `transcript/provider.py` reads `YTDLP_COOKIEFILE` |
 
-**FOOTGUN — buat file kosong SEBELUM `up` pertama:**
+**FOOTGUN — create the empty file BEFORE the first `up`:**
 
 ```bash
 mkdir -p ~/nara-vps/cookies
 touch ~/nara-vps/cookies/cookies.txt
-# folder token OAuth (dashboard + agent) — buat SEKARANG sebagai user,
-# bukan dibiarkan Docker buat otomatis sebagai root saat `up` pertama:
+# OAuth token folder (dashboard + agent) — create it NOW as your user,
+# rather than letting Docker create it as root on the first `up`:
 mkdir -p ~/nara-vps/agent-data/tokens
 ```
 
-Cek kepemilikan folder token: `ls -ld ~/nara-vps/agent-data/tokens` harus milik
-user anda; kalau `root` (terlanjur dibuat `docker compose up`), perbaiki:
-`sudo chown -R $USER ~/nara-vps/agent-data` — kalau tidak, `scp` client secret
-atau penulisan token dari dashboard akan gagal permission denied.
+Check the token folder's ownership: `ls -ld ~/nara-vps/agent-data/tokens` must be owned
+by your user; if it is `root` (Docker already created it during `docker compose up`), fix
+it: `sudo chown -R $USER ~/nara-vps/agent-data` — otherwise `scp`-ing the client secret,
+or the dashboard writing a token, fails with permission denied.
 
-Docker membuat **DIREKTORI** pada bind source yang tidak ada. Kalau `cookies.txt`
-dibiarkan tidak ada saat `up` pertama, Docker menciptakan direktori `cookies/cookies.txt`
-di host, mount-nya "berhasil", dan pipeline berperilaku salah secara diam-diam
-(yt-dlp gagal membaca cookies).
+Docker creates a **DIRECTORY** at a bind source that does not exist. If `cookies.txt` is
+missing on the first `up`, Docker creates a `cookies/cookies.txt` directory on the host,
+the mount "succeeds", and the pipeline misbehaves silently (yt-dlp cannot read the
+cookies).
 
-**Mengekspor cookies** dari browser yang sudah login YouTube, di PC lokal:
+**Exporting cookies** from a browser that is signed in to YouTube, on the local PC:
 
 ```bash
 yt-dlp --cookies-from-browser firefox --cookies cookies.txt "https://www.youtube.com"
 ```
 
-(ganti `firefox` dengan `chrome`/`edge`/`brave`; tutup browser tersebut dulu jika
-database-nya terkunci — atau pakai ekstensi browser "Get cookies.txt LOCALLY").
-Format harus Netscape. Upload ke VPS:
+(replace `firefox` with `chrome`/`edge`/`brave`; close that browser first if its database
+is locked — or use the "Get cookies.txt LOCALLY" browser extension). The format must be
+Netscape. Upload it to the VPS:
 
 ```bash
 scp cookies.txt user@vps:~/nara-vps/cookies/cookies.txt
 ```
 
-**Perpanjangan (cookies kedaluwarsa):** tanda di log `docker logs nara-vps` adalah
-error auth/sign-in dari yt-dlp pada leg download atau transkrip. Solusi:
+**Renewal (expired cookies):** the tell-tale sign in `docker logs nara-vps` is auth /
+sign-in errors from yt-dlp on the download or transcript leg. Fix:
 
-1. Ekspor ulang cookies dari browser (langkah di atas).
-2. Ganti isi file di VPS: `cat cookies.txt > ~/nara-vps/cookies/cookies.txt`.
-3. Restart kedua service bersamaan: `docker compose restart`
-   (restart `nara-vps` saja membuat agent tertinggal di network namespace mati — lihat bagian 6).
+1. Re-export the cookies from the browser (step above).
+2. Replace the file's contents on the VPS: `cat cookies.txt > ~/nara-vps/cookies/cookies.txt`.
+3. Restart both services together: `docker compose restart`
+   (restarting `nara-vps` alone strands the agent in a dead network namespace — see section 6).
 
 ---
 
-## 4. Agent auto-upload (profile `auto`)
+## 4. Auto-upload agent (profile `auto`)
 
-Service `agent` (container `nara-agent`) adalah pekerja auto-upload yang opt-in
-(`profiles: ["auto"]`) dan berbagi network namespace server — request-nya berasal dari
-`127.0.0.1` sehingga `NARA_BASE_URL=http://127.0.0.1:5000` dan same-origin guard lolos.
+The `agent` service (container `nara-agent`) is an opt-in auto-upload worker
+(`profiles: ["auto"]`) that shares the server's network namespace — its requests originate
+from `127.0.0.1`, so `NARA_BASE_URL=http://127.0.0.1:5000` works and the same-origin guard
+passes.
 
-### 4.1 Konfigurasi channel
+### 4.1 Channel configuration
 
-Di VPS:
+On the VPS:
 
 ```bash
 cd ~/nara-vps/agent/config
@@ -235,79 +235,80 @@ cp channels.example.json channels.json
 
 Edit `channels.json`:
 
-- `sources[].source_channel_id` — ID channel sumber (`UC...`) yang dipantau.
-- `routes[]` — pemetaan `source_channel_id` → `upload_profile_id`
-  (routing channel sumber ke profil upload tujuan).
+- `sources[].source_channel_id` — the source channel ID (`UC...`) to watch.
+- `routes[]` — the mapping `source_channel_id` → `upload_profile_id`
+  (routing a source channel to a target upload profile).
 - `policy` — `timezone` (default `Asia/Jakarta`), `max_daily_uploads` (default 3),
   `max_clips_per_source`, `privacy_status` (`private`).
 
-Loader (`agent/src/settings.py`) mencari `channels.local.json` → `channels.json` →
-`channels.example.json` — yang pertama ditemukan yang dipakai.
+The loader (`agent/src/settings.py`) looks for `channels.local.json` → `channels.json` →
+`channels.example.json` — the first one found is used.
 
-### 4.2 OAuth bootstrap di PC LOKAL (bukan di VPS)
+### 4.2 OAuth bootstrap on the LOCAL PC (not on the VPS)
 
-> **Cara lebih mudah: dashboard** (bagian 5) — login YouTube langsung dari browser
-> lewat SSH tunnel, tanpa install dependensi agent di PC. Paste-flow-nya dijelaskan
-> di §5.3. Jalur manual di bawah tetap berlaku sebagai fallback.
+> **Easier route: the dashboard** (section 5) — sign in to YouTube straight from your
+> browser through the SSH tunnel, without installing the agent's dependencies on your PC.
+> The paste-flow is described in §5.3. The manual path below still works as a fallback.
 
-Flow OAuth membuka browser lokal, jadi lakukan ini di PC:
+The OAuth flow opens a local browser, so do this on your PC:
 
 ```bash
-# 0. Dari root repo, masuk folder vps/
+# 0. From the repo root, enter the vps/ folder
 cd vps
 
-# 1. Install dependensi agent
+# 1. Install the agent's dependencies
 pip install -r agent/requirements.txt
 
-# 2. Siapkan config + client secret
-cd agent/config && cp channels.example.json channels.json  # samakan dengan di VPS
+# 2. Prepare the config + client secret
+cd agent/config && cp channels.example.json channels.json  # keep it identical to the one on the VPS
 cd ..
 mkdir -p tokens
-# unduh OAuth client (tipe Desktop) dari Google Cloud Console,
-# simpan sebagai tokens/client_secret_main.json
-# (nama file mengikuti client_secret_file pada profil di channels.json)
+# download the OAuth client (Desktop type) from Google Cloud Console,
+# save it as tokens/client_secret_main.json
+# (the file name follows client_secret_file in the profile in channels.json)
 
-# 3. Flow OAuth — browser terbuka, token tersimpan otomatis
+# 3. OAuth flow — a browser opens, the token is saved automatically
 python run_profile_whoami.py --upload-profile-id main-upload
 ```
 
-`--upload-profile-id` harus sama dengan `profile_id` di `channels.json` (contoh di atas
-memakai `main-upload` dari `channels.example.json`). Script melakukan flow browser dan
-menulis token ke `agent/tokens/token_<profile_id>.json` → dengan contoh ini:
-`token_main-upload.json`. Output whoami menampilkan channel yang terautentikasi.
+`--upload-profile-id` must match the `profile_id` in `channels.json` (the example above
+uses `main-upload` from `channels.example.json`). The script runs the browser flow and
+writes the token to `agent/tokens/token_<profile_id>.json` → with this example:
+`token_main-upload.json`. The whoami output shows the authenticated channel.
 
-### 4.3 Salin token ke VPS
+### 4.3 Copy the token to the VPS
 
-Folder `agent-data/tokens/` di host di-bind ke
-`/app/automation/nara-youtube-agent/tokens` di dalam container. Masih dari folder
-`vps/` di PC lokal (cwd yang sama dengan §4.2):
+The host folder `agent-data/tokens/` is bind-mounted to
+`/app/automation/nara-youtube-agent/tokens` inside the container. Still from the `vps/`
+folder on the local PC (same cwd as §4.2):
 
 ```bash
 scp agent/tokens/token_main-upload.json agent/tokens/client_secret_main.json \
     user@vps:~/nara-vps/agent-data/tokens/
 ```
 
-Tidak perlu rebuild — folder ini bind mount, bukan bagian image.
+No rebuild needed — this folder is a bind mount, not part of the image.
 
-### 4.4 Jalankan agent
+### 4.4 Run the agent
 
 ```bash
 cd ~/nara-vps/docker
 docker compose --profile auto up -d
 ```
 
-Review hasil = **YouTube Studio**. Upload selalu `privacy_status: private`, jadi clip
-muncul sebagai **draft private** di channel tujuan — tinjau manual sebelum dipublikasi.
+Results are reviewed in **YouTube Studio**. Uploads are always `privacy_status: private`,
+so clips appear as **private drafts** on the target channel — review them manually before
+publishing.
 
-**Tuning** (di `~/nara-vps/.env`, lalu recreate container):
+**Tuning** (in `~/nara-vps/.env`, then recreate the container):
 
-- `MAX_DAILY_UPLOADS` — batas upload per hari per profil (default 3; override env di
-  atas nilai policy `channels.json`).
-- `AGENT_INTERVAL_SECONDS` — jeda loop agent antar siklus (default 3600; bila tidak
-  valid, entrypoint jatuh ke sleep 60 detik).
+- `MAX_DAILY_UPLOADS` — upload cap per day per profile (default 3; the env override wins
+  over the `channels.json` policy value).
+- `AGENT_INTERVAL_SECONDS` — the agent's loop delay between cycles (default 3600; if the
+  value is invalid, the entrypoint falls back to a 60-second sleep).
 
-**Bootstrap run pertama:** siklus pertama hanya menginisialisasi checkpoint (tidak
-backfill video lama). Untuk memproses unggahan historis secara manual:
+**First-run bootstrap:** the first cycle only initializes the checkpoint (it does not
+backfill old videos). To process historical uploads manually:
 
 ```bash
 docker exec nara-agent python /app/automation/nara-youtube-agent/run_once.py --backfill-on-first-run
@@ -317,75 +318,76 @@ docker exec nara-agent python /app/automation/nara-youtube-agent/run_once.py --b
 
 ## 5. Dashboard
 
-Server menyertakan dashboard satu file (`dashboard.html`, tanpa dependensi eksternal)
-untuk memantau pipeline, mengelola cookies, dan login YouTube OAuth langsung dari
-browser.
+The server ships a single-file dashboard (`dashboard.html`, no external dependencies) for
+monitoring the pipeline, managing cookies, and signing in to YouTube through OAuth straight
+from the browser.
 
-### 5.1 Akses
+### 5.1 Access
 
-Model kepercayaan sama dengan API: server bind loopback + same-origin guard di semua
-POST dashboard (tanpa password tambahan — SSH adalah trust boundary). Buka lewat
-SSH tunnel yang sama:
+The trust model is the same as the API: loopback-bound server + same-origin guard on every
+dashboard POST (no extra password — SSH is the trust boundary). Open it through the same
+SSH tunnel:
 
 ```bash
 ssh -L 5000:127.0.0.1:5000 user@vps
-# lalu buka http://127.0.0.1:5000/dashboard di browser lokal
+# then open http://127.0.0.1:5000/dashboard in your local browser
 ```
 
-Dashboard membaca state agent lewat mount baru `../agent-data:/app/agent-data`
-(lihat `docker/docker-compose.yml`) — folder host yang sama yang dipakai agent, jadi
-upload log/token yang ditulis server langsung terlihat agent tanpa restart.
+The dashboard reads the agent's state through the `../agent-data:/app/agent-data` mount
+(see `docker/docker-compose.yml`) — the same host folder the agent uses, so an upload
+log/token written by the server is visible to the agent immediately, without a restart.
 
-**Isi panel:**
+**Panels:**
 
-| Panel | Isi |
+| Panel | Contents |
 |---|---|
-| **Jobs** | Job aktif (state + progress bar + pesan; job FAILED menampilkan **alasan gagal**-nya) dan tabel riwayat job selesai (judul, tanggal, jumlah clip, durasi proses). |
-| **Uploads** | Upload hari ini vs batas harian (default 3), 5 upload terakhir (judul → link YouTube), jumlah manifest menunggu di spool. |
-| **Access** | Status cookies per path (ada/ukuran/umur; deteksi footgun direktori) + form upload; status token OAuth per profil + login paste-flow. |
-| **System** | Disk (bebas/total), ukuran folder downloads/temp/output, sanity config (`LLM_API_KEY`, mode transkrip, clip scoring). |
+| **Jobs** | Active jobs (state + progress bar + message; a FAILED job shows its **failure reason**) and a history table of finished jobs (title, date, clip count, processing time). |
+| **Uploads** | Today's uploads vs the daily cap (default 3), the 5 most recent uploads (title → YouTube link), number of manifests waiting in the spool. |
+| **Access** | Cookie status per path (present/size/age; directory-footgun detection) + upload form; OAuth token status per profile + paste-flow login. |
+| **System** | Disk (free/total), size of the downloads/temp/output folders, config sanity (`LLM_API_KEY`, transcript mode, clip scoring). |
 
-### 5.2 Upload cookies dari dashboard
+### 5.2 Uploading cookies from the dashboard
 
-Alternatif `scp` manual di bagian 3: ekspor `cookies.txt` dari browser yang login
-YouTube (`yt-dlp --cookies-from-browser <browser>` atau ekstensi "Get cookies.txt
-LOCALLY", format Netscape), lalu di panel **Access** pilih file → **Upload
-cookies.txt**. File tervalidasi (header Netscape / baris 7 kolom tab), ditulis atomik
-ke file yang dibaca kedua leg, dan panel langsung menampilkan ukuran/umur terbaru.
-Setelah upload, jalankan `docker compose restart` agar leg download memakai cookies
-baru (leg transkrip otomatis — membaca file yang sama).
+An alternative to the manual `scp` in section 3: export `cookies.txt` from a browser that
+is signed in to YouTube (`yt-dlp --cookies-from-browser <browser>` or the "Get cookies.txt
+LOCALLY" extension, Netscape format), then in the **Access** panel choose the file →
+**Upload cookies.txt**. The file is validated (Netscape header / 7 tab-separated columns
+per line), written atomically to the file both legs read, and the panel immediately shows
+the new size/age. After uploading, run `docker compose restart` so the download leg uses
+the new cookies (the transcript leg picks them up automatically — it reads the same file).
 
-Kalau upload ditolak **409** berarti path target ternyata DIREKTORI (footgun Docker —
-bagian 3): jalankan perintah perbaikan yang ditampilkan di pesan
-(`rm -rf cookies/cookies.txt && touch cookies/cookies.txt` di host), lalu coba lagi.
+If the upload is rejected with **409**, the target path is a DIRECTORY (the Docker footgun
+from section 3): run the repair command shown in the message
+(`rm -rf cookies/cookies.txt && touch cookies/cookies.txt` on the host), then try again.
 
-### 5.3 Login YouTube (OAuth paste-flow)
+### 5.3 YouTube login (OAuth paste-flow)
 
-Satu-satunya flow OAuth yang jalan tanpa browser di VPS: redirect loopback gagal
-connect **by design**, URL-nya yang di-paste.
+The only OAuth flow that works without a browser on the VPS: the loopback redirect fails
+to connect **by design** — it is the URL that gets pasted.
 
-1. **Siapkan client secret** di `~/nara-vps/agent-data/tokens/` — unduh OAuth client
-   (tipe **Desktop app**, YouTube Data API v3) dari Google Cloud Console, simpan
-   sebagai `client_secret_main.json` (nama mengikuti `client_secret_file` pada profil
-   di `channels.json`, bagian 4.1). Folder ini bind mount yang sama dengan yang
-   dibaca agent.
-2. Di dashboard, panel **Access** → pilih profil (dropdown terisi dari
-   `channels.json`) → **Login YouTube** — tab baru membuka halaman login Google.
-3. Pilih akun/channel tujuan → setuju. Browser lalu redirect ke `localhost:1` dan
-   **GAGAL connect — itu wajar**; copy URL lengkap dari address bar.
-4. Paste URL ke textarea di dashboard → **Selesaikan**. Nama channel muncul =
-   token tersimpan di `agent-data/tokens/token_<profile_id>.json` dan **langsung
-   dipakai agent tanpa restart** (uploader memuat token saat dibutuhkan).
-5. Kalau yang muncul catatan "token tersimpan, tapi verifikasi channel gagal":
-   token sudah aman — cek konektivitas VPS ke `googleapis.com`, lalu refresh
-   halaman; panel Access akan menampilkan channel terikat setelah token valid.
+1. **Prepare the client secret** in `~/nara-vps/agent-data/tokens/` — download an OAuth
+   client (**Desktop app** type, YouTube Data API v3) from Google Cloud Console and save
+   it as `client_secret_main.json` (the name follows `client_secret_file` in the profile
+   in `channels.json`, section 4.1). This folder is the same bind mount the agent reads.
+2. In the dashboard, panel **Access** → pick a profile (the dropdown is filled from
+   `channels.json`) → **Login YouTube** — a new tab opens the Google login page.
+3. Choose the target account/channel → consent. The browser then redirects to
+   `localhost:1` and **FAILS to connect — that is expected**; copy the full URL from the
+   address bar.
+4. Paste the URL into the textarea in the dashboard → **Selesaikan** ("Finish"). The
+   channel name appearing means the token is saved to
+   `agent-data/tokens/token_<profile_id>.json` and **the agent picks it up immediately,
+   without a restart** (the uploader loads the token when it needs it).
+5. If you instead see a note like "token saved, but channel verification failed": the
+   token is safe — check the VPS's connectivity to `googleapis.com`, then refresh the
+   page; the Access panel shows the bound channel once the token is valid.
 
 ---
 
-## 6. Operasional
+## 6. Operations
 
-**Update versi** — copy ulang folder `vps/` (perintah di bagian 2, termasuk varian
-Windows), lalu rebuild:
+**Upgrading** — copy the `vps/` folder again (commands in section 2, including the
+Windows variants), then rebuild:
 
 ```bash
 rsync -av vps/ user@vps:~/nara-vps/
@@ -394,62 +396,62 @@ docker compose build
 docker compose up -d
 ```
 
-> **Restart KEDUA service bersamaan.** `agent` berbagi network namespace server
-> (`network_mode: "service:nara-vps"`). Me-restart `nara-vps` saja membuat agent
-> tertinggal di netns yang sudah mati sampai restart berikutnya. `docker compose up -d`
-> me-recreate kedua service yang image-nya berubah; bila ragu, pakai
+> **Restart BOTH services together.** `agent` shares the server's network namespace
+> (`network_mode: "service:nara-vps"`). Restarting `nara-vps` alone strands the agent in
+> a netns that is already dead until the next restart. `docker compose up -d` recreates
+> both services whose image changed; when in doubt, use
 > `docker compose up -d --force-recreate`.
 
-**Log:**
+**Logs:**
 
 ```bash
 docker logs -f nara-vps    # server (pipeline + API)
-docker logs -f nara-agent  # agent (siklus download/upload)
+docker logs -f nara-agent  # agent (download/upload cycles)
 ```
 
-**Cache model HuggingFace** persist di `models/hf/` (bind ke `/root/.cache/huggingface`).
-Fallback faster-whisper pertama kali mengunduh ±460 MB — bersiap mengalami satu stage
-`TRANSCRIBING` yang lama sekali pada job pertama tanpa subtitle. Setelah itu model
-ter-cache dan tidak diunduh lagi.
+**HuggingFace model cache** persists in `models/hf/` (bound to `/root/.cache/huggingface`).
+The first faster-whisper fallback downloads ≈460 MB — expect one very long `TRANSCRIBING`
+stage on the first job without subtitles. After that the model is cached and not
+downloaded again.
 
-**Kebersihan disk (retensi otomatis)** — satu job 1 jam menghasilkan ±1,7 GB di
-`temp/` (source + intermediates) dan ±160 MB di `output/` (clip final). Tanpa
-pembersihan, disk 60–80 GB penuh dalam 2–3 minggu. Gunakan script `retention.py`
-(di root `vps/`, stdlib-only):
+**Disk hygiene (automatic retention)** — one 1-hour job leaves ≈1.7 GB in `temp/` (source
++ intermediates) and ≈160 MB in `output/` (final clips). Without cleanup, a 60–80 GB disk
+fills up in 2–3 weeks. Use the `retention.py` script (at the root of `vps/`, stdlib-only):
 
 ```bash
-# dry-run dulu (default) — lihat apa yang akan dihapus:
+# dry-run first (the default) — see what would be deleted:
 python3 retention.py
-# hapus beneran: temp > 7 hari, output > 30 hari
+# delete for real: temp > 7 days, output > 30 days
 python3 retention.py --apply
 ```
 
-Pasang cron harian jam off-peak:
+Install a daily off-peak cron job:
 
 ```cron
 0 4 * * * cd /home/user/nara-vps && python3 retention.py --apply >> logs/retention.log 2>&1
 ```
 
-> **Retensi `output/` HARUS lebih panjang dari window upload agent.** Clip yang
-> belum ke-upload menunggu di `output/` sampai kuota harian tersedia (realistis
-> maksimal ~5 hari untuk 13 clip @ 3 upload/hari). Default 30 hari memberi
-> margin 6x — jangan diperpendek melewati window, clip yang belum naik akan
-> hilang. `temp/` 7 hari aman: setelah job COMPLETED isinya tidak dibaca lagi.
-> Script hanya menyentuh folder job berdasarkan umur (mtime); file liar di
-> luar folder job tidak disentuh.
+> **`output/` retention MUST be longer than the agent's upload window.** Clips that have
+> not been uploaded yet wait in `output/` until the daily quota allows (realistically at
+> most ~5 days for 13 clips at 3 uploads/day). The default of 30 days gives a 6x margin —
+> do not shorten it below the window, or clips that have not gone up yet are lost. 7 days
+> for `temp/` is safe: nothing reads its contents once the job is COMPLETED. The script
+> only touches job folders by age (mtime); stray files outside job folders are left alone.
 
 ---
 
-## 7. Keamanan
+## 7. Security
 
-- **Loopback-only bind** — server bind `127.0.0.1:5000` di netns host; tidak ada port
-  yang dipublish ke luar. Ufw cukup membuka SSH saja.
-- **Same-origin guard pada semua POST** — `main_pipeline.py` memasang
-  `_require_same_origin()` pada setiap route POST (`/api/download-video`, `/api/batch/*`,
-  `/api/reframe/*`); hanya sumber loopback dengan Origin/Referer lokal yang lolos,
-  sisanya 403 `Forbidden origin`. Agent lolos karena berasal dari loopback netns yang sama.
-- **SSH tunnel adalah jalur akses tepercaya** — satu-satunya cara browser mencapai UI.
-- **Jangan pernah commit `.env`, cookies, atau token OAuth.** `.env` tidak ikut ke dalam
-  image (ada di `.dockerignore`); cookies dan `agent-data/tokens/` hanya bind mount runtime.
-- **Rotasi secret** — ganti `LLM_API_KEY` (atau pasang token baru) di `~/nara-vps/.env`
-  lalu `docker compose up -d --force-recreate` agar env_file dimuat ulang ke container.
+- **Loopback-only bind** — the server binds `127.0.0.1:5000` in the host netns; no port is
+  published outward. Opening only SSH in ufw is enough.
+- **Same-origin guard on every POST** — `main_pipeline.py` installs `_require_same_origin()`
+  on every POST route (`/api/download-video`, `/api/batch/*`, `/api/reframe/*`); only
+  loopback sources with a local Origin/Referer pass, everything else gets a 403
+  `Forbidden origin`. The agent passes because it originates from the same loopback netns.
+- **The SSH tunnel is the trusted access path** — the only way a browser reaches the UI.
+- **Never commit `.env`, cookies, or OAuth tokens.** `.env` stays out of the image (it is
+  in `.dockerignore`); cookies and `agent-data/tokens/` are runtime bind mounts only. The
+  repository `.gitignore` covers all of them — keep it that way.
+- **Secret rotation** — change `LLM_API_KEY` (or install a new token) in `~/nara-vps/.env`,
+  then `docker compose up -d --force-recreate` so the env_file is reloaded into the
+  container.

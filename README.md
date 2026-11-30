@@ -79,7 +79,7 @@ Open `http://127.0.0.1:5000`. Details: [`docs/QUICKSTART.md`](docs/QUICKSTART.md
 
 Proven on a real source: a 1-hour podcast episode produced 17 captioned
 shorts in one run — download → transcript → LLM selection → reframing →
-captioning (`vps/TESTING.md`, "Bukti run nyata"). The Docker image builds
+captioning (`vps/TESTING.md`, "Live-run evidence"). The Docker image builds
 from a fresh clone (verified 2026-11-30); auto-upload is opt-in and was not
 part of that run.
 
