@@ -18,7 +18,7 @@ flowchart TB
         subgraph gpu["GPU full mode (root)"]
             G1["Flask web app\n(main.py via app_full.py)"]
             G2["core/ services\n(download, extract, compose, captions)"]
-            G3["full/ GPU services\n(Whisper, YOLO face, pyannote, lip-sync)"]
+            G3["full/ GPU services\n(Whisper, YOLO face,\nlip-sync speaker matching)"]
             G4["uploader/ YouTube draft upload"]
             G1 --> G2 --> G3
             G2 --> G4
@@ -76,8 +76,8 @@ Local Flask web app for operator-driven jobs. Launch: `python app_full.py`
   and extraction, composition, caption generation (CapCut-style,
   word-by-word highlight), reframing, history scanning.
 - `full/` — GPU-only services: Whisper (medium; Indonesian-optimized),
-  YOLO face detection for speaker-aware centering, pyannote speaker
-  diarization (HOST/GUEST), active-speaker + lip-sync validation.
+  YOLO face detection, speaker-to-face mapping and active-speaker/lip-sync
+  validation driving speaker-aware centering.
 - `main.py` — Flask REST API + UI routes; same-origin guarded POST endpoints.
 - `uploader/` — vendored YouTube upload client (OAuth, state, dedupe) backing
   the web UI's draft-upload and history-upload features.

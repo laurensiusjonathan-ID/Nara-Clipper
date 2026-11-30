@@ -18,7 +18,7 @@ and iterative quality hardening driven by real failures.
 The VPS pipeline is self-contained — `vps/` deploys standalone and imports
 nothing from the repository root. The GPU mode is the original, more
 compute-heavy variant and doubles as an engineering showcase (Whisper, YOLO
-face detection, pyannote speaker diarization).
+face detection, lip-sync-based speaker centering).
 
 ## Quick Start
 
@@ -52,7 +52,7 @@ Open `http://127.0.0.1:5000`. Details: [`docs/QUICKSTART.md`](docs/QUICKSTART.md
   FFmpeg and fonts are installed inside the image. A `ZAI_API_KEY` (or other
   configured LLM provider key) is required for AI clip selection and metadata.
 - **GPU full mode**: Python 3.11.x, FFmpeg in PATH, NVIDIA GPU recommended
-  (Whisper / YOLO / pyannote run on CUDA).
+  (Whisper / YOLO run on CUDA).
 
 ## Configuration
 

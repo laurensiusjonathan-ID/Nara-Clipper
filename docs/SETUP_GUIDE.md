@@ -25,7 +25,7 @@ Complete guide to installing and using the Video Clipper from zero to ready to u
 - **RAM:** 8GB minimum (16GB recommended for large videos)
 - **Storage:** 10GB free space minimum
   - 500 MB for the application
-  - 3 GB for AI models (Whisper, YOLO, Pyannote)
+  - 3 GB for AI models (Whisper, YOLO)
   - 3 GB for PyTorch + CUDA
   - 3.5 GB for working space
 - **Processor:** Intel i5 or equivalent
@@ -38,7 +38,7 @@ Complete guide to installing and using the Video Clipper from zero to ready to u
 - **NVIDIA GPU** with CUDA support (RTX 3060 or better)
   - 5-10x faster transcription (Whisper)
   - 10x faster face detection (YOLO)
-  - 5x faster speaker detection (Pyannote)
+  - Faster speaker-aware centering (lip-sync validation)
 
 ---
 
@@ -49,7 +49,6 @@ Before starting, make sure you can install the following software:
 - [ ] Python 3.11 or newer
 - [ ] FFmpeg
 - [ ] Git (optional, for cloning the repository)
-- [ ] HuggingFace account (free)
 - [ ] Admin/sudo access on the computer
 
 ---
@@ -226,14 +225,13 @@ Downloading torch-2.2.0+cu118... (2.7 GB)
 Downloading torchaudio-2.2.0+cu118...
 Downloading torchvision-0.17.0+cu118...
 ...
-Successfully installed pyannote.audio-3.3.2 ...
+Successfully installed torch-2.2.0+cu118 lightning-2.1.4 ...
 ```
 
 **Step 5.3: Verify the Installation**
 ```bash
 python -c "import torch; print('PyTorch:', torch.__version__)"
 python -c "print('CUDA:', __import__('torch').cuda.is_available())"
-python -c "from pyannote.audio import Pipeline; print('Pyannote OK!')"
 python -c "import whisper; print('Whisper OK!')"
 python -c "from ultralytics import YOLO; print('YOLO OK!')"
 ```
@@ -242,10 +240,10 @@ python -c "from ultralytics import YOLO; print('YOLO OK!')"
 ```
 PyTorch: 2.2.0+cu118
 CUDA: True
-Pyannote OK!
 Whisper OK!
 YOLO OK!
 ```
+(CUDA shows False on machines without an NVIDIA GPU — the app still runs, just slower.)
 
 **If you see errors:**
 - `pip: command not found` → Reinstall Python and check "Add to PATH"
@@ -254,57 +252,12 @@ YOLO OK!
 
 ---
 
-### **STEP 6: Set Up the HuggingFace Token (for Speaker Detection)**
+### **STEP 6: Done — no account or token needed**
 
-Speaker detection uses the Pyannote models from HuggingFace.
-
-**6.1: Create a HuggingFace Account**
-1. Open: https://huggingface.co/join
-2. Sign up (free)
-3. Verify your email
-
-**6.2: Get an Access Token**
-1. Log in to HuggingFace
-2. Click profile → Settings
-3. Access Tokens: https://huggingface.co/settings/tokens
-4. Click "New token"
-   - Name: `video-clipper`
-   - Type: Read
-5. Copy the token (example: `<your_huggingface_token>`)
-
-**6.3: Accept the Pyannote Model License**
-1. Open: https://huggingface.co/pyannote/speaker-diarization-3.0
-2. Click "Agree and access repository"
-3. Fill in the form and submit
-
-**6.4: Set the Token in the Environment**
-
-**Option A: Create a .env file (Recommended)**
-```bash
-# Copy the template
-copy .env.example .env
-
-# Edit the .env file (use Notepad or any text editor)
-# Fill in the token:
-HUGGINGFACE_TOKEN=<your_huggingface_token>
-```
-
-**Option B: Set an Environment Variable**
-
-Windows (CMD):
-```bash
-set HUGGINGFACE_TOKEN=<your_huggingface_token>
-```
-
-Windows (PowerShell):
-```bash
-$env:HUGGINGFACE_TOKEN="<your_huggingface_token>"
-```
-
-macOS/Linux:
-```bash
-export HUGGINGFACE_TOKEN=<your_huggingface_token>
-```
+Everything runs locally: Whisper, YOLO face detection and the speaker-aware
+centering all work without any API account. The only external API the app can
+call is your configured LLM provider (for AI clip selection), whose key goes in
+`.env` — see the Configuration section of the README.
 
 ---
 
@@ -322,19 +275,17 @@ MAX_CLIP_DURATION = 120  # Maximum clip length (seconds)
 # Whisper model
 WHISPER_MODEL = "medium"  # Options: tiny, base, small, medium, large
 # tiny = fastest, lowest accuracy
-# base = balanced
+# medium = default fallback (per-language overrides below)
 # large = slowest, highest accuracy
 
-# Language (per-language overrides live in config.py)
-WHISPER_LANGUAGE = "id"  # Indonesian
+# Language (per-language model overrides live in config.py)
+WHISPER_LANGUAGE = "id"  # Indonesian default
 
 # Reframing (multi-format output)
 REFRAMING_ENABLED = True  # Set False to disable 9:16 conversion
 TARGET_FORMATS = ["9:16", "4:5", "1:1"]  # Output formats
-
-# Speaker detection
-SPEAKER_DETECTION_ENABLED = True  # Set False to disable
-MAX_SPEAKERS = 2  # Max speakers to detect
+FACE_CENTERING = True  # Smart centering with outlier filtering
+SPEAKER_AWARE_CENTERING = True  # Follow the active speaker (lip-sync based)
 ```
 
 **For quick testing:**
@@ -390,19 +341,15 @@ http://127.0.0.1:5000
 
 ### **STEP 4: First-Time Model Downloads**
 
-**IMPORTANT:** The first time you process a video, the AI models auto-download (~2 GB total):
+**IMPORTANT:** The first time you process a video, the AI models auto-download (~1.5 GB total):
 
 1. **Whisper model** (1.4 GB) - downloads automatically when transcribing
-2. **Pyannote model** (600 MB) - downloads automatically during speaker detection
-3. **YOLOv8 model** (6.9 MB) - downloads automatically during face detection
+2. **YOLOv8 model** (6.9 MB) - downloads automatically during face detection
 
 **Progress appears in the terminal:**
 ```
 Downloading Whisper model 'base'...
 100%|██████████| 1.42G/1.42G [05:30<00:00, ...]
-
-Downloading Pyannote model...
-100%|██████████| 600M/600M [02:15<00:00, ...]
 ```
 
 **⚠️ One-time download only; afterwards the models are cached locally.**
@@ -493,66 +440,6 @@ pip install -r requirements.txt
 
 ---
 
-### **Problem: "HuggingFace token not set"**
-
-**Solution:**
-```bash
-# Create a .env file
-copy .env.example .env
-
-# Edit .env and add:
-HUGGINGFACE_TOKEN=your_token_here
-```
-
-Or disable speaker detection:
-```python
-# Edit config.py
-SPEAKER_DETECTION_ENABLED = False
-```
-
----
-
-### **Problem: "AudioDecoder is not defined" or "Speaker detection failed"**
-
-**Cause:** Incompatible pyannote/torchaudio versions, or torchcodec installed.
-
-**Solution - Fresh Install (Recommended):**
-```bash
-# 1. Delete the old venv and recreate it
-rmdir /s /q venv
-python -m venv venv
-venv\Scripts\activate
-
-# 2. Upgrade pip
-python.exe -m pip install --upgrade pip
-
-# 3. Install with requirements.txt
-pip install -r requirements.txt
-
-# 4. Verify
-python -c "from pyannote.audio import Pipeline; print('Pyannote OK!')"
-```
-
-**Solution - Quick Fix (if you don't want a fresh install):**
-```bash
-# 1. Uninstall the problematic packages
-pip uninstall torchcodec pyannote.audio pyannote.core -y
-
-# 2. Install compatible versions
-pip install torch==2.2.0 torchaudio==2.2.0 --index-url https://download.pytorch.org/whl/cu118
-pip install pyannote.audio==3.3.2
-
-# 3. Verify
-python -c "from pyannote.audio import Pipeline; print('Pyannote OK!')"
-```
-
-**Explanation:**
-- `pyannote.audio 3.3.2` requires `torchaudio >= 2.2.0`
-- `pyannote.audio 3.0.0` uses the deprecated `set_audio_backend()` - AVOID
-- `torchcodec` causes Windows compatibility issues - DO NOT INSTALL
-
----
-
 ### **Problem: "Out of memory" during processing**
 
 **Solution 1: Use a smaller Whisper model**
@@ -581,27 +468,6 @@ WHISPER_MODEL = "tiny"  # Faster, uses less RAM
 - Use videos where the speaker is clearly visible
 - Good lighting
 - The speaker is not too far from the camera
-
----
-
-### **Problem: "Speaker detection error"**
-
-**Solution 1: Check the HuggingFace token**
-```bash
-# Verify the token in the .env file
-cat .env  # Linux/macOS
-type .env  # Windows
-```
-
-**Solution 2: Accept the model license**
-- Visit: https://huggingface.co/pyannote/speaker-diarization-3.0
-- Click "Agree and access repository"
-
-**Solution 3: Disable speaker detection**
-```python
-# Edit config.py
-SPEAKER_DETECTION_ENABLED = False
-```
 
 ---
 
@@ -752,10 +618,6 @@ Print this and check items one by one:
 - [ ] Virtual environment created (`python -m venv venv`)
 - [ ] Virtual environment activated (prompt shows `(venv)`)
 - [ ] Requirements installed (`pip install -r requirements.txt`)
-- [ ] HuggingFace account created
-- [ ] HuggingFace token obtained
-- [ ] Pyannote model license accepted
-- [ ] Token set in `.env` file
 - [ ] Application started (`python app_full.py`)
 - [ ] Browser opened to `http://localhost:5000`
 - [ ] First video processed successfully

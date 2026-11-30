@@ -17,7 +17,7 @@ It ships as two runnable modes from one repository (see
   2-core / 4 GB VPS. Monitors source channels, processes new uploads, and
   auto-uploads drafts to the target channel.
 - **GPU full mode** (root) — local Flask web app for operator-driven jobs with
-  heavier AI (Whisper, YOLO face detection, pyannote diarization) and
+  heavier AI (Whisper, YOLO face detection, lip-sync speaker matching) and
   multi-format output.
 
 ## Proven Results
@@ -36,7 +36,7 @@ It ships as two runnable modes from one repository (see
 | Transcription | YouTube subtitles first; faster-whisper `small` int8 fallback (CPU) | Whisper `medium` (CUDA) |
 | Clip selection | LLM (zai default, env-driven key) + sentence-boundary snapping | LLM ranking + scoring services |
 | Reframing | MediaPipe face sampling, hybrid crop/fill per shot → 1080x1920 | YOLO face detection, speaker-aware centering |
-| Speaker analysis | — | pyannote diarization (HOST/GUEST), lip-sync validation |
+| Speaker analysis | — | speaker→face mapping + lip-sync validation (no external diarization model) |
 | Captions | libass burned-in captions | CapCut-style word-highlight captions |
 | Serving | Flask API + single-file dashboard (Docker) | Flask web app (`app_full.py`) |
 | Upload | Auto-upload agent → private drafts (opt-in profile) | `uploader/` client, draft upload from UI |

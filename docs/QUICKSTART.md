@@ -38,25 +38,7 @@ pip install -r requirements.txt
 
 ---
 
-### 3. Setup HuggingFace Token (Optional - for Speaker Detection)
-
-**Get a token:** https://huggingface.co/settings/tokens
-
-**Accept the model licenses (required for speaker detection):**
-1. https://huggingface.co/pyannote/speaker-diarization-3.0
-2. https://huggingface.co/pyannote/segmentation-3.0
-3. https://huggingface.co/pyannote/speaker-diarization-community-1
-
-**Create .env:**
-```bash
-copy .env.example .env
-# Edit .env and fill in:
-HUGGINGFACE_TOKEN=<your_huggingface_token>
-```
-
----
-
-### 4. (Optional) Add Face Detection Model
+### 3. (Optional) Add Face Detection Model
 
 **Download YOLOv12n-face.pt** and save it to:
 ```
@@ -69,7 +51,7 @@ nara-clipper/models/yolov12n-face.pt
 
 ---
 
-### 5. Run
+### 4. Run
 ```bash
 python app_full.py
 ```
@@ -84,7 +66,7 @@ Browser opens at: http://localhost:5000
 2. **Wait 20-25 min** (30-min video, CPU) or **8-10 min** (GPU)
 3. **Download clips** in 9:16, 4:5, 1:1 formats
 
-**First run:** models download automatically (~250MB). Once only.
+**First run:** models download automatically (~1.5 GB: Whisper + YOLO). Once only.
 
 ---
 
@@ -108,7 +90,6 @@ TARGET_FORMATS = ["9:16", "4:5", "1:1"]  # Multi-format output
 | `NumPy build error` | Use Python 3.11 (NOT 3.14!) |
 | `ffmpeg: command not found` | Install FFmpeg |
 | `ModuleNotFoundError` | `pip install -r requirements.txt` |
-| `HuggingFace 403 error` | Accept ALL 3 model licenses above |
 | `Out of memory` | Use `WHISPER_MODEL = "tiny"` |
 
 ---
@@ -151,7 +132,6 @@ Downloaded from the UI, clips are stored in `temp/<job_id>/`
 - [ ] `ffmpeg -version` → works
 - [ ] `venv\Scripts\activate` → (venv) appears
 - [ ] `pip list` → flask, whisper, ultralytics installed
-- [ ] `.env` file → token set (optional)
 - [ ] `python app_full.py` → server starts
 - [ ] Browser → http://localhost:5000 opens
 - [ ] Upload a test video → clips generated with AUDIO
@@ -166,16 +146,16 @@ Edit `config.py`:
 # Transcription quality (higher = slower but more accurate)
 WHISPER_MODEL = "medium"   # Default fallback; per-language overrides in config.py
 # Options: tiny, base, small, medium, large
+WHISPER_LANGUAGE = "id"    # Indonesian default; auto-detect available
 
 # Clip length preferences
 MIN_CLIP_DURATION = 15    # Minimum seconds
 MAX_CLIP_DURATION = 120   # Maximum seconds
 
-# Face centering (requires YOLOv12n-face.pt in models/)
-FACE_CENTERING = True     # Smart centering with outlier filtering
-
-# Speaker detection (requires HuggingFace setup)
-SPEAKER_DETECTION_ENABLED = True
+# Reframing / centering
+FACE_CENTERING = True          # Smart centering with outlier filtering
+SPEAKER_AWARE_CENTERING = True # Follow the active speaker (lip-sync based)
+REFRAMING_ENABLED = True       # Set False to skip 9:16 conversion
 ```
 
 ---
