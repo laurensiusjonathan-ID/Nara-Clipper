@@ -231,3 +231,28 @@ dihapus, transkrip log lokal untracked):
   YouTube. Native salvage sudah menutup failure case-nya; kandidat
   improvement = jadikan disk-first default di `transcript/youtube_subs`
   (menghindari network call, bukan menutup bug).
+
+### Verifikasi fresh clone (2026-11-30)
+
+Standar bukti sebelum publish: bukti harus datang dari clone bersih, bukan dari
+mesin yang menulis kode. Hasil terakhir:
+
+- `git clone` ke folder di luar repo, **tanpa `.env`** — root `tests/` 9/9,
+  `vps/tests/` 192/192 (juga 192/192 dengan key dummy di env).
+- `docker build -f docker/Dockerfile .` dari clone itu **sukses** — protobuf
+  ter-resolve ke 3.20.3, sesuai deklarasi mediapipe 0.10.9 dan image
+  terakhir yang pernah jalan.
+- Di dalam image: 192/192 test (layout repo disediakan lewat symlink karena
+  Dockerfile merelokasi `agent/`), face sampler mendeteksi wajah identik
+  dengan baseline mesin dev (40/40 frame uji), client YouTube tersusun
+  tanpa network (`videos().insert` + `MediaFileUpload`, tanpa `execute`).
+- Container nyala dari entrypoint bawaan; `/api/health` merespons
+  `{"app_mode":"vps","torch_free":true,"version":"1.0.0"}` dalam ±6 detik,
+  `/dashboard` 200.
+
+Audit ini menemukan dan memperbaiki tiga cacat yang tak terlihat di mesin dev:
+pin protobuf yang membuat setiap build bersih gagal sejak 2026-10-05
+(tertutup cache layer), shebang CRLF di setiap checkout Windows, dan 3 test
+yang hanya lolos karena key asli ada di lingkungan. Yang belum tercakup di
+sini: upload nyata ke YouTube (butuh token + network) dan pemrosesan satu job
+utuh di dalam container — keduanya tetap lewat prosedur E2E di VPS di atas.
