@@ -1,9 +1,9 @@
 # ⚡ Video Clipper - Quick Start (TL;DR)
 
-> Panduan ini untuk **GPU full mode** (web app lokal). Untuk pipeline VPS
-> torch-free (flagship, Docker), lihat [`vps/README.md`](../vps/README.md).
+> This guide covers the **GPU full mode** (local web app). For the torch-free
+> VPS pipeline (flagship, Docker), see [`vps/README.md`](../vps/README.md).
 
-Untuk yang sudah familiar dengan Python/dev tools. Butuh detail? Lihat [SETUP_GUIDE.md](SETUP_GUIDE.md)
+For those already familiar with Python/dev tools. Need details? See [SETUP_GUIDE.md](SETUP_GUIDE.md)
 
 ---
 
@@ -11,21 +11,21 @@ Untuk yang sudah familiar dengan Python/dev tools. Butuh detail? Lihat [SETUP_GU
 
 ### 1. Prerequisites
 ```bash
-# Check yang sudah installed
+# Check what is already installed
 python --version  # Need 3.11+ (NOT 3.14!)
 ffmpeg -version   # Need any version
 ```
 
-**Belum punya?**
+**Don't have them yet?**
 - **Python 3.11.9**: https://www.python.org/downloads/release/python-3119/
   - ⚠️ **IMPORTANT:** Use Python 3.11, NOT 3.14 (NumPy compatibility issues)
-- **FFmpeg**: `choco install ffmpeg` (Windows) atau `brew install ffmpeg` (macOS)
+- **FFmpeg**: `choco install ffmpeg` (Windows) or `brew install ffmpeg` (macOS)
 
 ---
 
 ### 2. Install Dependencies
 ```bash
-cd "path/to/Nara Clipper"
+cd "path/to/nara-clipper"
 
 # Create & activate venv
 python -m venv venv
@@ -40,9 +40,9 @@ pip install -r requirements.txt
 
 ### 3. Setup HuggingFace Token (Optional - for Speaker Detection)
 
-**Get token:** https://huggingface.co/settings/tokens
+**Get a token:** https://huggingface.co/settings/tokens
 
-**Accept model licenses (required for speaker detection):**
+**Accept the model licenses (required for speaker detection):**
 1. https://huggingface.co/pyannote/speaker-diarization-3.0
 2. https://huggingface.co/pyannote/segmentation-3.0
 3. https://huggingface.co/pyannote/speaker-diarization-community-1
@@ -50,7 +50,7 @@ pip install -r requirements.txt
 **Create .env:**
 ```bash
 copy .env.example .env
-# Edit .env, isi:
+# Edit .env and fill in:
 HUGGINGFACE_TOKEN=<your_huggingface_token>
 ```
 
@@ -58,14 +58,14 @@ HUGGINGFACE_TOKEN=<your_huggingface_token>
 
 ### 4. (Optional) Add Face Detection Model
 
-**Download YOLOv12n-face.pt** dan simpan ke:
+**Download YOLOv12n-face.pt** and save it to:
 ```
-Nara Clipper/models/yolov12n-face.pt
+nara-clipper/models/yolov12n-face.pt
 ```
 
 **Source:** https://github.com/akanametov/yolov12-face
 
-**If skipped:** App will auto-fallback ke YOLOv8n (still works for faces)
+**If skipped:** the app falls back to YOLOv8n automatically (still works for faces)
 
 ---
 
@@ -74,24 +74,24 @@ Nara Clipper/models/yolov12n-face.pt
 python app_full.py
 ```
 
-Browser auto-open: http://localhost:5000
+Browser opens at: http://localhost:5000
 
 ---
 
 ## 🎯 First Use
 
-1. **Upload video** (MP4, MOV, dll.) atau **paste URL** (YouTube, Spotify)
-2. **Wait 20-25 min** (30-min video, CPU) atau **8-10 min** (GPU)
-3. **Download clips** dalam format 9:16, 4:5, 1:1
+1. **Upload a video** (MP4, MOV, etc.) or **paste a URL** (YouTube, Spotify)
+2. **Wait 20-25 min** (30-min video, CPU) or **8-10 min** (GPU)
+3. **Download clips** in 9:16, 4:5, 1:1 formats
 
-**First run:** Models download otomatis (~250MB). Sekali saja.
+**First run:** models download automatically (~250MB). Once only.
 
 ---
 
-## ⚡ Optimized Settings (Already Configured)
+## ⚡ Current Defaults (see config.py)
 
 ```python
-# config.py - Current defaults (see config.py for the live values)
+# config.py - current values (see config.py for the live values)
 WHISPER_MODEL = "medium"           # Default fallback: tiny..large (per-language overrides in config)
 FACE_CENTERING = True             # Smart outlier filtering
 SPEAKER_AWARE_CENTERING = True     # Requires GPU full mode
@@ -116,7 +116,7 @@ TARGET_FORMATS = ["9:16", "4:5", "1:1"]  # Multi-format output
 ## 📁 Output Location
 
 ```
-Nara Clipper/
+nara-clipper/
 └── temp/
     └── <job_id>/
         ├── transcript.json        ← Whisper transcription
@@ -129,7 +129,7 @@ Nara Clipper/
         └── clip_001_1x1.mp4       ← Square
 ```
 
-Download dari UI, clips disimpan di `temp/<job_id>/`
+Downloaded from the UI, clips are stored in `temp/<job_id>/`
 
 ---
 
@@ -141,7 +141,7 @@ Download dari UI, clips disimpan di `temp/<job_id>/`
 | 30 min | 20-25 min | 8-10 min |
 | 60 min | 40-50 min | 15-20 min |
 
-**Smart Algorithm:** Generates 15-25 clips (30-60s each) for 30-min video
+**Smart Algorithm:** Generates 15-25 clips (30-60s each) for a 30-min video
 
 ---
 
@@ -154,7 +154,7 @@ Download dari UI, clips disimpan di `temp/<job_id>/`
 - [ ] `.env` file → token set (optional)
 - [ ] `python app_full.py` → server starts
 - [ ] Browser → http://localhost:5000 opens
-- [ ] Upload test video → clips generated with AUDIO
+- [ ] Upload a test video → clips generated with AUDIO
 
 ---
 
@@ -191,6 +191,6 @@ SPEAKER_DETECTION_ENABLED = True
 
 ---
 
-**Need help?** Read full guide: [SETUP_GUIDE.md](SETUP_GUIDE.md)
+**Need help?** Read the full guide: [SETUP_GUIDE.md](SETUP_GUIDE.md)
 
-Generated by project maintainers.
+Maintained by the project maintainers.
