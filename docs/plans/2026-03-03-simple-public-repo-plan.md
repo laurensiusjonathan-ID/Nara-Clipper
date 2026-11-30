@@ -2,16 +2,16 @@
 
 **Date:** 2026-03-03
 **Status:** Planning
-**Goal:** Jadikan repo public-ready dengan flow sederhana: setup minimal lalu run.
+**Goal:** Make the repo public-ready with a simple flow: minimal setup, then run.
 
 ---
 
 ## 1) Objective
 
-- Hilangkan kompleksitas diarization (Pyannote + HuggingFace token + max_speakers).
-- Pertahankan behavior flow saat ini dalam mode diarization-off (lip-sync / face-cluster fallback).
-- Kurangi setting user seminimal mungkin.
-- Bersihkan repo untuk publik (tanpa launcher akun-specific, tanpa file internal sensitif).
+- Remove the diarization complexity (Pyannote + HuggingFace token + max_speakers).
+- Keep the current behavior flow in diarization-off mode (lip-sync / face-cluster fallback).
+- Reduce user settings as much as possible.
+- Clean the repo for public release (no account-specific launchers, no sensitive internal files).
 
 ---
 
@@ -19,203 +19,203 @@
 
 ### In Scope
 
-1. Remove diarization runtime path completely.
+1. Remove the diarization runtime path completely.
 2. Remove diarization settings from config/UI/env/docs.
-3. Keep existing full pipeline behavior in non-diarization mode.
-4. Remove account-specific `.bat` launchers (automation dijalankan via command).
-5. Update README jadi step-by-step yang jelas (core + automation).
-6. Final public hygiene pass (secret-safe, docs clean, file selection commit aman).
+3. Keep the existing full pipeline behavior in non-diarization mode.
+4. Remove account-specific `.bat` launchers (automation runs via commands).
+5. Rewrite the README as clear step-by-step instructions (core + automation).
+6. A final public hygiene pass (secret-safe, docs clean, safe file selection for commit).
 
 ### Out of Scope
 
-- Re-architecture besar di luar simplifikasi diarization.
-- Perubahan algoritma clip scoring/AI detection.
-- Feature baru automation di luar hardening docs/config.
+- Major re-architecture beyond the diarization simplification.
+- Changes to clip scoring / AI detection algorithms.
+- New automation features beyond docs/config hardening.
 
 ---
 
 ## 3) Current State Summary
 
-- Flow non-diarization sudah ada dan dipakai:
-  - `core/pipeline_helpers.py` skip diarization saat disabled.
-  - `main.py` sudah punya lip-sync fallback + face cluster fallback.
-- Dependency diarization masih menempel:
+- The non-diarization flow already exists and is used:
+  - `core/pipeline_helpers.py` skips diarization when disabled.
+  - `main.py` already has a lip-sync fallback + face cluster fallback.
+- Diarization dependencies are still attached:
   - `full/speaker_detector.py`
   - `config.py` (`HUGGINGFACE_TOKEN`, `DIARIZATION_*`, `max_speakers`)
-  - `core/settings_manager.py` key & env mapping.
-- Launcher automation masih ada naming akun/channel-specific.
-- Beberapa file internal/sensitif masih perlu tetap untracked.
+  - `core/settings_manager.py` keys & env mapping.
+- The automation launchers still carry account/channel-specific naming.
+- Several internal/sensitive files still need to stay untracked.
 
 ---
 
 ## 4) Desired End State
 
-1. User setup minimal:
-   - isi `.env` hanya variabel yang benar-benar dipakai.
-   - jalankan app via command.
-2. Tidak ada diarization:
-   - tidak ada `HUGGINGFACE_TOKEN`, `max_speakers`, `SpeakerDetector`.
-3. Tidak ada launcher akun-specific di repo.
-4. README step-by-step command-only, mudah diikuti user baru.
-5. Repo aman dipublish (tanpa secret/internal leakage).
+1. Minimal user setup:
+   - fill `.env` with only the variables actually used.
+   - run the app via commands.
+2. No diarization:
+   - no `HUGGINGFACE_TOKEN`, `max_speakers`, `SpeakerDetector`.
+3. No account-specific launchers in the repo.
+4. A command-only, step-by-step README that is easy for new users to follow.
+5. A repo safe to publish (no secret/internal leakage).
 
 ---
 
 ## 5) Execution Plan (Phased)
 
-### Phase A - Runtime freeze ke non-diarization (safe first)
+### Phase A - Freeze the runtime to non-diarization (safe first)
 
-Tujuan: pastikan pipeline tetap jalan tanpa diarization sebelum cleanup besar.
+Goal: make sure the pipeline still runs without diarization before the big cleanup.
 
 Actions:
 
-1. Paksa analysis stage selalu menghasilkan:
+1. Force the analysis stage to always produce:
    - `speaker_data = {"skipped": true, "segments": [], "use_lip_sync": true}`
-2. Hilangkan call runtime ke `detect_speakers(...)`.
-3. Pastikan shape `speaker_data` tetap kompatibel downstream.
+2. Remove the runtime calls to `detect_speakers(...)`.
+3. Make sure the `speaker_data` shape stays compatible downstream.
 
-Risiko:
+Risks:
 
-- Reprocess flow bisa break kalau expect field tertentu.
+- The reprocess flow could break if it expects specific fields.
 
-Validasi:
+Validation:
 
-- import smoke app
-- 1 job end-to-end
+- app import smoke test
+- 1 end-to-end job
 - 1 reprocess run
 
-### Phase B - Remove diarization module wiring
+### Phase B - Remove the diarization module wiring
 
 Actions:
 
-1. Hapus inisialisasi/pemakaian `SpeakerDetector` dari runtime.
-2. Remove `full/speaker_detector.py` jika benar-benar no reference.
-3. Rapikan export/import di `full/__init__.py`, `main.py`, helpers.
+1. Remove `SpeakerDetector` initialization/usage from the runtime.
+2. Remove `full/speaker_detector.py` once it truly has no references.
+3. Clean up exports/imports in `full/__init__.py`, `main.py`, helpers.
 
-Validasi:
+Validation:
 
-- grep no runtime import `speaker_detector`
-- app boot + process 1 video
+- grep shows no runtime import of `speaker_detector`
+- app boots + processes 1 video
 
-### Phase C - Simplify config & settings surface
+### Phase C - Simplify the config & settings surface
 
 Actions:
 
-1. Hapus setting terkait diarization:
+1. Remove the diarization-related settings:
    - `HUGGINGFACE_TOKEN`
    - `max_speakers`
    - `SPEAKER_DETECTION_ENABLED`
    - `SKIP_DIARIZATION_FOR_2_SPEAKERS`
    - `DIARIZATION_*`
-2. Hapus field tersebut dari settings manager/UI/settings API binding.
-3. `.env.example` dibersihkan dari HF token.
+2. Remove those fields from the settings manager/UI/settings API binding.
+3. Clean the HF token out of `.env.example`.
 
-Validasi:
+Validation:
 
-- settings page tetap normal
-- save/load settings tidak error
-- no missing key warnings
+- the settings page still works
+- saving/loading settings raises no errors
+- no missing-key warnings
 
 ### Phase D - Dependencies cleanup
 
 Actions:
 
-1. Remove pyannote-related dependency dari requirements.
-2. Pastikan dependency lain yang masih dipakai tetap aman.
+1. Remove the pyannote-related dependencies from requirements.
+2. Make sure the other dependencies still in use are safe.
 
-Validasi:
+Validation:
 
-- clean install di venv baru
-- app start sukses
+- clean install in a fresh venv
+- the app starts successfully
 
 ### Phase E - Launcher & docs simplification (public UX)
 
 Actions:
 
-1. Hapus seluruh automation launcher `.bat` dari repo.
-2. README utama jadi command-only step-by-step:
-   - setup env
-   - run core app
-   - run automation download/upload via command
+1. Remove all automation `.bat` launchers from the repo.
+2. The main README becomes a command-only step-by-step:
+   - set up the env
+   - run the core app
+   - run automation download/upload via commands
 3. `automation/nara-youtube-agent/README.md`:
-   - generic placeholder (`<profile_id>`, `<source_label>`)
-   - no akun/channel naming.
+   - generic placeholders (`<profile_id>`, `<source_label>`)
+   - no account/channel naming.
 
-Validasi:
+Validation:
 
-- semua command di README bisa dieksekusi manual
-- tidak ada referensi launcher lama di docs
+- every command in the README can be executed manually
+- no references to the old launchers remain in docs
 
-### Phase F - Public hardening final
+### Phase F - Final public hardening
 
 Actions:
 
-1. Pastikan file internal tetap untracked:
+1. Make sure internal files stay untracked:
    - `PROVIDER_CONFIG_SUMMARY.md`
    - `Z.AI_INTEGRATION.md`
    - `API_FORMAT_COMPARISON.md`
-   - `test_llm_endpoints.py` (kalau berisi hardcoded key)
-2. Review `.gitignore` dan automation ignore rules.
-3. Secret scan + final tracked files review.
+   - `test_llm_endpoints.py` (if it contains hardcoded keys)
+2. Review `.gitignore` and the automation ignore rules.
+3. Secret scan + final tracked-files review.
 
-Validasi:
+Validation:
 
-- `git status` clean
-- no obvious secret pattern in tracked files
+- clean `git status`
+- no obvious secret patterns in tracked files
 - final smoke run done
 
 ---
 
 ## 6) Verification Checklist (Must Pass)
 
-1. `start.bat` (atau command run utama) boot sukses.
-2. Upload file/video URL -> 1 job complete.
-3. Output artifacts terbentuk:
+1. `start.bat` (or the main run command) boots successfully.
+2. Upload a file/video URL -> 1 job completes.
+3. Output artifacts are produced:
    - `final_clips.json`
    - `captions.md`
    - `summary.json`
-4. Reprocess path jalan minimal 1 clip.
-5. Automation command-only run:
+4. The reprocess path runs on at least 1 clip.
+5. Command-only automation runs:
    - `run_once.py --download-only ...`
    - `run_upload_only.py ...`
-6. Tidak ada dependency/call diarization tersisa.
-7. README command steps valid.
+6. No diarization dependency/call remains.
+7. The README command steps are valid.
 
 ---
 
 ## 7) Commit Strategy (Safe Rollback)
 
-1. **Commit 1**: runtime non-diarization freeze + speaker module detachment.
+1. **Commit 1**: non-diarization runtime freeze + speaker module detachment.
 2. **Commit 2**: config/settings/env cleanup.
 3. **Commit 3**: dependency cleanup.
 4. **Commit 4**: launcher removal + README/docs rewrite.
 5. **Commit 5**: final public hardening (ignore/secrets/doc polish).
 
-Catatan: setiap commit harus lolos smoke test minimal sebelum lanjut.
+Note: every commit must pass a minimal smoke test before moving on.
 
 ---
 
 ## 8) Rollback Strategy
 
-- Jika `start.bat` atau pipeline gagal:
-  1. stop di phase berjalan
-  2. rollback ke commit phase sebelumnya
-  3. patch fix kecil
-  4. rerun smoke
-- Jangan lanjut phase berikutnya sebelum current phase valid.
+- If `start.bat` or the pipeline fails:
+  1. stop at the current phase
+  2. roll back to the previous phase's commit
+  3. apply a small fix
+  4. rerun the smoke test
+- Do not move to the next phase before the current one is valid.
 
 ---
 
 ## 9) Public Release Gate (Go/No-Go)
 
-Go jika:
+Go if:
 
-- Semua checklist verification pass.
-- Tidak ada file internal/sensitif yang akan ter-publish.
-- Docs onboarding cukup untuk user baru tanpa launcher.
+- Every verification checklist item passes.
+- No internal/sensitive files will be published.
+- The onboarding docs are enough for a new user without the launchers.
 
-No-Go jika:
+No-Go if:
 
-- Reprocess atau output pipeline regress.
-- Masih ada secret/internal leak risk.
-- README steps belum bisa diikuti end-to-end.
+- The reprocess or output pipeline regresses.
+- Any secret/internal leak risk remains.
+- The README steps cannot be followed end-to-end.

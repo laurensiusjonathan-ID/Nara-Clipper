@@ -2,32 +2,32 @@
 
 **Date:** 2026-03-03  
 **Status:** Planning  
-**Goal:** Tambah tombol upload di halaman History (single + bulk), buka modal review, lalu kirim ke pipeline automation existing dengan schedule datetime per video.
+**Goal:** Add an upload action to the History page (single + bulk), open a review modal, then submit to the existing automation pipeline with a schedule datetime per video.
 
 ---
 
 ## 1) Context
 
-Saat ini halaman history hanya punya aksi open folder.
+Currently the history page only has an open-folder action.
 
-- UI history: `templates/history.html`
-- API history: `GET /api/history`, `GET /api/history/<job_id>` di `main.py`
-- Pipeline upload existing: `automation/nara-youtube-agent/src/runner.py` dan `automation/nara-youtube-agent/src/youtube_uploader.py`
+- History UI: `templates/history.html`
+- History API: `GET /api/history`, `GET /api/history/<job_id>` in `main.py`
+- Existing upload pipeline: `automation/nara-youtube-agent/src/runner.py` and `automation/nara-youtube-agent/src/youtube_uploader.py`
 
-Target perubahan: menambah alur upload dari History tanpa bikin uploader baru (reuse pipeline logic sebanyak mungkin).
+Target change: add an upload flow from History without building a new uploader (reuse as much of the pipeline logic as possible).
 
 ---
 
 ## 2) Decisions Locked
 
-1. Pendekatan: **A (Thin UI -> trigger pipeline existing)**.
-2. Mode upload: **single + bulk**.
+1. Approach: **A (thin UI -> trigger the existing pipeline)**.
+2. Upload mode: **single + bulk**.
 3. Submit mode: **loop per item**.
-4. Eligibility: **hanya item status `completed`**.
-5. Metadata default: **prefill dari JSON/artifact existing**.
+4. Eligibility: **only items with status `completed`**.
+5. Default metadata: **prefilled from the existing JSON/artifacts**.
 6. Schedule: **datetime per video**.
-7. Timezone: **timezone akun/profile dari config**.
-8. Upload profile: **fixed otomatis dari route/config** (tidak diubah user di modal).
+7. Timezone: **the account/profile timezone from config**.
+8. Upload profile: **fixed automatically from route/config** (not edited by the user in the modal).
 
 ---
 
@@ -35,19 +35,19 @@ Target perubahan: menambah alur upload dari History tanpa bikin uploader baru (r
 
 ### In Scope
 
-1. Tambah tombol `Upload` per item di History.
-2. Tambah mode bulk upload dari selection checkbox.
-3. Modal review untuk edit metadata + set `publish_at` per video.
-4. Endpoint backend prepare + submit upload dari history.
-5. Adapter tipis ke pipeline upload existing.
-6. Validasi + error handling partial success.
+1. Add an `Upload` button per item in History.
+2. Add a bulk-upload mode from the selection checkboxes.
+3. A review modal for editing metadata + setting `publish_at` per video.
+4. Backend prepare + submit endpoints for history uploads.
+5. A thin adapter to the existing upload pipeline.
+6. Validation + error handling with partial success.
 7. Test plan (unit + integration + manual smoke).
 
 ### Out of Scope
 
-1. Menambah platform baru di luar pipeline saat ini.
-2. Membangun sistem queue/worker baru.
-3. Refactor besar arsitektur automation.
+1. Adding new platforms beyond the current pipeline.
+2. Building a new queue/worker system.
+3. A major refactor of the automation architecture.
 
 ---
 
@@ -55,47 +55,47 @@ Target perubahan: menambah alur upload dari History tanpa bikin uploader baru (r
 
 ### 4.1 History List
 
-Tambahan pada card History:
+Additions to the History card:
 
-1. Checkbox select (hanya aktif untuk `completed`).
-2. Tombol `Upload` per card.
-3. Tombol existing `Open Folder` tetap ada.
+1. Selection checkbox (only active for `completed`).
+2. An `Upload` button per card.
+3. The existing `Open Folder` button stays.
 
 Behavior:
 
-- Klik body card tetap membuka folder (behavior lama dipertahankan).
-- Item non-completed tampil disabled untuk upload/selection dengan tooltip alasan.
+- Clicking the card body still opens the folder (the old behavior is preserved).
+- Non-completed items render disabled for upload/selection with a tooltip explaining why.
 
 ### 4.2 Bulk Action Bar
 
-Di atas list:
+Above the list:
 
 1. Counter: `Selected N`.
-2. Tombol `Bulk Upload`.
-3. Tombol `Clear`.
+2. `Bulk Upload` button.
+3. `Clear` button.
 
 State:
 
-- `Bulk Upload` disabled saat `N=0`.
+- `Bulk Upload` disabled when `N=0`.
 
 ### 4.3 Upload Review Modal
 
-Isi modal:
+Modal contents:
 
-1. Daftar item video terpilih.
-2. Field editable per item:
+1. The list of selected video items.
+2. Editable fields per item:
    - `title`
    - `description`
    - `hashtags`
-   - `publish_at` (datetime local per profile timezone)
-3. Badge timezone read-only (diambil dari profile akun).
+   - `publish_at` (local datetime in the profile timezone)
+3. A read-only timezone badge (taken from the account profile).
 
 Footer:
 
 1. `Cancel`
 2. `Submit Upload`
 
-Submit result ditampilkan per item:
+The submit result is displayed per item:
 
 - `scheduled` / `failed` / `skipped (dedupe)`
 
@@ -122,13 +122,13 @@ Input:
 
 Responsibilities:
 
-1. Resolve job + clip dari data history.
-2. Filter hanya clip eligible (`completed` + file exists).
-3. Prefill metadata default dari artifact existing.
-4. Resolve upload profile dari config route.
-5. Return draft items siap render modal.
+1. Resolve the job + clip from history data.
+2. Filter only eligible clips (`completed` + file exists).
+3. Prefill default metadata from existing artifacts.
+4. Resolve the upload profile from the config route.
+5. Return draft items ready to render the modal.
 
-Output (contoh):
+Output (example):
 
 ```json
 {
@@ -169,13 +169,13 @@ Input:
 
 Responsibilities:
 
-1. Loop per item (single engine untuk single/bulk).
-2. Validate field + schedule.
-3. Convert `publish_at` local profile timezone -> UTC payload.
-4. Trigger adapter ke pipeline existing.
-5. Return result per item (partial success allowed).
+1. Loop per item (a single engine for single/bulk).
+2. Validate the fields + schedule.
+3. Convert `publish_at` from the profile's local timezone -> UTC payload.
+4. Trigger the adapter to the existing pipeline.
+5. Return a result per item (partial success allowed).
 
-Output (contoh):
+Output (example):
 
 ```json
 {
@@ -201,43 +201,43 @@ Output (contoh):
 
 ## 6) Integration Strategy (Approach A)
 
-Gunakan service adapter baru di app layer untuk reuse logic pipeline existing.
+Use a new service adapter in the app layer to reuse the existing pipeline logic.
 
-Target reuse:
+Reuse targets:
 
 1. Dedupe logic.
 2. Upload profile resolution.
 3. Daily quota / upload state.
 4. Upload log format.
 
-Tambahan yang diperlukan:
+Additional requirements:
 
-1. Dukungan `publish_at` pada jalur upload agar bisa schedule.
-2. Mapping metadata override dari modal ke payload upload.
+1. `publish_at` support in the upload path so scheduling works.
+2. Mapping metadata overrides from the modal onto the upload payload.
 
-Catatan teknis:
+Technical notes:
 
-- Jangan bangun uploader direct baru di endpoint Flask.
-- Endpoint hanya orchestration + validation, bukan source of truth logic upload.
+- Do not build a new direct uploader in the Flask endpoints.
+- The endpoints are orchestration + validation only, not the source of truth for upload logic.
 
 ---
 
 ## 7) Validation and Error Handling
 
-Per item, lakukan validasi berikut:
+Per item, perform the following validations:
 
-1. Job/clip ditemukan.
-2. Status eligible (`completed`).
-3. File video ada dan readable.
+1. Job/clip found.
+2. Eligible status (`completed`).
+3. The video file exists and is readable.
 4. `title` <= 100, `description` <= 5000.
-5. `publish_at` valid datetime.
-6. `publish_at` tidak di masa lalu terhadap timezone profile.
+5. `publish_at` is a valid datetime.
+6. `publish_at` is not in the past relative to the profile timezone.
 
 Error handling:
 
-1. Gagal satu item tidak membatalkan item lain.
-2. Return reason eksplisit per item.
-3. UI bisa `Retry failed` tanpa mengulang item sukses.
+1. One item failing does not cancel the other items.
+2. Return an explicit reason per item.
+3. The UI can `Retry failed` without resubmitting successful items.
 
 ---
 
@@ -245,58 +245,58 @@ Error handling:
 
 ### Phase 1 - Backend Prepare Layer
 
-1. Tambah helper resolver untuk history item -> upload candidate.
+1. Add a resolver helper: history item -> upload candidate.
 2. Implement `POST /api/history/upload/prepare`.
-3. Uji case single, bulk, item non-eligible.
+3. Test the single, bulk and non-eligible item cases.
 
 Deliverable:
 
-- API prepare stabil untuk modal prefill.
+- A stable prepare API for the modal prefill.
 
 ### Phase 2 - Backend Submit Layer
 
-1. Implement `POST /api/history/upload/submit` loop per item.
-2. Tambah validator schedule + timezone conversion.
-3. Integrasi adapter ke pipeline existing.
-4. Return result per item.
+1. Implement `POST /api/history/upload/submit` looping per item.
+2. Add the schedule validator + timezone conversion.
+3. Wire the adapter into the existing pipeline.
+4. Return a result per item.
 
 Deliverable:
 
-- API submit dengan partial success.
+- A submit API with partial success.
 
 ### Phase 3 - History UI Changes
 
 1. Update `history.html`:
-   - checkbox per item
-   - tombol upload per item
-   - bulk action bar
-2. Tambah modal review upload.
-3. Add client-side state management untuk selection + draft items.
-4. Integrasi `prepare` dan `submit`.
+   - a checkbox per item
+   - an upload button per item
+   - the bulk action bar
+2. Add the upload review modal.
+3. Add client-side state management for selection + draft items.
+4. Wire up `prepare` and `submit`.
 
 Deliverable:
 
-- UX single + bulk upload end-to-end.
+- The single + bulk upload UX end-to-end.
 
-### Phase 4 - Schedule Support in Upload Path
+### Phase 4 - Schedule Support in the Upload Path
 
-1. Tambah dukungan `publish_at` di jalur upload existing.
-2. Pastikan timezone profile dipakai konsisten.
-3. Simpan info schedule ke upload log/state bila relevan.
+1. Add `publish_at` support to the existing upload path.
+2. Make sure the profile timezone is used consistently.
+3. Store schedule info in the upload log/state where relevant.
 
 Deliverable:
 
-- Upload terjadwal per video berjalan dari history modal.
+- Scheduled uploads per video working from the history modal.
 
 ### Phase 5 - Verification and Hardening
 
-1. Unit/integration tests untuk validator dan endpoint.
-2. Manual E2E smoke test single + bulk.
-3. Cek error states dan retry flow.
+1. Unit/integration tests for the validators and endpoints.
+2. Manual E2E smoke tests for single + bulk.
+3. Check the error states and the retry flow.
 
 Deliverable:
 
-- Fitur siap dipakai dan stabil.
+- A stable, usable feature.
 
 ---
 
@@ -304,48 +304,48 @@ Deliverable:
 
 ### API Tests
 
-1. Prepare single item completed -> eligible true.
-2. Prepare item non-completed -> eligible false.
-3. Submit single valid -> scheduled.
-4. Submit bulk mixed -> partial success returned.
-5. Submit with past datetime -> failed reason valid.
-6. Submit duplicate item -> dedupe status jelas.
+1. Prepare a single completed item -> eligible true.
+2. Prepare a non-completed item -> eligible false.
+3. Submit a single valid item -> scheduled.
+4. Submit a mixed bulk -> partial success returned.
+5. Submit with a past datetime -> a valid failure reason.
+6. Submit a duplicate item -> a clear dedupe status.
 
 ### UI Smoke Tests
 
-1. Checkbox hanya aktif untuk completed.
-2. Single upload membuka modal prefilled.
-3. Bulk upload dari multi-select membuka modal.
-4. Edit metadata + publish datetime per item berhasil tersubmit.
-5. Result panel menampilkan status per item.
+1. Checkboxes only active for completed items.
+2. Single upload opens the prefilled modal.
+3. Bulk upload from a multi-select opens the modal.
+4. Editing metadata + the publish datetime per item submits successfully.
+5. The result panel shows a status per item.
 
 ### Manual E2E
 
-1. History -> Upload single -> scheduled success.
-2. History -> Bulk upload 3 item dengan waktu berbeda -> mixed result ter-handle.
-3. Retry failed item berhasil tanpa mengulang item sukses.
+1. History -> single upload -> scheduled successfully.
+2. History -> bulk upload of 3 items with different times -> the mixed result is handled.
+3. Retrying failed items works without resubmitting the successful ones.
 
 ---
 
 ## 10) Risks and Mitigation
 
-1. **Risk:** Drift antara endpoint baru dan pipeline logic.
-   - **Mitigation:** adapter tipis, reuse fungsi existing, hindari duplicate uploader.
+1. **Risk:** Drift between the new endpoints and the pipeline logic.
+   - **Mitigation:** thin adapter, reuse existing functions, avoid a duplicate uploader.
 
 2. **Risk:** Timezone/schedule mismatch.
-   - **Mitigation:** standardize conversion local profile -> UTC di satu helper.
+   - **Mitigation:** standardize the profile-local -> UTC conversion in one helper.
 
-3. **Risk:** UX membingungkan saat partial success.
-   - **Mitigation:** status per item jelas + retry failed action.
+3. **Risk:** Confusing UX on partial success.
+   - **Mitigation:** a clear status per item + a retry-failed action.
 
 ---
 
 ## 11) Definition of Done
 
-1. Tombol upload tersedia di history (single + bulk).
-2. Modal review muncul dengan prefill metadata default.
-3. Hanya item completed bisa disubmit.
-4. Schedule datetime per video bekerja dengan timezone akun/profile config.
-5. Submit menghasilkan per-item result (success/fail/skipped).
-6. Pipeline existing tetap jadi jalur utama upload (approach A).
-7. Checklist testing lulus.
+1. Upload buttons available in history (single + bulk).
+2. The review modal opens with default metadata prefilled.
+3. Only completed items can be submitted.
+4. Per-video schedule datetime works with the account/profile timezone from config.
+5. Submit yields per-item results (success/fail/skipped).
+6. The existing pipeline remains the main upload path (approach A).
+7. The testing checklist passes.

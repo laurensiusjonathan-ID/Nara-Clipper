@@ -1,147 +1,148 @@
-# Design: Nara VPS Pipeline (Jalur 1 LITE — self-contained, bebas torch)
+# Design: Nara VPS Pipeline (track 1 LITE — self-contained, torch-free)
 
-- **Tanggal:** 2026-10-02
-- **Status:** Draft untuk review
-- **Target environment:** VPS Linux 2 core / 4 GB RAM (tanpa GPU), Docker
-- **Scope:** Folder `vps/` self-contained di dalam repo ini — bisa di-deploy tanpa file lain dari repo.
+- **Date:** 2026-10-02
+- **Status:** Draft for review
+- **Target environment:** 2-core / 4 GB RAM Linux VPS (no GPU), Docker
+- **Scope:** A self-contained `vps/` folder inside this repo — deployable without any other file from the repo.
 
-## 1. Latar Belakang & Tujuan
+## 1. Background & Goals
 
-Nara Clipper saat ini berjalan di PC lokal dengan GPU (Full mode). Tujuan desain ini: menjalankan pipeline yang sama di VPS kecil dengan tiga perubahan strategis:
+Nara Clipper currently runs on a local GPU PC (Full mode). The goal of this design: run the same pipeline on a small VPS with three strategic changes:
 
-1. **Subtitle-first transcription** — tidak ada Whisper/torch lokal sebagai jalur utama; transkrip diambil dari track subtitle YouTube (manual → auto-subs json3), dengan fallback **faster-whisper `small` int8** (CTranslate2, tanpa torch) untuk video tanpa subtitle.
-2. **Hybrid reframe MediaPipe** — mengganti YOLO + speaker diarization: per shot dihitung jumlah wajah; **1 wajah → crop mengikuti wajah**, **≥2 wajah → scale-to-fit blurred fill**. Tidak ada orang yang terpotong frame.
-3. **Auto-upload draft YouTube** — hasil clip otomatis di-upload sebagai draft `private` ke akun YouTube, sehingga pengecekan hasil cukup lewat YouTube Studio (menggunakan automation agent yang sudah ada).
+1. **Subtitle-first transcription** — no local Whisper/torch as the main path; the transcript comes from the video's YouTube subtitle track (manual → auto-subs json3), with a **faster-whisper `small` int8** fallback (CTranslate2, torch-free) for videos without subtitles.
+2. **Hybrid MediaPipe reframe** — replaces YOLO + speaker diarization: per shot, count the faces; **1 face → crop following the face**, **≥2 faces → scale-to-fit blurred fill**. Nobody gets cut out of the frame.
+3. **YouTube draft auto-upload** — clips are uploaded automatically as `private` drafts to the YouTube account, so reviewing results is just YouTube Studio (using the existing automation agent).
 
-Semua caption, hook title, hook cover VO (edge-tts), metadata (`final_clips.json`, `captions.md`, `summary.json`), dan REST API **tetap sama**. Yang berubah hanya sumber transkrip dan logika pemilihan frame.
+All captions, hook titles, hook cover VO (edge-tts), metadata (`final_clips.json`, `captions.md`, `summary.json`), and the REST API **stay the same**. Only the transcript source and the frame-selection logic change.
 
-## 2. Keputusan Desain
+## 2. Design Decisions
 
-| # | Keputusan | Alasan |
+| # | Decision | Reason |
 |---|---|---|
-| D1 | Folder `vps/` self-contained: file yang di-reuse di-**copy** (vendor) ke dalam folder, bukan diimpor dari repo root | Deploy cukup naikkan 1 folder; tidak ada dependensi silang ke file lain. Trade-off: duplikasi kode dengan root (lihat §9) |
-| D2 | Tanpa torch/whisper/ultralytics/speechbrain — hanya `opencv-python-headless`, `mediapipe`, `faster-whisper` | RAM peak turun dari ~3–3.5 GB ke ~2–2.5 GB; terverifikasi modul `core/` tidak mengimpor torch di level modul |
-| D3 | Docker Compose sebagai cara deploy | System deps (`ffmpeg`, `libglib`) ter-bake; `mem_limit`/`cpus` wajib di VPS 4 GB; `restart: unless-stopped` untuk unattended |
-| D4 | Auto-upload via **agent yang di-vendor utuh** (Jalur 2) sebagai service kedua di compose, berkomunikasi via REST API server | Kode agent sudah teruji (dedupe, daily cap, checkpoint, OAuth token per profile); memisah proses upload dari server menjaga memory server tetap rendah |
-| D5 | Layout internal `vps/` meniru root (`config.py`, `core/`, `main_pipeline.py`) | Import di file vendored (`import config`, `from core.utils import ...`) tidak perlu diubah sama sekali |
-| D6 | Quality gate: source **wajib ≥1080p** (`min(width, height) ≥ 1080`) — di bawah itu job ditolak; download di-cap ke varian 1080p (bukan 4K) | Kualitas output shorts mengikuti kualitas source; menolak sebelum download menghemat bandwidth; cap 1080p menjaga konsumsi bandwidth & RAM konsisten |
+| D1 | `vps/` folder is self-contained: files to reuse are **copied** (vendored) into the folder, not imported from the repo root | Deploying means uploading one folder; no cross-dependencies on other files. Trade-off: code duplication with root (see §9) |
+| D2 | No torch/whisper/ultralytics/speechbrain — only `opencv-python-headless`, `mediapipe`, `faster-whisper` | RAM peak drops from ~3–3.5 GB to ~2–2.5 GB; verified that `core/` modules do not import torch at module level |
+| D3 | Docker Compose as the deployment vehicle | System deps (`ffmpeg`, `libglib`) are baked in; `mem_limit`/`cpus` are mandatory on a 4 GB VPS; `restart: unless-stopped` for unattended operation |
+| D4 | Auto-upload via a **fully vendored agent** (track 2) as the second compose service, talking to the server through its REST API | The agent code is battle-tested (dedupe, daily cap, checkpoints, per-profile OAuth tokens); splitting upload out of the server keeps the server's memory low |
+| D5 | `vps/` internal layout mirrors root (`config.py`, `core/`, `main_pipeline.py`) | Imports in vendored files (`import config`, `from core.utils import ...`) do not need to change at all |
+| D6 | Quality gate: sources **must be ≥1080p** (`min(width, height) ≥ 1080`) — below that the job is rejected; downloads are capped to the 1080p variant (not 4K) | Shorts quality follows source quality; rejecting before downloading saves bandwidth; the 1080p cap keeps bandwidth & RAM consumption predictable |
 
-## 3. Struktur Folder `vps/`
+## 3. `vps/` Folder Structure
 
 ```
 vps/
-├── config.py                  # ADAPTASI config.py root — flag VPS/LITE aktif, resource-aware
-├── app_vps.py                 # BARU — entrypoint Flask (:5000), API contract identik dengan main.py
-├── main_pipeline.py           # ADAPTASI (subset) main.py — routes + process_video, torch-free
-├── core/                      # COPY (hampir tanpa edit) dari root core/:
+├── config.py                  # ADAPTED from root config.py — VPS/LITE flags on, resource-aware
+├── app_vps.py                 # NEW — Flask entrypoint (:5000), API contract identical to main.py
+├── main_pipeline.py           # ADAPTED (subset) of main.py — routes + process_video, torch-free
+├── core/                      # COPY (nearly unedited) from root core/:
 │   │                            downloader, validators, job_manager, clip_extractor,
 │   │                            clip_composer, caption_generator, hook_cover_generator,
 │   │                            ffmpeg_utils, utils, settings_manager, batch_manager,
 │   │                            caption_manager, pipeline_helpers, history_scanner
 ├── transcript/
-│   ├── provider.py            # BARU — interface TranscriptProvider + fallback chain
-│   ├── youtube_subs.py        # BARU — yt-dlp --write-auto-subs (json3) → word timestamps
-│   └── whisper_cpu.py         # BARU — faster-whisper small int8 (fallback)
+│   ├── provider.py            # NEW — TranscriptProvider interface + fallback chain
+│   ├── youtube_subs.py        # NEW — yt-dlp --write-auto-subs (json3) → word timestamps
+│   └── whisper_cpu.py         # NEW — faster-whisper small int8 (fallback)
 ├── reframe/
-│   └── hybrid_reframer.py     # BARU — MediaPipe face detection sampling → keputusan crop/fill
-├── agent/                     # COPY utuh dari automation/nara-youtube-agent
+│   └── hybrid_reframer.py     # NEW — MediaPipe face detection sampling → crop/fill decision
+├── agent/                     # FULL COPY of automation/nara-youtube-agent
 │                                (run_once.py, run_upload_only.py, src/, config/channels.example.json)
 ├── docker/
-│   ├── Dockerfile             # python:3.11-slim + ffmpeg + libgl1 + libglib2.0 (wajib untuk mediapipe)
+│   ├── Dockerfile             # python:3.11-slim + ffmpeg + libgl1 + libglib2.0 (required by mediapipe)
 │   ├── docker-compose.yml     # services: nara-vps, agent (profile: auto)
 │   └── entrypoint.sh
-├── requirements.txt           # stack VPS (tanpa torch — lihat §8)
-├── tests/                     # unit + integration (lihat §8)
-├── DEPLOYMENT.md              # panduan deploy VPS
-├── TESTING.md                 # panduan testing 3 lapis
-└── README.md                  # ringkasan + quick start
+├── requirements.txt           # VPS stack (no torch — see §8)
+├── tests/                     # unit + integration (see §8)
+├── DEPLOYMENT.md              # VPS deployment guide
+├── TESTING.md                 # three-layer testing guide
+└── README.md                  # summary + quick start
 ```
 
-Catatan: `full/` (whisper, YOLO, diarization, lip-sync) **tidak di-copy** — itulah inti penghematan resource.
+Note: `full/` (whisper, YOLO, diarization, lip-sync) is **not copied** — that is the
+whole point of the resource saving.
 
-## 4. Transkrip: Subtitle-First
+## 4. Transcript: Subtitle-First
 
-`TranscriptProvider.produce(video_path_or_url) -> transcript_data` (format identik dengan transkrip Whisper saat ini — schema dipatok dari file transkrip job riil saat implementasi):
+`TranscriptProvider.produce(video_path_or_url) -> transcript_data` (format identical to the current Whisper transcript — the schema is pinned from a real job transcript file at implementation time):
 
-1. **Subtitle manual YouTube** (jika ada) — timing per-line → caption per-segment (non-karaoke).
-2. **Auto-subs json3** (`yt-dlp --write-auto-subs --sub-langs "id,en.*" --sub-format json3`) — `events[].segs[].utf8` + `tOffsetMs` dipetakan ke word-level timestamps → caption karaoke tetap jalan.
-3. **Fallback faster-whisper `small` int8** — hanya untuk video tanpa kedua jenis subtitle.
+1. **Manual YouTube subtitles** (when present) — per-line timing → per-segment captions (non-karaoke).
+2. **Auto-subs json3** (`yt-dlp --write-auto-subs --sub-langs "id,en.*" --sub-format json3`) — `events[].segs[].utf8` + `tOffsetMs` mapped to word-level timestamps → karaoke captions still work.
+3. **Fallback faster-whisper `small` int8** — only for videos with neither kind of subtitle.
 
-Kontrol via env: `VPS_TRANSCRIPT_MODE=auto|force_subs|force_whisper`. Stage `TRANSCRIBING` di progress API tetap dilaporkan (isinya fetch subtitle, hitungan detik). Cookie yt-dlp opsional, di-mount ke container.
+Controlled via env: `VPS_TRANSCRIPT_MODE=auto|force_subs|force_whisper`. The `TRANSCRIBING` stage is still reported in the progress API (its content is the subtitle fetch, measured in seconds). Optional yt-dlp cookies, mounted into the container.
 
 ## 5. Reframe: Hybrid MediaPipe
 
-Per clip, alur `process_clip_with_dynamic_crop` yang ada dimodifikasi:
+Per clip, the existing `process_clip_with_dynamic_crop` flow is modified:
 
-1. PySceneDetect membagi clip per shot (sudah ada di stack).
-2. MediaPipe FaceDetection (CPU) di-sample per shot dengan `VPS_FACE_SAMPLE_FPS` (default 2) → jumlah wajah dominan per shot.
-3. Keputusan per shot: **1 wajah → crop window mengikuti wajah** (smooth interpolasi antar sample); **≥2 wajah → scale-to-fit blurred fill** (frame 16:9 utuh di atas background blur FFmpeg `boxblur`).
-4. Caption burn-in, hook cover, `crop_x` metadata mengikuti format yang sudah ada.
+1. PySceneDetect splits the clip per shot (already in the stack).
+2. MediaPipe FaceDetection (CPU) is sampled per shot at `VPS_FACE_SAMPLE_FPS` (default 2) → the dominant face count per shot.
+3. Decision per shot: **1 face → crop window follows the face** (smooth interpolation between samples); **≥2 faces → scale-to-fit blurred fill** (the full 16:9 frame over an FFmpeg `boxblur` background).
+4. Caption burn-in, hook cover, and `crop_x` metadata follow the existing formats.
 
-Tanpa speaker diarization: pada shot dua orang, blurred fill dipilih otomatis — tidak ada tebakan "siapa yang bicara", tidak ada orang terpotong. Kualitas speaker-aware penuh tetap milik Full mode di PC.
+No speaker diarization: on a two-person shot, blurred fill is chosen automatically — no guessing "who is talking", nobody cut off. Full speaker-aware quality remains the domain of Full mode on a PC.
 
-## 6. Validasi Input: Source Wajib ≥1080p
+## 6. Input Validation: Sources Must Be ≥1080p
 
-Gate dua lapis, mengikuti pola `validators.py` yang sudah ada:
+A two-layer gate, following the existing `validators.py` pattern:
 
-1. **Pra-download** — sebelum download, ambil metadata via yt-dlp (`--dump-json`, beberapa KB). Jika resolusi maksimal yang tersedia < 1080p, job langsung ditolak → bandwidth tidak terbuang untuk source yang akan ditolak.
-2. **Pasca-download** — `ffprobe` cek ulang file yang terdownload (mencegah kasus format 1080p ternyata tidak tersedia dan yt-dlp fallback ke resolusi lebih rendah). Gagal check → job rejected dengan alasan eksplisit di status API; agent menandai source itu gagal dan lanjut.
+1. **Pre-download** — before downloading, fetch metadata via yt-dlp (`--dump-json`, a few KB). If the maximum available resolution is below 1080p, the job is rejected immediately → no bandwidth wasted on a source that would be rejected anyway.
+2. **Post-download** — `ffprobe` re-checks the downloaded file (guards against the case where a 1080p format turns out to be unavailable and yt-dlp falls back to a lower resolution). A failed check → job rejected with an explicit reason in the status API; the agent marks that source failed and moves on.
 
-Aturan resolusi: `min(width, height) ≥ 1080` (landscape 1080p = tinggi ≥ 1080; otomatis menolak 720p/480p). Kombinasi dengan cap 1080p: **download varian tepat 1080p** — bukan 4K, bukan di bawahnya. Threshold configurable via config (`VPS_MIN_SOURCE_SHORT_SIDE`, default 1080).
+Resolution rule: `min(width, height) ≥ 1080` (1080p landscape = height ≥ 1080; automatically rejects 720p/480p). Combined with the 1080p cap: **download exactly the 1080p variant** — not 4K, not below. The threshold is configurable (`VPS_MIN_SOURCE_SHORT_SIDE`, default 1080).
 
-## 7. Auto-Upload Draft YouTube
+## 7. YouTube Draft Auto-Upload
 
-Flow end-to-end di VPS:
+End-to-end flow on the VPS:
 
 ```
-agent (scan channel) → POST /api/download-video (server) → job pipeline VPS
-  → COMPLETED (output/job_<id>/...) → agent pick hasil + metadata youtube
-  → upload draft private ke YouTube (OAuth token per profile)
-  → pengecekan hasil cukup via YouTube Studio
+agent (scan channel) → POST /api/download-video (server) → VPS job pipeline
+  → COMPLETED (output/job_<id>/...) → agent picks results + youtube metadata
+  → upload private draft to YouTube (OAuth token per profile)
+  → reviewing results happens in YouTube Studio
 ```
 
-- Agent di-vendor utuh: dedupe (`source_video_id:job_id:final_clip_id`), daily cap (default 3/hari), checkpoint scan, upload-only mode untuk output yang sudah selesai.
-- **OAuth bootstrap (sekali):** jalankan flow auth di PC lokal, salin `tokens/token_<profile>.json` ke volume `agent-data/` di VPS. Tidak perlu browser di VPS.
-- Compose service `agent` menjalankan loop scheduler (download-only + upload-only, mode paralel dua checkpoint yang sudah didukung).
+- The agent is vendored whole: dedupe (`source_video_id:job_id:final_clip_id`), daily cap (default 3/day), checkpointed scanning, upload-only mode for already-finished output.
+- **OAuth bootstrap (once):** run the auth flow on the local PC, copy `tokens/token_<profile>.json` to the `agent-data/` volume on the VPS. No browser needed on the VPS.
+- The compose `agent` service runs the scheduler loop (download-only + upload-only, the two-checkpoint parallel mode it already supports).
 
-## 8. Stack & Budget Resource
+## 8. Stack & Resource Budget
 
-`vps/requirements.txt` (tanpa torch): `flask`, `flask-cors`, `python-dotenv`, `ffmpeg-python`, `yt-dlp`, `opencv-python-headless`, `mediapipe`, `scenedetect`, `faster-whisper`, `edge-tts`, `requests`, `Pillow`, `numpy`.
+`vps/requirements.txt` (no torch): `flask`, `flask-cors`, `python-dotenv`, `ffmpeg-python`, `yt-dlp`, `opencv-python-headless`, `mediapipe`, `scenedetect`, `faster-whisper`, `edge-tts`, `requests`, `Pillow`, `numpy`.
 
-| Proses | RAM peak |
+| Process | RAM peak |
 |---|---|
 | Flask + job manager | ~200 MB |
 | FFmpeg compose | ~400–600 MB |
 | MediaPipe sampling | ~300–400 MB |
-| faster-whisper small int8 (fallback saja) | ~1–1.2 GB |
+| faster-whisper small int8 (fallback only) | ~1–1.2 GB |
 
-Peak realistis **~2–2.5 GB** dari 4 GB (+ swap 2 GB). Throughput: 1 jam source ≈ 20–40 menit. Compose limit: `mem_limit: 3g`, `cpus: 1.8`, worker serial 1 job (pola `batch_manager` yang sudah ada).
+A realistic peak is **~2–2.5 GB** out of 4 GB (+ 2 GB swap). Throughput: 1 hour of source ≈ 20–40 minutes. Compose limits: `mem_limit: 3g`, `cpus: 1.8`, serial worker, 1 job at a time (the existing `batch_manager` pattern).
 
-## 9. Panduan (isi DEPLOYMENT.md & TESTING.md)
+## 9. Guidance (contents of DEPLOYMENT.md & TESTING.md)
 
-**DEPLOYMENT.md:** persiapan VPS (swap 2 GB, ufw, install Docker+Compose), setup `.env` (API key LLM, cookie yt-dlp), build & run compose, OAuth bootstrap agent (auth di PC → salin token ke volume), log rotation & update flow (`git pull` → rebuild → `up -d`), keamanan (bind `127.0.0.1` + reverse proxy auth, atau akses publik dengan guard same-origin yang sudah ada), pengambilan hasil (YouTube draft / rsync).
+**DEPLOYMENT.md:** VPS preparation (2 GB swap, ufw, Docker+Compose install), `.env` setup (LLM API key, yt-dlp cookie), compose build & run, agent OAuth bootstrap (auth on the PC → copy the token to the volume), log rotation & update flow (`git pull` → rebuild → `up -d`), security (bind `127.0.0.1` + a reverse proxy with auth, or public access behind the existing same-origin guard), retrieving results (YouTube drafts / rsync).
 
-**TESTING.md, tiga lapis:**
-1. **Unit** — mapping json3 → word timestamps; keputusan hybrid reframe (fixture frame 1-wajah & 2-wajah); fallback policy transkrip.
-2. **Integration (lokal, Docker Desktop)** — video fixture pendek *dengan* subtitle & *tanpa* subtitle; LLM di-mock; verifikasi clip + caption keluar sesuai format `final_clips.json`.
-3. **E2E (di VPS)** — 1 video real end-to-end sampai draft private muncul di YouTube Studio; `docker stats` monitor RAM peak < 2.5 GB; benchmark throughput; skenario gagal (tanpa subs → fallback whisper; LLM error; disk penuh).
+**TESTING.md, three layers:**
+1. **Unit** — json3 → word-timestamp mapping; hybrid reframe decisions (1-face and 2-face frame fixtures); transcript fallback policy.
+2. **Integration (local, Docker Desktop)** — a short fixture video *with* subtitles and *without* subtitles; the LLM mocked; verify clips + captions come out in the `final_clips.json` format.
+3. **E2E (on the VPS)** — one real video end-to-end until a private draft appears in YouTube Studio; `docker stats` monitor with RAM peak < 2.5 GB; throughput benchmark; failure scenarios (no subs → whisper fallback; LLM error; full disk).
 
-## 10. Trade-offs & Risiko
+## 10. Trade-offs & Risks
 
-- **Duplikasi kode**: fix bug di `core/` root harus di-sync manual ke `vps/core/`. Mitigasi (opsional, pasca-v1): script `scripts/sync_vps.py`.
-- **Kualitas auto-subs** YouTube (id) di bawah Whisper `medium` — tanda baca/nama kadang berantakan; LLM scoring umumnya toleran.
-- **Word timing json3**: schema `transcript_data` dipatok dari job riil saat implementasi; subtitle manual line-level → caption non-karaoke (degrade terkontrol).
-- **Cookie yt-dlp** bisa expired — item operasional di DEPLOYMENT.md.
-- **Quality gate 1080p bersifat memutus**: source yang cuma tersedia di bawah 1080p memang tidak akan pernah diproses (by design, atas permintaan user) — daftar rejection terlihat di status job/log agent.
-- **Subtitle tidak selalu ada** → fallback faster-whisper menambah ~1 GB RAM sementara; diterima karena jarang.
+- **Code duplication**: a bug fixed in root `core/` must be synced manually to `vps/core/`. Mitigation (optional, post-v1): a `scripts/sync_vps.py` script.
+- **YouTube auto-subs quality** (id) is below Whisper `medium` — punctuation/names are sometimes messy; LLM scoring is generally tolerant.
+- **json3 word timing**: the `transcript_data` schema is pinned from a real job at implementation time; line-level manual subtitles → non-karaoke captions (a controlled degrade).
+- **yt-dlp cookies** can expire — an operational item in DEPLOYMENT.md.
+- **The 1080p quality gate is decisive**: sources only available below 1080p will simply never be processed (by design, at the user's request) — the rejection list is visible in job status/agent logs.
+- **Subtitles are not always present** → the faster-whisper fallback temporarily adds ~1 GB of RAM; accepted because it is rare.
 
-## 11. Kriteria Selesai (Acceptance)
+## 11. Acceptance Criteria
 
-1. Folder `vps/` berdiri sendiri: di-copy ke VPS kosong, `docker compose up` jalan tanpa file dari repo root.
-2. Video dengan auto-subs: transkrip < 10 detik, caption karaoke tampil, tanpa torch ter-install di image.
-3. Source <1080p ditolak di gate pra-download (sebelum bandwidth terpakai); file yang ternyata fallback ke <1080p ditolak di check pasca-download.
-4. Clip output: shot 1-wajah ter-crop mengikuti wajah, shot multi-wajah blurred fill tanpa orang terpotong.
-5. Video tanpa subtitle: fallback faster-whisper jalan, job tetap selesai.
-6. Agent meng-upload draft private; hasil terlihat di YouTube Studio; dedupe & daily cap aktif.
-7. `docker stats`: peak RAM < 2.5 GB selama job 1 jam; throughput 1 jam source ≤ 40 menit.
-8. TESTING.md lapis 1–3 lulus di urutannya.
+1. The `vps/` folder stands alone: copied to an empty VPS, `docker compose up` runs without any file from the repo root.
+2. A video with auto-subs: transcript in under 10 seconds, karaoke captions rendered, no torch installed in the image.
+3. Sources below 1080p are rejected at the pre-download gate (before bandwidth is spent); files that turn out to fall back below 1080p are rejected at the post-download check.
+4. Clip output: 1-face shots are cropped following the face; multi-face shots get blurred fill with nobody cut off.
+5. A video without subtitles: the faster-whisper fallback runs and the job still finishes.
+6. The agent uploads private drafts; results are visible in YouTube Studio; dedupe and the daily cap are active.
+7. `docker stats`: RAM peak < 2.5 GB during a 1-hour job; 1 hour of source within 40 minutes.
+8. TESTING.md layers 1–3 pass in order.

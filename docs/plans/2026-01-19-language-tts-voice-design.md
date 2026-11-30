@@ -1,10 +1,10 @@
 # Language-Specific TTS Voice for Hook Covers
 
 ## Problem
-Hook cover Voice Over untuk video English masih menggunakan suara Indonesian (id-ID-ArdiNeural), sehingga aksen terdengar tidak natural.
+The hook cover voice-over for English videos still uses an Indonesian voice (id-ID-ArdiNeural), so the accent sounds unnatural.
 
 ## Solution
-Implementasi language-based TTS voice selection dengan konfigurasi di Settings UI.
+Implement language-based TTS voice selection, configurable in the Settings UI.
 
 ## Design
 
@@ -35,7 +35,7 @@ def get_tts_voice(language: str = None) -> str:
 
 ### 2. Settings UI (settings.html)
 
-New section "TTS Voice (Hook Cover)" dengan:
+A new "TTS Voice (Hook Cover)" section with:
 - Indonesian Voice dropdown: Ardi (Male) / Gadis (Female)
 - English Voice dropdown: Guy (Male) / Jenny (Female)
 

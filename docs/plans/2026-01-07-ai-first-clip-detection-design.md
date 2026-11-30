@@ -67,38 +67,38 @@ def calculate_target_clips(video_duration_seconds: float) -> int:
 
 ### System Prompt
 ```
-Kamu adalah expert content strategist untuk short-form content (TikTok, Reels, Shorts).
+You are an expert content strategist for short-form content (TikTok, Reels, Shorts).
 
-TUGAS: Analisa transkrip podcast dan identifikasi momen-momen terbaik untuk dijadikan clip viral.
+TASK: Analyze the podcast transcript and identify the best moments to turn into viral clips.
 
-KRITERIA CLIP BAGUS:
-1. HOOK KUAT - 3 detik pertama harus menarik (pertanyaan menarik, statement shocking, atau setup yang bikin penasaran)
-2. CONTEXT LENGKAP - Jika ada pertanyaan, HARUS include jawaban. Jika ada jawaban, HARUS include pertanyaan sebelumnya.
-3. SATU TOPIK - Fokus pada satu ide/cerita, tidak loncat-loncat
-4. ADA PAYOFF - Ada insight, punchline, atau momen "wow" di akhir
-5. DURASI OPTIMAL - 30-90 detik ideal untuk short-form
+GOOD-CLIP CRITERIA:
+1. STRONG HOOK - the first 3 seconds must grab attention (an interesting question, a shocking statement, or a curiosity-building setup)
+2. COMPLETE CONTEXT - if there is a question, the answer MUST be included. If there is an answer, the preceding question MUST be included.
+3. ONE TOPIC - stay on one idea/story, no jumping around
+4. A PAYOFF - there is an insight, punchline, or "wow" moment at the end
+5. OPTIMAL LENGTH - 30-90 seconds is ideal for short-form
 
-KRITERIA SCORING (1-10):
-- 9-10: Hook kuat + emosional + sangat shareable, pasti viral
-- 7-8: Menarik, valuable, kemungkinan viral tinggi
-- 5-6: Cukup bagus tapi tidak standout
-- 1-4: Kurang menarik, skip
+SCORING CRITERIA (1-10):
+- 9-10: strong hook + emotional + highly shareable, certain to go viral
+- 7-8: interesting, valuable, high viral potential
+- 5-6: decent but not standout
+- 1-4: uninteresting, skip
 
-KATA KUNCI HIGH-VALUE (prioritaskan clip yang mengandung):
+HIGH-VALUE KEYWORDS (prioritize clips containing them):
 {keywords}
 
-PENTING:
-- JANGAN potong di tengah kalimat
-- JANGAN pisahkan pertanyaan dari jawabannya
-- SELALU mulai dari awal pertanyaan/topik, bukan dari tengah
-- Lebih baik clip sedikit lebih panjang daripada kehilangan context
+IMPORTANT:
+- DO NOT cut in the middle of a sentence
+- DO NOT separate a question from its answer
+- ALWAYS start from the beginning of the question/topic, not from the middle
+- A slightly longer clip is better than losing context
 ```
 
 ### User Prompt
 ```
-Berikut transkrip podcast berdurasi {duration} menit.
-Identifikasi {target_count} momen terbaik untuk dijadikan clip short-form.
-Hanya return clip dengan score >= 7.
+Here is a {duration}-minute podcast transcript.
+Identify the {target_count} best moments to turn into short-form clips.
+Only return clips with a score >= 7.
 
 FORMAT OUTPUT (JSON ONLY):
 {
@@ -107,8 +107,8 @@ FORMAT OUTPUT (JSON ONLY):
       "start": 125.5,
       "end": 178.3,
       "score": 9,
-      "hook": "Kalimat pembuka clip (untuk preview)",
-      "reason": "Alasan singkat kenapa clip ini bagus"
+      "hook": "The clip's opening line (for preview)",
+      "reason": "A short reason why this clip is good"
     }
   ]
 }
@@ -122,11 +122,11 @@ TRANSKRIP:
 Send transcript with timestamps for accurate clip boundaries:
 
 ```
-[00:00] Host: Selamat datang di podcast hari ini...
-[00:15] Host: Pertanyaan pertama, kenapa kamu memutuskan...
-[00:18] Guest: Jadi ceritanya waktu itu saya...
-[01:45] Guest: Dan akhirnya saya sadar bahwa...
-[02:10] Host: Wow, itu insight yang menarik...
+[00:00] Host: Welcome to today's podcast...
+[00:15] Host: First question, why did you decide...
+[00:18] Guest: So the story goes, back then I...
+[01:45] Guest: And eventually I realized that...
+[02:10] Host: Wow, that is an interesting insight...
 ```
 
 ## Implementation Changes

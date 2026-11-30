@@ -6,13 +6,13 @@
 
 ## Problem Statement
 
-Video cropping untuk format 9:16 sering salah menampilkan orang yang tidak sedang berbicara, terutama pada wide shot scenes. Masalah ini menyebabkan hasil yang tidak konsisten dan memerlukan manual fixing berulang kali.
+Cropping to 9:16 often shows the wrong person — someone who is not speaking — especially on wide shots. This causes inconsistent results and repeated manual fixing.
 
 ### Contoh Kasus
-- Clip dengan 2 orang (podcast/interview format)
-- Detik 35-60: Speaker di KIRI sedang berbicara
-- Hasil crop: Menampilkan orang di KANAN
-- Root cause: `face_x` detection tidak reliable di wide shot
+- A clip with 2 people (podcast/interview format)
+- Seconds 35-60: the speaker on the LEFT is talking
+- Crop result: shows the person on the RIGHT
+- Root cause: `face_x` detection is unreliable on wide shots
 
 ## Current Approach & Issues
 
@@ -20,24 +20,24 @@ Video cropping untuk format 9:16 sering salah menampilkan orang yang tidak sedan
 
 ```
 ┌─────────────────┐     ┌─────────────────────┐     ┌─────────────────┐
-│  Face Detection │ ──► │  Voting dari SEMUA  │ ──► │  Speaker→Position│
-│  per scene      │     │  scenes dengan      │     │  Mapping        │
+│  Face Detection │ ──► │  Voting from ALL    │ ──► │  Speaker→Position│
+│  per scene      │     │  scenes with        │     │  Mapping        │
 │                 │     │  both faces         │     │                 │
 └─────────────────┘     └─────────────────────┘     └─────────────────┘
          │                        │                         │
          ▼                        ▼                         ▼
-    face_x bisa              Voting noisy              Mapping bisa
-    flip-flop                (face_x unreliable)       terbalik
+    face_x flip-flops        Voting noisy              Mapping can
+                             (face_x unreliable)       be inverted
 ```
 
 ### Issues
 
 | # | Issue | Impact |
 |---|-------|--------|
-| 1 | `face_x` di wide shot tidak consistent | YOLO kadang pilih wajah kiri, kadang kanan sebagai "main" face |
-| 2 | Voting dari semua scene | Scene yang noisy ikut mempengaruhi mapping |
-| 3 | Diarization gap di awal scene | Fallback ke Priority 2 (face_based) yang juga tidak reliable |
-| 4 | Speaker position berupa x-coordinate | Harus match dengan scene's left/right cluster, bisa mismatch |
+| 1 | `face_x` on wide shots is inconsistent | YOLO sometimes picks the left face, sometimes the right, as the "main" face |
+| 2 | Voting across all scenes | Noisy scenes influence the mapping too |
+| 3 | Diarization gaps at scene starts | Falls back to Priority 2 (face_based), which is also unreliable |
+| 4 | The speaker position is an x-coordinate | It must match the scene's left/right cluster, which can mismatch |
 
 ### Code Location
 
@@ -52,7 +52,7 @@ services/speaker_face_matcher.py
 
 ### Core Concept
 
-**Establish speaker-to-side mapping ONLY from close-up scenes**, dimana confidence tinggi karena hanya 1 wajah terlihat.
+**Establish the speaker-to-side mapping ONLY from close-up scenes**, where confidence is high because exactly one face is visible.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -89,7 +89,7 @@ services/speaker_face_matcher.py
 
 | Aspect | Current | Proposed |
 |--------|---------|----------|
-| Mapping source | ALL scenes dengan both faces | ONLY close-up scenes (1 face) |
+| Mapping source | ALL scenes with both faces | ONLY close-up scenes (1 face) |
 | Mapping confidence | Low (face_x noisy) | High (close-up = pasti 1 orang) |
 | Mapping output | `{Speaker: x_position}` | `{Speaker: "LEFT"/"RIGHT"}` |
 | Wide shot handling | Vote + match cluster | Direct lookup → left/right_face_x |
@@ -257,9 +257,9 @@ def generate_scene_based_crop_timeline(
 
 ## Edge Cases
 
-### 1. Tidak Ada Close-up Scene
+### 1. No Close-up Scenes
 
-**Scenario**: Video hanya berisi wide shots, tidak ada close-up.
+**Scenario**: the video contains only wide shots, no close-ups.
 
 **Handling**:
 ```python
@@ -268,31 +268,31 @@ if not speaker_side_mapping:
     # Use face_x directly for all scenes
 ```
 
-### 2. Hanya 1 Speaker Terdeteksi
+### 2. Only One Speaker Detected
 
-**Scenario**: Diarization hanya mendeteksi 1 speaker (monolog atau error).
+**Scenario**: diarization detects only one speaker (monologue or an error).
 
 **Handling**:
 ```python
 if len(speaker_side_mapping) < 2:
-    # Single speaker mode - just follow face_x
+    # Single-speaker mode - just follow face_x
     return generate_single_speaker_timeline(scenes)
 ```
 
-### 3. Close-up Scene Tapi Tidak Ada Yang Bicara
+### 3. Close-up Scene but Nobody Is Talking
 
-**Scenario**: Scene close-up tapi diarization menunjukkan silence.
+**Scenario**: a close-up scene while diarization reports silence.
 
 **Handling**:
 ```python
 dominant_speaker = get_dominant_speaker_for_scene(...)
 if not dominant_speaker:
-    continue  # Skip scene ini untuk mapping
+    continue  # Skip this scene for the mapping
 ```
 
-### 4. Speaker Muncul di Kedua Sisi
+### 4. A Speaker Appears on Both Sides
 
-**Scenario**: Speaker 1 muncul di close-up kiri DAN close-up kanan (mungkin pindah posisi atau detection error).
+**Scenario**: speaker 1 appears in BOTH left and right close-ups (they may have moved, or it is a detection error).
 
 **Handling**:
 ```python
@@ -305,13 +305,13 @@ if left_dur > right_dur:
 elif right_dur > left_dur:
     mapping[speaker] = "RIGHT"
 else:
-    # Equal - don't include in mapping (use fallback)
+    # Equal - leave them out of the mapping (use the fallback)
     pass
 ```
 
-### 5. Wide Shot Tapi left_face_x atau right_face_x None
+### 5. Wide Shot but left_face_x or right_face_x Is None
 
-**Scenario**: Scene adalah wide shot tapi salah satu face tidak terdeteksi.
+**Scenario**: a wide shot where one of the faces was not detected.
 
 **Handling**:
 ```python
@@ -342,10 +342,10 @@ else:
 3. Update logging for debugging
 
 ### Phase 4: Testing
-1. Test with clip_02 dari job f5facf24 (known failure case)
-2. Test with clip_02 dari job b59c7b04 (previous failure case)
-3. Test dengan video yang hanya wide shots
-4. Test dengan video single speaker
+1. Test with clip_02 from job f5facf24 (a known failure case)
+2. Test with clip_02 from job b59c7b04 (a previous failure case)
+3. Test with a video containing only wide shots
+4. Test with a single-speaker video
 
 ## Testing Checklist
 
@@ -359,13 +359,13 @@ else:
 
 ## Rollback Plan
 
-Jika approach baru menimbulkan masalah baru:
+If the new approach causes new problems:
 1. Revert ke commit sebelum perubahan
-2. Flag `USE_NEW_SPEAKER_MAPPING = False` di config
-3. Fallback ke logic lama
+2. Set the `USE_NEW_SPEAKER_MAPPING = False` flag in config
+3. Fall back to the old logic
 
 ## Success Metrics
 
-1. **Consistency**: Crop target sama untuk scene yang sama jika di-reprocess
-2. **Accuracy**: Face yang berbicara terlihat di ≥95% frames
-3. **No regression**: Close-up scenes tetap bekerja seperti sebelumnya
+1. **Consistency**: the same scene crops to the same target when reprocessed
+2. **Accuracy**: the speaking face is visible in ≥95% of frames
+3. **No regression**: close-up scenes keep working as before

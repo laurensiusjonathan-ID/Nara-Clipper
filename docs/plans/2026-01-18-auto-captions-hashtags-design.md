@@ -5,14 +5,14 @@
 
 ## Overview
 
-Fitur untuk auto-generate title, caption, dan hashtags untuk 3 platform (YouTube Shorts, TikTok, Instagram Reels) yang siap post. Output disimpan dalam 1 file markdown di folder final.
+A feature that auto-generates titles, captions, and hashtags for 3 platforms (YouTube Shorts, TikTok, Instagram Reels), ready to post. The output is stored in one markdown file in the final folder.
 
 ## Goals
 
-- Generate title, caption, hashtag yang optimized untuk viral potential
-- Output siap copy-paste, tidak perlu edit lagi
-- Bahasa mengikuti bahasa video (auto-detect dari transcript)
-- Simplify UI: hapus review step, ganti dengan "Open Folder" button
+- Generate titles, captions, and hashtags optimized for viral potential
+- Copy-paste-ready output, no further editing needed
+- The language follows the video's language (auto-detected from the transcript)
+- Simplify the UI: remove the review step, replace it with an "Open Folder" button
 
 ## Flow Changes
 
@@ -27,7 +27,7 @@ ANALYZING (+ generate metadata) → CLIPPING → COMPOSING → COMPLETED → "Op
 ## Platform Specifications
 
 ### YouTube Shorts
-- **Title:** SEO-focused, keyword-rich, < 40 karakter
+- **Title:** SEO-focused, keyword-rich, under 40 characters
 - **Caption:** Informative, include hook
 - **Hashtags:** 3-4 tags (always include `#Shorts`)
 
@@ -45,20 +45,20 @@ ANALYZING (+ generate metadata) → CLIPPING → COMPOSING → COMPLETED → "Op
 
 ### AVOID (generic/overused):
 - `#fyp`, `#foryou`, `#viral`, `#trending`
-- Hashtags tidak relevan dengan content
-- Terlalu banyak hashtag (spam signal)
+- Hashtags irrelevant to the content
+- Too many hashtags (a spam signal)
 
 ### USE:
 - Niche-specific hashtags
 - Content-descriptive hashtags
-- Trending topic hashtags (bukan generic viral tags)
+- Trending-topic hashtags (not generic viral tags)
 
 ### Formula:
 ```
 [1 platform tag] + [2-3 niche tags] + [1-2 content-specific tags]
 ```
 
-### Example (video tentang coding tips):
+### Example (a coding-tips video):
 ```
 ❌ BAD:  #fyp #viral #coding
 ✅ GOOD: #PythonTips #CodeNewbie #LearnToCode #DevLife #ProgrammerHumor
@@ -189,11 +189,11 @@ def generate_captions_file(job_id: str, clip_metadata: list, source_info: dict):
 
 | File | Changes |
 |------|---------|
-| `services/ai_clip_detector.py` | Extend prompt untuk generate title/caption/hashtag per clip |
+| `services/ai_clip_detector.py` | Extend the prompt to generate a title/caption/hashtags per clip |
 | `main.py` | Add `/api/open-folder/<job_id>` endpoint, generate `captions.md` |
-| `static/js/app.js` | Hapus review logic, tambah "Open Folder" button per job |
-| `static/css/style.css` | Hapus review styles, tambah button styles |
-| `templates/index.html` | Hapus review section HTML |
+| `static/js/app.js` | Remove the review logic, add an "Open Folder" button per job |
+| `static/css/style.css` | Remove the review styles, add button styles |
+| `templates/index.html` | Remove the review section HTML |
 
 ## Implementation Order
 

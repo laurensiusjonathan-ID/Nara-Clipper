@@ -46,7 +46,7 @@ Transcript → ClipGenerator (tuned params) → ~30-35 clips
 Categories with weights:
 - `high_impact` (weight: 3) - "rahasia", "ternyata", "penting banget"
 - `emotional` (weight: 2) - "sedih", "kaget", "excited"
-- `questions` (weight: 2) - "kenapa", "bagaimana", "apa yang"
+- `questions` (weight: 2) - question words such as "kenapa" (why), "bagaimana" (how), "apa yang" (what)
 - `story` (weight: 1) - "waktu itu", "pengalaman", "ceritanya"
 - `conclusion` (weight: 2) - "intinya", "kesimpulannya"
 
@@ -69,37 +69,37 @@ normalized_score = min(100, keyword_score * 10)
 
 **System Prompt:**
 ```
-Kamu adalah expert content strategist untuk konten short-form (TikTok, Reels, Shorts).
+You are an expert content strategist for short-form content (TikTok, Reels, Shorts).
 
-Tugasmu: Analisa potongan transkrip podcast dan beri skor 1-10 untuk VIRAL POTENTIAL.
+Your task: analyze excerpts of a podcast transcript and score them 1-10 for VIRAL POTENTIAL.
 
-KRITERIA SCORING:
-- 9-10: Hook kuat, emosional, shareable, pasti viral
-- 7-8: Menarik, ada value, kemungkinan viral tinggi
-- 5-6: Cukup bagus, worth posting
-- 3-4: Biasa saja, skip jika ada pilihan lebih baik
-- 1-2: Boring, tidak menarik, jangan pakai
+SCORING CRITERIA:
+- 9-10: strong hook, emotional, shareable, certain to go viral
+- 7-8: interesting, has value, high viral potential
+- 5-6: decent, worth posting
+- 3-4: average, skip if there are better options
+- 1-2: boring, uninteresting, do not use
 
-YANG MEMBUAT CLIP VIRAL:
-1. Ada "hook" di 3 detik pertama
-2. Satu topik jelas
-3. Ada punchline atau insight memorable
-4. Emosi terasa (lucu, inspiring, shocking, relatable)
-5. Penonton ingin share ke teman
+WHAT MAKES A CLIP VIRAL:
+1. A "hook" in the first 3 seconds
+2. One clear topic
+3. A memorable punchline or insight
+4. Felt emotion (funny, inspiring, shocking, relatable)
+5. Viewers want to share it with friends
 
-YANG MEMBUAT CLIP JELEK:
-1. Mulai di tengah kalimat
-2. Terlalu panjang tanpa payoff
-3. Topik membosankan
-4. Tidak ada momen "wow"
+WHAT MAKES A CLIP BAD:
+1. Starting in the middle of a sentence
+2. Too long without a payoff
+3. A boring topic
+4. No "wow" moment
 ```
 
 **Response Format:**
 ```json
 {
   "scores": [
-    {"clip_id": 1, "score": 8, "reason": "Hook kuat tentang X"},
-    {"clip_id": 2, "score": 5, "reason": "Opening lemah"}
+    {"clip_id": 1, "score": 8, "reason": "Strong hook about X"},
+    {"clip_id": 2, "score": 5, "reason": "Weak opening"}
   ]
 }
 ```

@@ -12,113 +12,113 @@
 
 ---
 
-## Keputusan Desain
+## Design Decisions
 
-| # | Keputusan | Alasan |
+| # | Decision | Reason |
 |---|---|---|
-| D1 | Dashboard = 1 file statis `vps/dashboard.html` + vanilla JS `fetch()` ke API, diserve Flask di `/dashboard` | "Small" sesuai permintaan; tanpa build step/CDN (VPS ramah offline); nol dependensi baru |
-| D2 | Endpoint baru di server yang sama (`main_pipeline.py`), bukan service terpisah | Satu process, satu guard, satu titik deploy; resource VPS hemat |
-| D3 | Mount baru `../agent-data:/app/agent-data` (rw) di service `nara-vps` | Server perlu BACA state agent (upload log, daily cap) dan TULIS token OAuth; host dir yang sama sudah di-mount agent, jadi tulisan server langsung terlihat agent |
-| D4 | OAuth pakai **loopback-paste flow**: auth URL dengan `redirect_uri=http://localhost:1` → user buka di browser PC → Google redirect ke localhost (gagal koneksi, wajar) → user copy URL lengkap → paste di dashboard → server `fetch_token(code)` + verifikasi channel + tulis `tokens/token_<profile_id>.json` (format `creds.to_json()` — persis yang `Credentials.from_authorized_user_file` di uploader harapkan) | Satu-satunya flow yang jalan tanpa browser di VPS dan tanpa port tambahan; `run_local_server(port=0)` agent tidak bisa dipakai di headless |
-| D5 | Model auth tetap: bind 127.0.0.1 + SSH tunnel + same-origin guard di semua POST baru | Konsisten dengan seluruh API; tanpa password tambahan (SSH = trust boundary). `DASHBOARD_PASSWORD` dicatat sebagai backlog opsional |
-| D6 | Dashboard read-mostly: satu-satunya aksi tulis = upload cookies + OAuth start/finish | Tombol "clean temp"/"restart" sengaja tidak masuk v1 (kesehatan pipeline jangan bisa diklik salah); dicatat sebagai backlog |
+| D1 | Dashboard = 1 static file `vps/dashboard.html` + vanilla JS `fetch()` to the API, served by Flask at `/dashboard` | "Small" as requested; no build step/CDN (offline-friendly VPS); zero new dependencies |
+| D2 | New endpoints on the same server (`main_pipeline.py`), not a separate service | One process, one guard, one deploy unit; saves VPS resources |
+| D3 | New mount `../agent-data:/app/agent-data` (rw) on the `nara-vps` service | The server needs to READ agent state (upload log, daily cap) and WRITE OAuth tokens; the same host dir is already mounted by the agent, so what the server writes is immediately visible to the agent |
+| D4 | OAuth uses the **loopback-paste flow**: auth URL with `redirect_uri=http://localhost:1` → user opens it in a PC browser → Google redirects to localhost (connection fails, expected) → user copies the full URL → pastes it in the dashboard → server `fetch_token(code)` + verifies the channel + writes `tokens/token_<profile_id>.json` (`creds.to_json()` format — exactly what `Credentials.from_authorized_user_file` in the uploader expects) | The only flow that works without a browser on the VPS and without an extra port; the agent's `run_local_server(port=0)` cannot be used headless |
+| D5 | Auth model unchanged: bind 127.0.0.1 + SSH tunnel + same-origin guard on every new POST | Consistent with the whole API; no extra password (SSH = trust boundary). `DASHBOARD_PASSWORD` noted as optional backlog |
+| D6 | Dashboard is read-mostly: the only write actions = cookie upload + OAuth start/finish | "Clean temp"/"restart" buttons deliberately excluded from v1 (pipeline health must not be one mis-click away); noted as backlog |
 
 ## Endpoint Spec
 
-| Method | Path | Fungsi |
+| Method | Path | Function |
 |---|---|---|
 | GET | `/dashboard` | Serve `dashboard.html` |
-| GET | `/api/dashboard/summary` | Jobs (aktif dari memory + riwayat via `history_scanner.scan_output_folder`, cache 60s) + uploads agent (today count vs `MAX_DAILY_UPLOADS`, recent upload log, jumlah manifest spool/pending) |
-| GET | `/api/dashboard/system` | Disk (total/free + size per folder downloads/temp/output, cache 60s), cookies status (exists/size/mtime + deteksi footgun "Docker buat direktori bukan file"), OAuth status per profil (file token/client_secret ada, expiry — file-level saja, tanpa panggilan Google), config sanity (`LLM_API_KEY` terisi? `VPS_TRANSCRIPT_MODE`?) |
-| POST | `/api/dashboard/cookies` | Upload multipart `cookiesfile` → validasi format Netscape → tulis ke `/app/cookies/cookies.txt` (dir-mount; host file yang sama dibaca kedua leg via mount yang ada) → return status; kalau target ternyata direktori (footgun) → error 409 dengan instruksi perbaikan |
-| POST | `/api/dashboard/oauth/start` | `{profile_id}` → buang state flow lama, buat `InstalledAppFlow` dari client_secret profil, `authorization_url(redirect_uri="http://localhost:1", access_type="offline", prompt="consent")` → return `{auth_url}`; state disimpan in-memory (satu flow aktif per profil) |
-| POST | `/api/dashboard/oauth/finish` | `{profile_id, redirected_url}` → parse `code` dari URL → `fetch_token(code, redirect_uri sama)` → `creds.to_json()` ditulis ke `tokens/token_<profile_id>.json` → verifikasi dengan `get_authenticated_channel_info` → return `{channel_id, title, custom_url}` |
-| GET | `/api/jobs`, `/api/status/<id>` | Sudah ada — dashboard pakai untuk polling job aktif |
+| GET | `/api/dashboard/summary` | Jobs (active from memory + history via `history_scanner.scan_output_folder`, 60s cache) + agent uploads (today count vs `MAX_DAILY_UPLOADS`, recent upload log, pending spool manifest count) |
+| GET | `/api/dashboard/system` | Disk (total/free + size per folder downloads/temp/output, 60s cache), cookies status (exists/size/mtime + detection of the "Docker created a directory instead of a file" footgun), OAuth status per profile (token/client_secret file present, expiry — file-level only, no Google calls), config sanity (`LLM_API_KEY` set? `VPS_TRANSCRIPT_MODE`?) |
+| POST | `/api/dashboard/cookies` | Multipart upload `cookiesfile` → validate Netscape format → write to `/app/cookies/cookies.txt` (directory mount; the same host file both legs read via the existing mount) → return status; if the target turns out to be a directory (footgun) → 409 with repair instructions |
+| POST | `/api/dashboard/oauth/start` | `{profile_id}` → discard any old flow state, build an `InstalledAppFlow` from the profile's client_secret, `authorization_url(redirect_uri="http://localhost:1", access_type="offline", prompt="consent")` → return `{auth_url}`; state kept in memory (one active flow per profile) |
+| POST | `/api/dashboard/oauth/finish` | `{profile_id, redirected_url}` → parse `code` from the URL → `fetch_token(code, same redirect_uri)` → `creds.to_json()` written to `tokens/token_<profile_id>.json` → verify with `get_authenticated_channel_info` → return `{channel_id, title, custom_url}` |
+| GET | `/api/jobs`, `/api/status/<id>` | Already exist — the dashboard uses them to poll active jobs |
 
-Semua POST baru masuk `_require_same_origin` (pola yang sudah ada). Sumber data: channels.json server baca dari `/app/automation/nara-youtube-agent/config/channels.json` (ikut ter-COPY ke image server); state agent dari `/app/agent-data/data/*.json`; token status reuse `YouTubeUploader.get_auth_status` (google libs sudah ada di image).
+Every new POST goes through `_require_same_origin` (the existing pattern). Data sources: channels.json read by the server from `/app/automation/nara-youtube-agent/config/channels.json` (COPIED into the server image); agent state from `/app/agent-data/data/*.json`; token status reuses `YouTubeUploader.get_auth_status` (the google libs are already in the image).
 
-## Informasi Tambahan yang Direkomendasikan (terpasang di v1)
+## Additional Information Recommended (shipped in v1)
 
-1. **Pipeline upload agent**: upload hari ini vs daily cap (3/hari), 5 upload terakhir (judul → link YouTube), jumlah manifest pending di spool.
-2. **Kesehatan akses**: status cookies (ada/ukuran/umur) + status token OAuth per profil (missing/valid/expired) — dua penyebab gagal paling umum di VPS.
-3. **Alasan kegagalan job**: kartu job FAILED menampilkan field `error` dari status API (bukan cuma merah).
-4. **Disk**: total/free VPS + size `downloads/`, `temp/`, `output/` — disk penuh adalah failure mode terdokumentasi.
-5. **Config sanity**: `LLM_API_KEY` kosong? (metadata judul degrades), `VPS_TRANSCRIPT_MODE` aktif, jumlah clip per job riwayat.
-6. **Durasi proses** per job selesai (started_at → selesai) — bahan memantau target ≤40 menit/1 jam source.
+1. **Pipeline upload agent**: today's uploads vs the daily cap (3/day), the 5 most recent uploads (title → YouTube link), pending spool manifest count.
+2. **Access health**: cookies status (present/size/age) + OAuth token status per profile (missing/valid/expired) — the two most common VPS failure causes.
+3. **Job failure reason**: a FAILED job card shows the `error` field from the status API (not just red).
+4. **Disk**: VPS total/free + sizes of `downloads/`, `temp/`, `output/` — a full disk is a documented failure mode.
+5. **Config sanity**: `LLM_API_KEY` empty? (title metadata degrades), active `VPS_TRANSCRIPT_MODE`, clip count per finished job.
+6. **Processing time** per finished job (started_at → finished) — material for watching the ≤40 min per 1-hour-source target.
 
-Backlog (di luar v1): tombol bersihkan `temp/`/`downloads/`, restart service, notifikasi (Telegram/email) saat job gagal, `DASHBOARD_PASSWORD`, grafik tren sukses/gagal.
+Backlog (outside v1): clean `temp/`/`downloads/` buttons, service restart, notifications (Telegram/email) on job failure, `DASHBOARD_PASSWORD`, success/failure trend charts.
 
 ## File Structure
 
 ```
 vps/
-├── dashboard.html                # BARU — UI satu file (HTML+CSS+JS inline)
-├── main_pipeline.py              # MODIFY — routes /dashboard + /api/dashboard/*
-├── dashboard_service.py          # BARU — logika agregasi (summary/system), pemisah dari routes
-├── oauth_flow.py                 # BARU — state flow OAuth + exchange + verify (diagram kecil, testable)
-├── docker/docker-compose.yml     # MODIFY — mount ../agent-data:/app/agent-data (rw) di nara-vps
+├── dashboard.html                # NEW — single-file UI (HTML+CSS+JS inline)
+├── main_pipeline.py              # MODIFY — /dashboard + /api/dashboard/* routes
+├── dashboard_service.py          # NEW — aggregation logic (summary/system), separated from routes
+├── oauth_flow.py                 # NEW — OAuth flow state + exchange + verify (small diagram, testable)
+├── docker/docker-compose.yml     # MODIFY — mount ../agent-data:/app/agent-data (rw) on nara-vps
 ├── tests/
-│   ├── test_dashboard_api.py     # BARU — summary/system/cookies (mock fs & scanner)
-│   └── test_oauth_flow.py        # BARU — start/finish (InstalledAppFlow dimock), verifikasi channel
-├── DEPLOYMENT.md                 # MODIFY — section "Dashboard" (cara akses via tunnel, OAuth paste-flow, upload cookies)
-├── TESTING.md                    # MODIFY — layer integration: buka /dashboard via tunnel, cek panel
-└── README.md                     # MODIFY — sebutkan dashboard
+│   ├── test_dashboard_api.py     # NEW — summary/system/cookies (mock fs & scanner)
+│   └── test_oauth_flow.py        # NEW — start/finish (InstalledAppFlow mocked), channel verification
+├── DEPLOYMENT.md                 # MODIFY — "Dashboard" section (tunnel access, OAuth paste-flow, cookie upload)
+├── TESTING.md                    # MODIFY — integration layer: open /dashboard via the tunnel, check panels
+└── README.md                     # MODIFY — mention the dashboard
 ```
 
 ---
 
-### Task 1: Agregasi backend — `dashboard_service.py` + endpoint GET
+### Task 1: Backend aggregation — `dashboard_service.py` + GET endpoints
 
 **Files:** Create `vps/dashboard_service.py`, `vps/tests/test_dashboard_api.py`; Modify `vps/main_pipeline.py`.
 
-- [ ] TDD: test untuk `build_summary()` — jobs aktif (dari `job_flow.jobs`), riwayat dari `scan_output_folder` (dimock, cache 60s), uploads dari `/app/agent-data/data/upload_log.json` + `daily_uploads.json` (fixture JSON), pending spool count (fixture dir). Red → green.
-- [ ] TDD: test `build_system()` — disk (`shutil.disk_usage` dimock), folder sizes (subprocess `du` dimock, cache 60s), cookies status (3 kasus: file ok / tidak ada / **footgun direktori**), oauth status per profil (dimock `YouTubeUploader.get_auth_status`), config sanity. Red → green.
-- [ ] Routes `GET /api/dashboard/summary` + `/api/dashboard/system` di main_pipeline (delegasi ke dashboard_service).
-- [ ] Full suite green kedua dir. Commit: `feat(vps): dashboard summary and system endpoints`.
+- [ ] TDD: tests for `build_summary()` — active jobs (from `job_flow.jobs`), history from `scan_output_folder` (mocked, 60s cache), uploads from `/app/agent-data/data/upload_log.json` + `daily_uploads.json` (JSON fixtures), pending spool count (fixture dir). Red → green.
+- [ ] TDD: tests for `build_system()` — disk (`shutil.disk_usage` mocked), folder sizes (mocked `du` subprocess, 60s cache), cookies status (3 cases: ok file / missing / **directory footgun**), oauth status per profile (mocked `YouTubeUploader.get_auth_status`), config sanity. Red → green.
+- [ ] `GET /api/dashboard/summary` + `/api/dashboard/system` routes in main_pipeline (delegating to dashboard_service).
+- [ ] Full suite green in both dirs. Commit: `feat(vps): dashboard summary and system endpoints`.
 
-### Task 2: Upload cookies
+### Task 2: Cookie upload
 
 **Files:** Modify `vps/dashboard_service.py`, `vps/main_pipeline.py`, `vps/tests/test_dashboard_api.py`.
 
-- [ ] TDD: validasi (Netscape header ATAU ≥1 baris 7 kolom tab), penulisan ke `/app/cookies/cookies.txt`, kasus target-direktori → 409 + pesan perbaikan, ukuran maks (mis. 1MB). Red → green.
-- [ ] Route `POST /api/dashboard/cookies` (multipart) + same-origin guard.
+- [ ] TDD: validation (Netscape header OR ≥1 line with 7 tab-separated columns), writing to `/app/cookies/cookies.txt`, directory-target case → 409 + repair message, max size (e.g. 1MB). Red → green.
+- [ ] `POST /api/dashboard/cookies` route (multipart) + same-origin guard.
 - [ ] Suite green. Commit: `feat(vps): cookies upload endpoint with validation`.
 
 ### Task 3: OAuth loopback-paste flow
 
 **Files:** Create `vps/oauth_flow.py`, `vps/tests/test_oauth_flow.py`; Modify `vps/main_pipeline.py`.
 
-- [ ] TDD: `start(profile_id)` → auth_url berisi `redirect_uri=http://localhost:1` + `access_type=offline` + `prompt=consent` (InstalledAppFlow dimock); `finish(profile_id, url)` → parse code → fetch_token → tulis `creds.to_json()` ke path token profil → verifikasi channel (dimock) → return info; kasus: profil tidak ada, client_secret hilang, code invalid, redirected_url tanpa code. Red → green.
-- [ ] Routes `POST /api/dashboard/oauth/start|finish` + guard + in-memory flow state (satu aktif per profil, start baru membuang yang lama).
+- [ ] TDD: `start(profile_id)` → auth_url contains `redirect_uri=http://localhost:1` + `access_type=offline` + `prompt=consent` (InstalledAppFlow mocked); `finish(profile_id, url)` → parse code → fetch_token → write `creds.to_json()` to the profile's token path → verify channel (mocked) → return info; cases: unknown profile, missing client_secret, invalid code, redirected_url without a code. Red → green.
+- [ ] `POST /api/dashboard/oauth/start|finish` routes + guard + in-memory flow state (one active per profile; a new start discards the old one).
 - [ ] Suite green. Commit: `feat(vps): oauth loopback-paste flow endpoints`.
 
 ### Task 4: Frontend `dashboard.html`
 
-**Files:** Create `vps/dashboard.html`; Modify `vps/main_pipeline.py` (route GET /dashboard).
+**Files:** Create `vps/dashboard.html`; Modify `vps/main_pipeline.py` (GET /dashboard route).
 
-- [ ] Satu file: header + 4 panel (Jobs, Uploads, Access, System); polling `summary` tiap 15s + `system` on-load/manual; job aktif polling `/api/jobs` tiap 10s dengan progress bar per state; kartu FAILED menampilkan `error`; form upload cookies (multipart fetch); OAuth: dropdown profil → tombol "Login YouTube" (buka auth_url di tab baru) → textarea paste redirect URL → tombol selesaikan → tampilkan channel terikat. Inline CSS gelap sederhana, tanpa dependensi eksternal.
-- [ ] Route `GET /dashboard` (`send_file`). Test: status 200 + content-type text/html.
+- [ ] Single file: header + 4 panels (Jobs, Uploads, Access, System); poll `summary` every 15s + `system` on-load/manual; active jobs poll `/api/jobs` every 10s with a per-state progress bar; FAILED cards show `error`; cookie upload form (multipart fetch); OAuth: profile dropdown → "Login YouTube" button (opens auth_url in a new tab) → textarea to paste the redirect URL → finish button → show the bound channel. Simple dark inline CSS, no external dependencies.
+- [ ] `GET /dashboard` route (`send_file`). Test: status 200 + text/html content-type.
 - [ ] Commit: `feat(vps): dashboard ui`.
 
-### Task 5: Compose mount + dokumentasi
+### Task 5: Compose mount + documentation
 
 **Files:** Modify `vps/docker/docker-compose.yml`, `vps/DEPLOYMENT.md`, `vps/TESTING.md`, `vps/README.md`.
 
-- [ ] Compose: tambah `../agent-data:/app/agent-data` (rw) di nara-vps + komentar (server baca state & tulis token; agent melihat host dir sama).
-- [ ] DEPLOYMENT.md: section "Dashboard" — akses via `ssh -L 5000:127.0.0.1:5000` → buka `http://127.0.0.1:5000/dashboard`; cara OAuth paste-flow step-by-step (termasuk "browser akan bilang tidak bisa connect — itu wajar, copy URL-nya"); cara upload cookies dari dashboard menggantikan touch manual (footgun tetap disebut). TESTING.md: tambah langkah verifikasi dashboard (panel terisi, OAuth paste menghasilkan channel terikat, upload cookies terdeteksi). README: satu baris.
-- [ ] `docker compose build` + boot check + buka /dashboard via curl (HTML ter-serve) — jika Docker tersedia.
+- [ ] Compose: add `../agent-data:/app/agent-data` (rw) on nara-vps + a comment (server reads state & writes tokens; the agent sees the same host dir).
+- [ ] DEPLOYMENT.md: "Dashboard" section — access via `ssh -L 5000:127.0.0.1:5000` → open `http://127.0.0.1:5000/dashboard`; the OAuth paste-flow step by step (including "the browser will say it cannot connect — that is expected, copy the URL"); how to upload cookies from the dashboard replacing the manual touch (keep mentioning the footgun). TESTING.md: add dashboard verification steps (panels populated, OAuth paste yields a bound channel, cookie upload detected). README: one line.
+- [ ] `docker compose build` + boot check + open /dashboard via curl (HTML served) — when Docker is available.
 - [ ] Commit: `feat(vps): agent-data mount and dashboard docs`.
 
 ### Task 6: Review
 
-- [ ] Spec + quality review (pola 2-tahap seperti sebelumnya): kontrak endpoint, guard di semua POST baru, tanpa dependensi baru, docs akurat, suite green.
+- [ ] Spec + quality review (the 2-stage pattern used before): endpoint contracts, guard on every new POST, no new dependencies, accurate docs, suite green.
 
 ---
 
 ## Acceptance Criteria
 
-1. Dari PC (via SSH tunnel), `http://127.0.0.1:5000/dashboard` menampilkan 4 panel dengan data nyata.
-2. OAuth: login dari dashboard menghasilkan `tokens/token_<profile_id>.json` yang langsung dipakai agent TANPA restart (uploader memuat token saat butuh) dan menampilkan nama channel terikat.
-3. Upload cookies lewat dashboard: file tervalidasi + status panel ikut berubah; footgun direktori terdeteksi dengan pesan perbaikan.
-4. Job gagal terlihat dengan alasannya; upload hari ini vs daily cap terlihat.
-5. Semua POST dashboard dilindungi same-origin guard; tanpa dependensi pip baru; suite tetap green (78 + N baru).
+1. From a PC (via the SSH tunnel), `http://127.0.0.1:5000/dashboard` shows 4 panels with real data.
+2. OAuth: signing in from the dashboard produces `tokens/token_<profile_id>.json` that the agent uses IMMEDIATELY, without a restart (the uploader loads the token when needed), and shows the bound channel name.
+3. Cookie upload through the dashboard: the file is validated + the panel status updates; the directory footgun is detected with a repair message.
+4. Failed jobs are visible with their reasons; today's uploads vs the daily cap are visible.
+5. Every dashboard POST is protected by the same-origin guard; no new pip dependencies; the suite stays green (78 + the new N).
