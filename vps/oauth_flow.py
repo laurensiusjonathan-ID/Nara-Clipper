@@ -114,11 +114,11 @@ def start_oauth(
             return {"ok": False, "error": "google oauth libraries unavailable"}
 
         with _LOCK:
-            flow = InstalledAppFlow.from_client_secrets_file(secret_path, SCOPES)
+            flow = InstalledAppFlow.from_client_secrets_file(
+                secret_path, SCOPES, redirect_uri=REDIRECT_URI)
             auth_url, _state = flow.authorization_url(
                 access_type="offline",
                 prompt="consent",
-                redirect_uri=REDIRECT_URI,
             )
             # start baru membuang yang lama — one active flow per profile
             _ACTIVE_FLOWS[profile_id] = flow
@@ -161,7 +161,9 @@ def finish_oauth(
 
         # fetch_token is a network call (potentially seconds) — deliberately
         # OUTSIDE _LOCK so a slow exchange cannot block other profiles' flows.
-        flow.fetch_token(code=code, redirect_uri=REDIRECT_URI)
+        # redirect_uri comes from the flow itself (set at from_client_secrets_file);
+        # passing it again makes oauthlib raise duplicate-kwarg.
+        flow.fetch_token(code=code)
         token_json = flow.credentials.to_json()
         token_path = os.path.join(tokens_dir, f"token_{profile_id}.json")
         # atomic write (save_cookies pattern): the agent never sees a partial

@@ -33,9 +33,12 @@ services:
       # /app/cookies.txt): bind the cookies file at the path config expects.
       # The host file must exist as a regular file BEFORE first up (Docker
       # would create a directory otherwise and yt-dlp would fail) — see
-      # DEPLOYMENT.md. Stays RO: dashboard uploads land in ../cookies (above);
-      # a compose restart re-reads this single-file bind (new inode).
-      - ../cookies/cookies.txt:/app/cookies.txt:ro
+      # DEPLOYMENT.md. Must stay WRITABLE: yt-dlp saves the cookie jar back
+      # to this path on every YoutubeDL close(); an :ro bind makes any
+      # cookie-authenticated download crash (Errno 30, found in prod E2E).
+      # Dashboard uploads land in ../cookies (above); a compose restart
+      # re-reads this single-file bind (new inode).
+      - ../cookies/cookies.txt:/app/cookies.txt
       # persist faster-whisper model (~460MB first download)
       - ../models/hf:/root/.cache/huggingface
       # Dashboard (plan 2026-10-03): baca state agent (upload log, daily cap,
