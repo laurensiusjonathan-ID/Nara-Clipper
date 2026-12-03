@@ -59,6 +59,10 @@ _folder_sizes_cache: Dict[str, Any] = {"at": 0.0, "data": None}
 # channels.json policy default is 3/day; hardcoded here as display-only.
 DAILY_UPLOAD_CAP = 3
 
+# Persistent dashboard-managed runtime settings inside agent-data (mounted RW
+# in docker-compose so selections survive container rebuilds/restarts).
+SETTINGS_FILENAME = "dashboard_settings.json"
+
 _RECENT_UPLOADS_LIMIT = 5
 
 
@@ -325,6 +329,101 @@ def save_cookies(file_storage, container_path: str = None) -> Dict[str, Any]:
 
 
 # ============================================================
+# hook text style settings (persistent via agent-data)
+# ============================================================
+
+def _settings_path(agent_data_dir: Optional[str] = None) -> str:
+    base = DEFAULT_AGENT_DATA_DIR if agent_data_dir is None else agent_data_dir
+    return os.path.join(base, SETTINGS_FILENAME)
+
+
+def load_persisted_settings(agent_data_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Load persisted dashboard settings (if present) and apply to config."""
+    data = _read_json_file(_settings_path(agent_data_dir))
+    saved_style = data.get("hook_text_style")
+    if isinstance(saved_style, str) and saved_style in config.HOOK_TEXT_STYLE_PRESETS:
+        config.HOOK_TEXT_STYLE = saved_style
+        logger.info(f"dashboard: restored persisted HOOK_TEXT_STYLE={saved_style}")
+    return data
+
+
+def list_hook_styles() -> Dict[str, Any]:
+    """Return active hook text style and all available presets with font status."""
+    from core.hook_cover_generator import HookCoverGenerator
+
+    gen = HookCoverGenerator()
+    presets_cfg = getattr(config, "HOOK_TEXT_STYLE_PRESETS", {})
+    active = getattr(config, "HOOK_TEXT_STYLE", "viral_pop")
+    if active not in presets_cfg and presets_cfg:
+        active = "viral_pop" if "viral_pop" in presets_cfg else next(iter(presets_cfg))
+
+    presets = []
+    for key, preset in presets_cfg.items():
+        font_info = gen.resolve_font_info(key)
+        presets.append({
+            "key": key,
+            "name": preset.get("name", key),
+            "description": preset.get("description", ""),
+            "font_family": preset.get("font_family", ""),
+            "font_size": preset.get("font_size", config.HOOK_COVER_CONFIG.get("font_size", 90)),
+            "effect": preset.get("effect", "pop_shadow"),
+            "font_found": font_info["font_found"],
+            "font_file": font_info["font_file"],
+            "preview_url": f"/api/dashboard/hook-style/preview/{key}",
+        })
+
+    return {
+        "active_style": active,
+        "presets": presets,
+    }
+
+
+def save_hook_style(style_key: str, agent_data_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Validate, apply in memory, and atomically persist the active hook text style."""
+    presets_cfg = getattr(config, "HOOK_TEXT_STYLE_PRESETS", {})
+    if not isinstance(style_key, str) or style_key not in presets_cfg:
+        return {
+            "ok": False,
+            "error": f"Unknown hook text style: {style_key!r}",
+            "allowed": list(presets_cfg.keys()),
+        }
+
+    path = _settings_path(agent_data_dir)
+    tmp_path = path + ".tmp"
+    try:
+        data = _read_json_file(path)
+        data["hook_text_style"] = style_key
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, path)
+
+        config.HOOK_TEXT_STYLE = style_key
+        preset = presets_cfg[style_key]
+        logger.info(f"dashboard: updated HOOK_TEXT_STYLE={style_key}")
+        return {
+            "ok": True,
+            "active_style": style_key,
+            "name": preset.get("name", style_key),
+            "font_family": preset.get("font_family", ""),
+            "note": "Tersimpan — berlaku untuk clip dan job berikutnya.",
+        }
+    except OSError as exc:
+        logger.warning(f"dashboard: failed to persist hook style to {path}: {exc}")
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return {"ok": False, "error": f"failed to write settings file: {exc}"}
+    except Exception as exc:
+        logger.warning(f"dashboard: hook style update failed: {exc}")
+        return {"ok": False, "error": f"failed to update hook style: {exc}"}
+
+
+# ============================================================
 # public builders
 # ============================================================
 
@@ -430,9 +529,12 @@ def build_system(
             _cookie_entry(CONTAINER_COOKIES_PATH),
         ],
         "oauth": _oauth_profiles(channels_path, tokens_dir),
+        "hook_styles": list_hook_styles(),
         "config": {
             "llm_api_key_set": bool(config.get_llm_api_key()),
             "transcript_mode": config.VPS_TRANSCRIPT_MODE,
+            "ai_clip_detection_enabled": config.AI_CLIP_DETECTION_ENABLED,
             "clip_scoring_enabled": config.CLIP_SCORING_ENABLED,
+            "hook_text_style": getattr(config, "HOOK_TEXT_STYLE", "viral_pop"),
         },
     }

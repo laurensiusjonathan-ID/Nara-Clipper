@@ -27,6 +27,7 @@ DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
 CLIPS_DIR = os.path.join(BASE_DIR, "clips")
 TEMP_DIR = os.path.join(BASE_DIR, "temp")
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
+FONTS_DIR = os.path.join(BASE_DIR, "assets", "fonts")
 
 # yt-dlp settings
 # Browser for cookies: "chrome", "firefox", "edge", "brave", or None to disable
@@ -234,9 +235,9 @@ HOOK_COVER_CONFIG = {
     "tts_max_speedup": 1.15,          # Max TTS speedup if duration > max (1.15 = 15% faster, still natural)
 }
 
-# Active Hook Text Style - change this to switch presets
+# Active Hook Text Style - change this to switch presets (or via dashboard / env)
 # Options: "viral_pop", "neon_energy", "clean_pro", "cinematic"
-HOOK_TEXT_STYLE = "viral_pop"
+HOOK_TEXT_STYLE = os.getenv("HOOK_TEXT_STYLE", "viral_pop")
 
 # Hook Text Style Presets - Viral TikTok/Shorts styles
 HOOK_TEXT_STYLE_PRESETS = {
@@ -245,8 +246,9 @@ HOOK_TEXT_STYLE_PRESETS = {
         "description": "Classic TikTok hook - bold, pop shadow, high energy",
         "font_family": "Bangers",
         "font_paths": [
-            "C:/Windows/Fonts/Bangers-Regular.ttf",
+            os.path.join(FONTS_DIR, "Bangers-Regular.ttf"),
             "assets/fonts/Bangers-Regular.ttf",
+            "C:/Windows/Fonts/Bangers-Regular.ttf",
         ],
         "font_size": 95,
         "text_color": "#FFFFFF",
@@ -264,8 +266,9 @@ HOOK_TEXT_STYLE_PRESETS = {
         "description": "Gaming/night vibe - cyan glow effect",
         "font_family": "Fredoka One",
         "font_paths": [
-            "C:/Windows/Fonts/FredokaOne-Regular.ttf",
+            os.path.join(FONTS_DIR, "FredokaOne-Regular.ttf"),
             "assets/fonts/FredokaOne-Regular.ttf",
+            "C:/Windows/Fonts/FredokaOne-Regular.ttf",
         ],
         "font_size": 90,
         "text_color": "#FFFFFF",
@@ -283,8 +286,9 @@ HOOK_TEXT_STYLE_PRESETS = {
         "description": "Professional look - double stroke, versatile",
         "font_family": "Poppins",
         "font_paths": [
-            "C:/Windows/Fonts/Poppins-Black.ttf",
+            os.path.join(FONTS_DIR, "Poppins-Black.ttf"),
             "assets/fonts/Poppins-Black.ttf",
+            "C:/Windows/Fonts/Poppins-Black.ttf",
             "C:/Windows/Fonts/Poppins-Bold.ttf",
         ],
         "font_size": 88,
@@ -303,8 +307,9 @@ HOOK_TEXT_STYLE_PRESETS = {
         "description": "Premium trailer look - 3D stack shadow",
         "font_family": "Oswald",
         "font_paths": [
-            "C:/Windows/Fonts/Oswald-Bold.ttf",
+            os.path.join(FONTS_DIR, "Oswald-Bold.ttf"),
             "assets/fonts/Oswald-Bold.ttf",
+            "C:/Windows/Fonts/Oswald-Bold.ttf",
             "C:/Windows/Fonts/Oswald-Regular.ttf",
         ],
         "font_size": 92,

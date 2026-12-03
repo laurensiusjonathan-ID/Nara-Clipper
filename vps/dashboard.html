@@ -100,7 +100,7 @@
   }
   button:hover { filter: brightness(1.1); }
   button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
-  select, textarea {
+  select, textarea, input[type="text"] {
     background: #0d0f13; color: var(--text); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 8px; font: inherit; width: 100%;
   }
@@ -113,6 +113,47 @@
   .result.warn { color: var(--amber); }
   .result.bad { color: var(--red); }
   .hidden { display: none; }
+
+  .panel-wide { grid-column: 1 / -1; }
+  .hook-toolbar {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .hook-toolbar input[type="text"] { flex: 1; min-width: 220px; width: auto; }
+  .hook-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+  }
+  .hook-card {
+    display: flex; flex-direction: column; text-align: left;
+    background: #11141a; color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 0; overflow: hidden; cursor: pointer;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .hook-card:hover { filter: none; border-color: rgba(79,140,255,.7); }
+  .hook-card.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .hook-card:disabled { opacity: .65; cursor: wait; }
+  .hook-preview-wrap {
+    position: relative; width: 100%; aspect-ratio: 540 / 250;
+    background: #0d0f13; border-bottom: 1px solid var(--border); overflow: hidden;
+  }
+  .hook-preview-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .hook-active-pill {
+    position: absolute; top: 8px; right: 8px;
+    background: var(--accent); color: #fff;
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    padding: 2px 8px; border-radius: 999px;
+  }
+  .hook-meta { padding: 10px 12px; }
+  .hook-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+  .hook-name { font-weight: 700; font-size: 14px; }
+  .hook-font { font-size: 12px; color: var(--muted); }
+  .hook-desc { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .hook-chips { margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -182,6 +223,22 @@
     <div id="folder-sizes"></div>
     <div id="config-chips" style="margin-top:8px"></div>
     <div class="err hidden" id="system-err"></div>
+  </section>
+
+  <!-- ================= HOOK TEXT STYLE ================= -->
+  <section class="panel panel-wide" id="panel-hook-style">
+    <h2>Gaya Judul Hook <span class="cnt" id="hook-active-label"></span></h2>
+    <div class="small muted" style="margin-bottom:8px">
+      Klik salah satu kartu untuk memilih font &amp; efek judul cover hook. Preview di bawah dirender langsung oleh Pillow di server (persis seperti hasil video 1080×1920).
+    </div>
+    <div class="hook-toolbar">
+      <input type="text" id="hook-sample-input" maxlength="80" placeholder='Coba teks contoh, mis. "TIKTOK SHOP TUTUP, BARU BANGUN PABRIK"'>
+      <button class="ghost" id="btn-hook-preview" type="button">Update Contoh</button>
+      <button class="ghost" id="btn-hook-reset-sample" type="button">Reset Teks</button>
+    </div>
+    <div class="hook-grid" id="hook-style-grid"></div>
+    <div class="result" id="hook-style-result"></div>
+    <div class="err hidden" id="hook-style-err"></div>
   </section>
 </main>
 
@@ -488,14 +545,109 @@ function renderSystem(system) {
   }).join("");
 
   const cfg = system.config || {};
+  const aiClipOn = cfg.ai_clip_detection_enabled ?? true;
+  const clipModeChip = aiClipOn
+    ? '<span class="chip ok">✓ AI Clip Detection: aktif</span>'
+    : '<span class="chip">Clip scoring (legacy): ' + (cfg.clip_scoring_enabled ? "aktif" : "nonaktif") + "</span>";
   $("config-chips").innerHTML =
     (cfg.llm_api_key_set
       ? '<span class="chip ok">✓ LLM_API_KEY terisi</span>'
       : '<span class="chip bad">✗ LLM_API_KEY kosong — judul YouTube degrades tanpa ini</span>') +
     '<span class="chip">Mode transkrip: ' + esc(cfg.transcript_mode ?? "?") + "</span>" +
-    '<span class="chip">Clip scoring: ' + (cfg.clip_scoring_enabled ? "aktif" : "nonaktif") + "</span>";
+    clipModeChip +
+    '<span class="chip">Gaya hook: ' + esc(cfg.hook_text_style ?? "viral_pop") + "</span>";
   setErr("system-err", null);
 }
+
+// ---------- panel: hook text style ----------
+let hookStylesState = { active_style: "viral_pop", presets: [] };
+let hookSampleText = "";
+
+function hookPreviewSrc(preset) {
+  const base = preset.preview_url || ("/api/dashboard/hook-style/preview/" + encodeURIComponent(preset.key));
+  return hookSampleText ? base + "?text=" + encodeURIComponent(hookSampleText) : base;
+}
+
+function renderHookStyles(payload) {
+  if (!payload || !Array.isArray(payload.presets)) return;
+  hookStylesState = payload;
+  const activeKey = payload.active_style || "viral_pop";
+  const activePreset = payload.presets.find((p) => p.key === activeKey);
+  $("hook-active-label").textContent = activePreset
+    ? "· " + activePreset.name + " (" + activePreset.font_family + ")"
+    : "· " + activeKey;
+
+  const grid = $("hook-style-grid");
+  grid.innerHTML = payload.presets.map((p) => {
+    const isActive = p.key === activeKey;
+    const fontChip = p.font_found
+      ? '<span class="chip ok">✓ ' + esc(p.font_file || p.font_family) + "</span>"
+      : '<span class="chip bad">⚠ fallback: ' + esc(p.font_file || "default") + "</span>";
+    return '<button type="button" class="hook-card' + (isActive ? " active" : "") + '" ' +
+      'data-style="' + esc(p.key) + '" aria-pressed="' + (isActive ? "true" : "false") + '">' +
+      '<div class="hook-preview-wrap">' +
+        '<img class="hook-preview-img" src="' + esc(hookPreviewSrc(p)) + '" alt="Contoh font ' + esc(p.name) + '" loading="lazy">' +
+        (isActive ? '<span class="hook-active-pill">Aktif</span>' : "") +
+      "</div>" +
+      '<div class="hook-meta">' +
+        '<div class="hook-title-row"><span class="hook-name">' + esc(p.name) + '</span>' +
+        '<span class="hook-font">' + esc(p.font_family) + " · " + esc(p.font_size) + "px</span></div>" +
+        '<div class="hook-desc">' + esc(p.description) + "</div>" +
+        '<div class="hook-chips">' + fontChip + '<span class="chip">' + esc(p.effect) + "</span></div>" +
+      "</div>" +
+      "</button>";
+  }).join("");
+
+  grid.querySelectorAll(".hook-card").forEach((btn) => {
+    btn.addEventListener("click", () => selectHookStyle(btn.dataset.style));
+  });
+  setErr("hook-style-err", null);
+}
+
+async function selectHookStyle(styleKey) {
+  if (!styleKey) return;
+  const out = $("hook-style-result");
+  const cards = $("hook-style-grid").querySelectorAll(".hook-card");
+  cards.forEach((b) => { b.disabled = true; });
+  out.className = "result";
+  out.textContent = "Menyimpan gaya judul…";
+  try {
+    const { ok, data } = await fetchJSON("/api/dashboard/hook-style", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ style: styleKey }),
+    });
+    if (ok && data.ok) {
+      hookStylesState.active_style = data.active_style;
+      renderHookStyles(hookStylesState);
+      out.className = "result ok";
+      out.textContent = "Aktif: " + (data.name || data.active_style) + " (" + (data.font_family || "") + ") — " + (data.note || "Tersimpan.");
+      loadSystem();
+    } else {
+      out.className = "result bad";
+      out.textContent = "Gagal menyimpan: " + (data.error || "http " + ok);
+    }
+  } catch (e) {
+    out.className = "result bad";
+    out.textContent = "Gagal menyimpan gaya judul: " + e;
+  } finally {
+    $("hook-style-grid").querySelectorAll(".hook-card").forEach((b) => { b.disabled = false; });
+  }
+}
+
+function applyHookSampleText() {
+  hookSampleText = $("hook-sample-input").value.trim();
+  renderHookStyles(hookStylesState);
+}
+$("btn-hook-preview").addEventListener("click", applyHookSampleText);
+$("hook-sample-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); applyHookSampleText(); }
+});
+$("btn-hook-reset-sample").addEventListener("click", () => {
+  $("hook-sample-input").value = "";
+  hookSampleText = "";
+  renderHookStyles(hookStylesState);
+});
 
 async function loadSystem() {
   try {
@@ -503,6 +655,7 @@ async function loadSystem() {
     if (!ok) throw new Error("http error");
     renderAccess(data);
     renderSystem(data);
+    if (data.hook_styles) renderHookStyles(data.hook_styles);
     stampRefresh();
   } catch (e) {
     setErr("system-err", "Gagal memuat status sistem (coba tombol Refresh Sistem).");

@@ -4,6 +4,7 @@ Hook Cover Generator for viral clips (Story 1.6)
 Generates eye-catching cover videos with hook text, Ken Burns effect, and TTS VO
 """
 
+import io
 import os
 import subprocess
 import asyncio
@@ -358,32 +359,108 @@ class HookCoverGenerator:
 
         return '\n'.join(lines)
 
-    def _render_text_to_image(
+    @staticmethod
+    def _fallback_font_paths() -> List[str]:
+        """Cross-platform bold/sans fallback fonts when a preset's TTF is missing."""
+        fonts_dir = getattr(config, 'FONTS_DIR', os.path.join(config.BASE_DIR, 'assets', 'fonts'))
+        return [
+            os.path.join(fonts_dir, "Bangers-Regular.ttf"),
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "C:/Windows/Fonts/impact.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+
+    @staticmethod
+    def _expand_font_candidates(paths: List[str]) -> List[str]:
+        """Expand relative font paths against config.BASE_DIR while preserving order."""
+        seen = set()
+        expanded = []
+        for path in paths:
+            if not path:
+                continue
+            candidates = [path]
+            if not os.path.isabs(path):
+                candidates.append(os.path.join(config.BASE_DIR, path))
+            for cand in candidates:
+                norm = os.path.normpath(cand)
+                if norm not in seen:
+                    seen.add(norm)
+                    expanded.append(cand)
+        return expanded
+
+    def resolve_font_info(self, style_key: str) -> Dict:
+        """Report which font file resolves for a preset without rendering."""
+        presets = getattr(config, 'HOOK_TEXT_STYLE_PRESETS', {})
+        text_style = presets.get(style_key, {})
+        for path in self._expand_font_candidates(text_style.get('font_paths', [])):
+            if os.path.isfile(path):
+                return {
+                    "font_found": True,
+                    "font_file": os.path.basename(path),
+                    "font_path": path,
+                }
+        for path in self._expand_font_candidates(self._fallback_font_paths()):
+            if os.path.isfile(path):
+                return {
+                    "font_found": False,
+                    "font_file": os.path.basename(path),
+                    "font_path": path,
+                }
+        return {"font_found": False, "font_file": None, "font_path": None}
+
+    def _load_font(self, text_style: Dict, font_size: int) -> Tuple[ImageFont.ImageFont, Optional[str], bool]:
+        """Load preset TTF, falling back to Linux/Windows system fonts, then sized PIL default."""
+        default_preset_paths = [
+            os.path.join(getattr(config, 'FONTS_DIR', os.path.join(config.BASE_DIR, 'assets', 'fonts')), "Bangers-Regular.ttf"),
+            "C:/Windows/Fonts/impact.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+        preset_paths = self._expand_font_candidates(text_style.get('font_paths', default_preset_paths))
+        for font_path in preset_paths:
+            if os.path.isfile(font_path):
+                try:
+                    font = ImageFont.truetype(font_path, font_size)
+                    logger.info(f"Loaded font: {font_path}")
+                    return font, font_path, True
+                except Exception:
+                    continue
+
+        for font_path in self._expand_font_candidates(self._fallback_font_paths()):
+            if os.path.isfile(font_path):
+                try:
+                    font = ImageFont.truetype(font_path, font_size)
+                    logger.warning(f"Using fallback font: {font_path}")
+                    return font, font_path, False
+                except Exception:
+                    continue
+
+        # Pillow >= 10.1 supports size= on load_default(); avoids the tiny 10px bitmap font
+        try:
+            font = ImageFont.load_default(size=font_size)
+        except TypeError:
+            font = ImageFont.load_default()
+        logger.warning(f"Using Pillow default font (requested size={font_size})")
+        return font, None, False
+
+    def _render_text_layer(
         self,
         text: str,
         style: Dict,
         width: int = 1080,
-        height: int = 1920
-    ) -> str:
-        """
-        Render hook text to a PNG image using PIL with configurable style presets.
-        Supports multiple effects: pop_shadow, neon_glow, double_stroke, 3d_stack.
-
-        Args:
-            text: Hook text to render
-            style: Style configuration
-            width: Image width
-            height: Image height
-
-        Returns:
-            Path to generated PNG image
-        """
-        import tempfile
+        height: int = 1920,
+        text_style_key: Optional[str] = None,
+    ) -> Tuple[Image.Image, int]:
+        """Render hook text onto a transparent RGBA PIL Image and return (image, text_bottom_y)."""
         import re
-        from PIL import ImageFilter
 
         # Get active text style preset
-        text_style_key = getattr(config, 'HOOK_TEXT_STYLE', 'viral_pop')
+        if not text_style_key:
+            text_style_key = getattr(config, 'HOOK_TEXT_STYLE', 'viral_pop')
         text_style_presets = getattr(config, 'HOOK_TEXT_STYLE_PRESETS', {})
         text_style = text_style_presets.get(text_style_key, text_style_presets.get('viral_pop', {}))
 
@@ -412,43 +489,8 @@ class HookCoverGenerator:
         img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
 
-        # Get font from preset
-        font_paths = text_style.get('font_paths', [
-            "C:/Windows/Fonts/impact.ttf",
-            "C:/Windows/Fonts/arialbd.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-        ])
-
         font_size = text_style.get('font_size', self.config.get('font_size', 90))
-        font = None
-
-        for font_path in font_paths:
-            if os.path.exists(font_path):
-                try:
-                    font = ImageFont.truetype(font_path, font_size)
-                    logger.info(f"Loaded font: {font_path}")
-                    break
-                except Exception:
-                    continue
-
-        if font is None:
-            # Fallback to system fonts
-            fallback_fonts = [
-                "C:/Windows/Fonts/impact.ttf",
-                "C:/Windows/Fonts/arialbd.ttf",
-                "C:/Windows/Fonts/arial.ttf",
-            ]
-            for font_path in fallback_fonts:
-                if os.path.exists(font_path):
-                    try:
-                        font = ImageFont.truetype(font_path, font_size)
-                        logger.warning(f"Using fallback font: {font_path}")
-                        break
-                    except Exception:
-                        continue
-            if font is None:
-                font = ImageFont.load_default()
-                logger.warning("Using default font")
+        font, _, _ = self._load_font(text_style, font_size)
 
         # Get colors from preset
         text_color_hex = text_style.get('text_color', style.get('color', '#FFFFFF'))
@@ -458,7 +500,7 @@ class HookCoverGenerator:
         wrapped_lines = self._wrap_text_for_pil(text, font, width - 100, draw)
 
         # Calculate total text height
-        line_spacing = 15
+        line_spacing = 18
         line_heights = []
         for line in wrapped_lines:
             bbox = draw.textbbox((0, 0), line, font=font)
@@ -485,15 +527,133 @@ class HookCoverGenerator:
             # Default: simple outline
             self._render_simple_outline(draw, wrapped_lines, font, text_color, text_style, width, y, line_heights, line_spacing)
 
-        # Save to temp file
-        temp_path = tempfile.mktemp(suffix='.png')
-        img.save(temp_path, 'PNG')
-
         # Calculate text bottom position for source overlay positioning
         text_bottom_y = y + total_height
-
         logger.info(f"Rendered hook text with style '{text_style_key}', effect '{effect}'")
+        return img, text_bottom_y
+
+    def _render_text_to_image(
+        self,
+        text: str,
+        style: Dict,
+        width: int = 1080,
+        height: int = 1920,
+        text_style_key: Optional[str] = None,
+    ) -> Tuple[str, int]:
+        """
+        Render hook text to a PNG image using PIL with configurable style presets.
+        Supports multiple effects: pop_shadow, neon_glow, double_stroke, 3d_stack.
+
+        Returns:
+            Tuple of (path to generated PNG image, text_bottom_y)
+        """
+        import tempfile
+
+        img, text_bottom_y = self._render_text_layer(
+            text=text,
+            style=style,
+            width=width,
+            height=height,
+            text_style_key=text_style_key,
+        )
+        temp_path = tempfile.mktemp(suffix='.png')
+        img.save(temp_path, 'PNG')
         return temp_path, text_bottom_y
+
+    def render_style_preview_png(
+        self,
+        style_key: str,
+        sample_text: Optional[str] = None,
+        source_label: str = "Source: SUARA BERKELAS",
+    ) -> bytes:
+        """Render a WYSIWYG PNG preview card for a hook text style preset.
+
+        Renders at full 1080px horizontal scale (exact 9:16 video metrics) and
+        downscales cleanly to 540x250 so font proportions, stroke, shadows, and
+        Source label ratio match real rendered clips 1:1.
+        """
+        presets = getattr(config, 'HOOK_TEXT_STYLE_PRESETS', {})
+        if style_key not in presets:
+            raise KeyError(f"Unknown hook text style: {style_key}")
+
+        text = (sample_text or '').strip()
+        if not text:
+            text = '"RAHASIA SUKSES YANG JARANG DIBAHAS"'
+        else:
+            text = text[:80]
+
+        canvas_w, canvas_h = 1080, 500
+        quote_style = self.styles.get('quote', {'color': '#FFFFFF'})
+        text_img, text_bottom_y = self._render_text_layer(
+            text=text,
+            style=quote_style,
+            width=canvas_w,
+            height=canvas_h,
+            text_style_key=style_key,
+        )
+
+        # Blurred-podcast-like dark studio gradient background
+        bg = Image.new('RGBA', (canvas_w, canvas_h), (24, 26, 34, 255))
+        bg_draw = ImageDraw.Draw(bg)
+        for row in range(canvas_h):
+            t = row / max(1, canvas_h - 1)
+            r = int(48 - 26 * t)
+            g = int(42 - 20 * t)
+            b = int(46 - 16 * t)
+            bg_draw.line([(0, row), (canvas_w, row)], fill=(r, g, b, 255))
+
+        # Subtle warm radial highlight behind the text (mimics blurred speaker frame)
+        glow = Image.new('RGBA', (canvas_w, canvas_h), (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(glow)
+        glow_draw.ellipse(
+            [(canvas_w * 0.2, canvas_h * 0.05), (canvas_w * 0.8, canvas_h * 0.95)],
+            fill=(110, 92, 82, 75),
+        )
+        from PIL import ImageFilter
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=90))
+        bg = Image.alpha_composite(bg, glow)
+
+        # Shift text slightly upward when source_label is present so the whole block stays balanced
+        composed = Image.new('RGBA', (canvas_w, canvas_h), (0, 0, 0, 0))
+        shift_y = -28 if source_label else 0
+        composed.paste(text_img, (0, shift_y), text_img)
+        out = Image.alpha_composite(bg, composed)
+
+        if source_label:
+            src_draw = ImageDraw.Draw(out)
+            src_font = None
+            for cand in (
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            ):
+                if os.path.isfile(cand):
+                    try:
+                        src_font = ImageFont.truetype(cand, 36)
+                        break
+                    except Exception:
+                        continue
+            if src_font is None:
+                try:
+                    src_font = ImageFont.load_default(size=36)
+                except TypeError:
+                    src_font = ImageFont.load_default()
+
+            bbox = src_draw.textbbox((0, 0), source_label, font=src_font)
+            sw = bbox[2] - bbox[0]
+            sx = (canvas_w - sw) // 2
+            sy = min(canvas_h - 54, max(text_bottom_y + shift_y + 36, canvas_h - 86))
+            # Match ffmpeg drawtext opacity=0.6 white + 2px black border
+            for dx in (-2, 0, 2):
+                for dy in (-2, 0, 2):
+                    if dx or dy:
+                        src_draw.text((sx + dx, sy + dy), source_label, font=src_font, fill=(0, 0, 0, 155))
+            src_draw.text((sx, sy), source_label, font=src_font, fill=(255, 255, 255, 175))
+
+        preview = out.convert('RGB').resize((540, 250), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        preview.save(buf, format='PNG', optimize=True)
+        return buf.getvalue()
 
     def _render_pop_shadow(self, draw, lines, font, text_color, style, width, y, line_heights, line_spacing):
         """Render text with pop shadow effect (yellow/colored drop shadow)."""

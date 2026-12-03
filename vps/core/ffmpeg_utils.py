@@ -186,6 +186,18 @@ def get_video_info(video_path: str) -> Tuple[int, int, float, int]:
     return width, height, fps, total_frames
 
 
+def _resolve_drawtext_fontfile() -> Optional[str]:
+    """Find an installed sans-serif TTF for FFmpeg drawtext across Linux and Windows."""
+    for path in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+    ):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def build_source_overlay_filter(
     source_channel: str,
     target_height: int = 1920,
@@ -217,11 +229,14 @@ def build_source_overlay_filter(
     offset = y_offset if y_offset is not None else 346
     y_position = target_height - offset
 
+    fontfile = _resolve_drawtext_fontfile()
+    font_part = f"fontfile='{escape_ffmpeg_path(fontfile)}':" if fontfile else ""
+
     # Semi-transparent white text with black outline
     alpha = opacity
     filter_str = (
         f"drawtext=text='Source\\: {escaped_channel}':"
-        f"fontfile=/Windows/Fonts/arial.ttf:"
+        f"{font_part}"
         f"fontsize={font_size}:"
         f"fontcolor=white@{alpha}:"
         f"borderw=2:"

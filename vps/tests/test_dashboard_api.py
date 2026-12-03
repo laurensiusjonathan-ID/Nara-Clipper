@@ -296,6 +296,7 @@ def test_system_config_sanity(monkeypatch):
     assert system["config"]["llm_api_key_set"] is False
 
     assert system["config"]["transcript_mode"] == config.VPS_TRANSCRIPT_MODE
+    assert system["config"]["ai_clip_detection_enabled"] == config.AI_CLIP_DETECTION_ENABLED
     assert system["config"]["clip_scoring_enabled"] == config.CLIP_SCORING_ENABLED
 
 

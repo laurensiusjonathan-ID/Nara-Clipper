@@ -36,7 +36,7 @@ load_dotenv()
 
 # fail-fast: config must load (and resolve to the vps/ copy) at import time
 import config
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, Response, jsonify, request, send_file
 from flask_cors import CORS
 
 # Pre-gate patch point for tests: main_pipeline.pre_gate_url (gate imports only
@@ -59,6 +59,7 @@ import job_flow
 # Dashboard aggregation (plan 2026-10-03-vps-dashboard): read-only builders for
 # /api/dashboard/*; imports only config/core — no circular import.
 import dashboard_service
+dashboard_service.load_persisted_settings()
 
 # OAuth loopback-paste flow (plan Task 3): auth-URL builder + code exchange.
 import oauth_flow
@@ -686,6 +687,56 @@ def dashboard_summary():
 def dashboard_system():
     """Disk, folder sizes, cookies/OAuth access state, config sanity."""
     return jsonify(dashboard_service.build_system())
+
+
+@app.route('/api/dashboard/hook-style', methods=['GET'])
+def dashboard_hook_style_get():
+    """List available hook text style presets, resolved font status, and active style."""
+    return jsonify(dashboard_service.list_hook_styles())
+
+
+@app.route('/api/dashboard/hook-style', methods=['POST'])
+def dashboard_hook_style_set():
+    """Switch and persist the active hook text style (same-origin guarded)."""
+    origin_error = _require_same_origin()
+    if origin_error:
+        return origin_error
+
+    try:
+        data = request.get_json(silent=True) or {}
+        style = data.get('style')
+        if not style:
+            return jsonify({'ok': False, 'error': 'style is required'}), 400
+
+        result = dashboard_service.save_hook_style(style)
+        return jsonify(result), (200 if result.get('ok') else 400)
+
+    except Exception as e:
+        logger.exception(f"Hook style update error: {e}")
+        return jsonify({'ok': False, 'error': 'Failed to update hook text style'}), 500
+
+
+@app.route('/api/dashboard/hook-style/preview/<style_key>', methods=['GET'])
+def dashboard_hook_style_preview(style_key: str):
+    """Render a WYSIWYG PNG preview of the given hook text style using PIL."""
+    if style_key not in config.HOOK_TEXT_STYLE_PRESETS:
+        return jsonify({'error': f'Unknown hook text style: {style_key}'}), 404
+
+    try:
+        sample_text = (request.args.get('text') or '').strip()
+        png_bytes = job_flow.hook_cover_generator.render_style_preview_png(
+            style_key,
+            sample_text=sample_text or None,
+        )
+        cache_header = 'no-store' if sample_text else 'public, max-age=300'
+        return Response(
+            png_bytes,
+            mimetype='image/png',
+            headers={'Cache-Control': cache_header},
+        )
+    except Exception as e:
+        logger.exception(f"Hook style preview error for {style_key}: {e}")
+        return jsonify({'error': 'Failed to render hook style preview'}), 500
 
 
 @app.route('/api/dashboard/cookies', methods=['POST'])
