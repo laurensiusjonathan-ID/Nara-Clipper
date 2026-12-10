@@ -216,5 +216,29 @@ class StateStore:
                 continue
             if upload_profile_id and row.get("upload_profile_id") != upload_profile_id:
                 continue
-                return True
+            return True
+        return False
+
+    def update_upload_log_entry(
+        self,
+        dedupe_key: str,
+        upload_profile_id: str | None,
+        patch: Dict[str, Any],
+    ) -> bool:
+        """Patch the FIRST log entry matching (dedupe_key, upload_profile_id)
+        — same matching rules as has_upload_dedupe_key — with the given keys.
+
+        Used to back-fill fields that are only known after the log row was
+        written (e.g. archived_clip_path once the spool archive succeeded).
+        Returns True when a row was found and updated.
+        """
+        data = self._read_json(self.upload_log_file)
+        for row in data.get("uploads", []):
+            if row.get("dedupe_key") != dedupe_key:
+                continue
+            if upload_profile_id and row.get("upload_profile_id") != upload_profile_id:
+                continue
+            row.update(patch)
+            self._write_json(self.upload_log_file, data)
+            return True
         return False

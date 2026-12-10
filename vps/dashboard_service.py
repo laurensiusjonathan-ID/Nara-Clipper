@@ -26,6 +26,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+import requests
+
 import config
 from core import history_scanner
 from core.utils import logger
@@ -50,14 +52,18 @@ SYSTEM_CACHE_TTL = 60   # seconds
 HISTORY_JOBS_LIMIT = 100
 
 # Module-level timestamp caches for the expensive parts (folder walk / du
-# subprocess). Shape: {"at": epoch_seconds, "data": ...}.
+# subprocess / Tebar API reads). Shape: {"at": epoch_seconds, "data": ...}.
 _history_cache: Dict[str, Any] = {"at": 0.0, "data": []}
 _folder_sizes_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_tebar_cache: Dict[str, Any] = {"at": 0.0, "data": None}
 
-# The daily upload cap the agent enforces via its own MAX_DAILY_UPLOADS env
-# (agent process reads it — NOT this one, do not import agent settings).
-# channels.json policy default is 3/day; hardcoded here as display-only.
-DAILY_UPLOAD_CAP = 3
+# The daily upload cap is read per-request via _daily_cap(): the agent
+# enforces its own MAX_DAILY_UPLOADS env / channels.json policy per upload
+# profile (agent process reads them — NOT this one, do not import agent
+# settings); the dashboard mirrors the number aggregated over ALL upload
+# profiles (× profile count) so the "today" badge is honest. Fallback when
+# neither is set: 3/day per profile (the channels.json policy default).
+DAILY_UPLOAD_CAP_FALLBACK = 3
 
 # Persistent dashboard-managed runtime settings inside agent-data (mounted RW
 # in docker-compose so selections survive container rebuilds/restarts).
@@ -223,6 +229,230 @@ def _oauth_profiles(channels_path: str, tokens_dir: str) -> List[Dict[str, Any]]
             "client_secret_exists": client_secret_exists,
         })
     return out
+
+
+# ============================================================
+# upload backend (Tebar) read-only status (spec-vps-tebar-uploader)
+# ============================================================
+
+TEBAR_CACHE_TTL = 60  # seconds
+TEBAR_PUBLISH_URL = "https://publish.tebar.app"
+TEBAR_API_TIMEOUT_S = 10
+
+
+def _daily_cap(channels_path: str) -> int:
+    """Mirror the agent's daily-cap resolution, aggregated over all upload
+    profiles: MAX_DAILY_UPLOADS env wins, else channels.json
+    policy.max_daily_uploads, else 3 — then multiplied by the number of
+    upload_profiles (min 1) because the agent enforces the cap PER PROFILE
+    while the dashboard badge sums today's uploads across profiles. Display
+    only — the agent enforces its own value.
+    """
+    channels = _read_json_file(channels_path)
+    policy = channels.get("policy")
+    policy_cap = policy.get("max_daily_uploads") if isinstance(policy, dict) else None
+    try:
+        cap = int(policy_cap)
+    except (TypeError, ValueError):
+        cap = DAILY_UPLOAD_CAP_FALLBACK
+
+    raw = os.getenv("MAX_DAILY_UPLOADS")
+    if raw:
+        try:
+            cap = int(raw)
+        except ValueError:
+            pass  # keep the policy/config value (agent does the same)
+
+    profiles = channels.get("upload_profiles")
+    profile_count = len(profiles) if isinstance(profiles, list) else 0
+    return max(0, cap) * max(1, profile_count)
+
+
+def _tebar_env_snapshot() -> Dict[str, Any]:
+    """Resolve the upload backend from env WITHOUT importing agent code (the
+    dashboard is a separate server process; see the module docstring).
+    Mirrors agent settings.resolve_upload_backend: UPLOAD_BACKEND tebar/youtube
+    overrides; otherwise TEBAR_API_KEY non-empty -> tebar. The key VALUE is
+    never returned — only whether it is set. The base URL is stripped BEFORE
+    the fallback so a whitespace-only override cannot yield an empty host
+    (review pass 2; mirrors settings.get_tebar_api_base_url)."""
+    override = (os.getenv("UPLOAD_BACKEND") or "").strip().lower() or "auto"
+    has_key = bool((os.getenv("TEBAR_API_KEY") or "").strip())
+    if override in ("", "auto"):
+        backend = "tebar" if has_key else "youtube"
+    elif override == "tebar":
+        backend = "tebar"
+    elif override == "youtube":
+        backend = "youtube"
+    else:
+        backend = None  # invalid override — surface as an error, degrade
+    raw_base = (os.getenv("TEBAR_API_BASE_URL") or "").strip()
+    base_url = (raw_base or "https://api.tebar.app/v1").rstrip("/")
+    return {"override": override, "has_key": has_key, "backend": backend,
+            "base_url": base_url}
+
+
+def _tebar_fetch_json(base_url: str, path: str, api_key: str) -> Any:
+    """One GET against the Tebar API; raises on any failure (callers wrap)."""
+    resp = requests.get(
+        f"{base_url}{path}",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=TEBAR_API_TIMEOUT_S,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _tebar_account_list(payload: Any) -> List[Dict[str, Any]]:
+    """Accept a bare list or {"accounts": [...]} / {"data": [...]} envelopes."""
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("accounts", "data"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def _tebar_bindings(
+    channels_path: str, youtube_accounts: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Per-upload-profile Tebar binding read from channels.json (read-only).
+
+    binding_source: "profile" (tebar_account_id field), "env"
+    (TEBAR_YOUTUBE_ACCOUNT_ID fallback) or "none" — the latter gets a
+    copy-paste JSON snippet suggesting the first active YouTube account id.
+
+    binding_valid: True/False when the accounts list is known (was the bound
+    id fetched from Tebar as an ACTIVE youtube account?) — a False means the
+    agent will fail fast on its next run and must surface as a warning chip;
+    None when the validity is unknown (backend not tebar / accounts not
+    fetched / no binding). Only public account UUIDs are rendered, never the
+    API key.
+    """
+    channels = _read_json_file(channels_path)
+    profiles = channels.get("upload_profiles")
+    if not isinstance(profiles, list):
+        return []
+
+    active_ids = {
+        str(account.get("id") or "")
+        for account in youtube_accounts
+        if account.get("platform") == "youtube" and account.get("status") == "active"
+    }
+    env_fallback = (os.getenv("TEBAR_YOUTUBE_ACCOUNT_ID") or "").strip()
+    suggested_id = sorted(active_ids)[0] if active_ids else ""
+
+    out: List[Dict[str, Any]] = []
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        profile_id = profile.get("profile_id")
+        explicit = str(profile.get("tebar_account_id") or "").strip()
+        if explicit:
+            source, value = "profile", explicit
+        elif env_fallback:
+            source, value = "env", env_fallback
+        else:
+            source, value = "none", ""
+
+        if not value or not active_ids:
+            binding_valid: Optional[bool] = None
+        else:
+            binding_valid = value in active_ids
+
+        entry: Dict[str, Any] = {
+            "profile_id": profile_id,
+            "label": profile.get("label"),
+            "tebar_account_id": value,
+            "binding_source": source,
+            "binding_valid": binding_valid,
+            "snippet": None,
+        }
+        if source == "none":
+            entry["snippet"] = json.dumps(
+                {
+                    "profile_id": profile_id,
+                    "tebar_account_id": suggested_id or "<id-akun-youtube-di-tebar>",
+                },
+                ensure_ascii=False,
+            )
+            # review pass 2: the suggested UUID is arbitrary (sorted first of
+            # the active list) — label it so operators match it against the
+            # account list instead of pasting blindly.
+            entry["snippet_note"] = (
+                "saran: terurut UUID — cocokkan dengan daftar akun di atas")
+        out.append(entry)
+    return out
+
+
+def _tebar_status(channels_path: str, force_refresh: bool = False) -> Dict[str, Any]:
+    """Read-only snapshot of the Tebar upload backend for the dashboard.
+
+    Cached TEBAR_CACHE_TTL; every fetch is wrapped — degrades to error text /
+    empty lists, never raises. TEBAR_API_KEY is NEVER included (only
+    has_api_key). When the backend is not tebar the API is not queried at all.
+    """
+    now = time.time()
+    if (not force_refresh and _tebar_cache["data"] is not None
+            and now - _tebar_cache["at"] < TEBAR_CACHE_TTL):
+        return _tebar_cache["data"]
+
+    snapshot = _tebar_env_snapshot()
+    payload: Dict[str, Any] = {
+        "backend": snapshot["backend"],
+        "upload_backend_env": snapshot["override"],
+        "has_api_key": snapshot["has_key"],
+        "publish_url": TEBAR_PUBLISH_URL,
+        "accounts": [],
+        "quota": None,
+        "bindings": [],
+        "error": None,
+    }
+    errors: List[str] = []
+
+    try:
+        payload["bindings"] = _tebar_bindings(channels_path, payload["accounts"])
+    except Exception as exc:  # never raise from a dashboard GET
+        logger.warning(f"dashboard: tebar bindings read failed: {exc}")
+        errors.append(f"bindings read failed: {exc}")
+
+    if snapshot["backend"] is None:
+        errors.append(
+            f"UPLOAD_BACKEND={snapshot['override']!r} is not valid "
+            "(expected auto | tebar | youtube)"
+        )
+    elif snapshot["backend"] == "tebar":
+        if not snapshot["has_key"]:
+            errors.append(
+                "UPLOAD_BACKEND=tebar but TEBAR_API_KEY is empty — the agent "
+                "will fail fast on its next run"
+            )
+        else:
+            base_url = snapshot["base_url"]
+            api_key = (os.getenv("TEBAR_API_KEY") or "").strip()
+            try:
+                payload["accounts"] = _tebar_account_list(
+                    _tebar_fetch_json(base_url, "/accounts", api_key))
+                # recompute with real accounts: binding validity needs the
+                # active-youtube ids from the live list
+                payload["bindings"] = _tebar_bindings(channels_path, payload["accounts"])
+            except Exception as exc:
+                logger.warning(f"dashboard: tebar accounts fetch failed: {exc}")
+                errors.append(f"accounts fetch failed: {exc}")
+            try:
+                quota = _tebar_fetch_json(
+                    base_url, "/accounts/youtube/upload-quota", api_key)
+                payload["quota"] = quota if isinstance(quota, dict) else None
+            except Exception as exc:
+                logger.warning(f"dashboard: tebar quota fetch failed: {exc}")
+                errors.append(f"quota fetch failed: {exc}")
+
+    payload["error"] = "; ".join(errors) if errors else None
+    _tebar_cache["at"] = now
+    _tebar_cache["data"] = payload
+    return payload
 
 
 # ============================================================
@@ -432,6 +662,7 @@ def build_summary(
     agent_data_dir: str = DEFAULT_AGENT_DATA_DIR,
     output_dir: str = config.OUTPUT_DIR,
     spool_dir: str = os.path.join(DEFAULT_AGENT_DATA_DIR, "spool", "pending"),
+    channels_path: str = DEFAULT_CHANNELS_PATH,
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Summary payload: active jobs (memory) + job history (disk) + agent
@@ -469,10 +700,18 @@ def build_summary(
     if not isinstance(counts, dict):
         counts = {}
     today_key = _today_key()
-    try:
-        today = int(counts.get(today_key, 0))
-    except (TypeError, ValueError):
-        today = 0
+    # The agent writes profile-scoped keys ("<profile_id>:<YYYY-MM-DD>"); the
+    # legacy format was a bare "<YYYY-MM-DD>" key. Count both so the badge
+    # matches what the agent actually enforced today.
+    today = 0
+    for key, value in counts.items():
+        if key == today_key or (
+            isinstance(key, str) and key.endswith(":" + today_key)
+        ):
+            try:
+                today += int(value)
+            except (TypeError, ValueError):
+                continue
 
     # Pending spool manifests (agent picks these up for upload-only runs).
     pending_spool = 0
@@ -495,7 +734,7 @@ def build_summary(
             "recent": recent,
             "total": len(uploads),
             "today": today,
-            "daily_cap": DAILY_UPLOAD_CAP,
+            "daily_cap": _daily_cap(channels_path),
         },
         "pending_spool": pending_spool,
     }
@@ -529,6 +768,7 @@ def build_system(
             _cookie_entry(CONTAINER_COOKIES_PATH),
         ],
         "oauth": _oauth_profiles(channels_path, tokens_dir),
+        "tebar": _tebar_status(channels_path, force_refresh=force_refresh),
         "hook_styles": list_hook_styles(),
         "config": {
             "llm_api_key_set": bool(config.get_llm_api_key()),

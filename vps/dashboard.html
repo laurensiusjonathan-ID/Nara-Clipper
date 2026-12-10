@@ -213,6 +213,10 @@
     </div>
     <div class="result" id="oauth-result"></div>
     <div class="err hidden" id="oauth-err"></div>
+
+    <h2 style="margin-top:16px">Upload Backend: Tebar <span class="muted small">(read-only)</span></h2>
+    <div id="tebar-status"></div>
+    <div class="err hidden" id="tebar-err"></div>
   </section>
 
   <!-- ================= SYSTEM ================= -->
@@ -393,11 +397,23 @@ function renderUploads(summary) {
 
   const recent = up.recent || [];
   $("uploads-recent").innerHTML = recent.length ? recent.map((u) => {
-    const link = u.uploaded_youtube_video_id
-      ? '<a href="https://youtu.be/' + esc(u.uploaded_youtube_video_id) + '" target="_blank" rel="noopener">' + esc(u.uploaded_youtube_video_id) + "</a>"
-      : '<span class="muted">—</span>';
+    // Entri backend Tebar dicek DULU (sebelum fallback youtu.be): publish
+    // async dikelola Tebar, jadi tautkan ke dashboard Tebar. Riwayat YouTube
+    // OAuth lama tetap menaut youtu.be.
+    let link;
+    if (u.backend === "tebar") {
+      const pid = String(u.tebar_post_id || "");
+      link = pid
+        ? '<a href="https://publish.tebar.app" target="_blank" rel="noopener" title="' + esc(pid) + '">' + esc(pid.slice(0, 8)) + "…</a>"
+        : '<span class="muted">—</span>';
+    } else {
+      link = u.uploaded_youtube_video_id
+        ? '<a href="https://youtu.be/' + esc(u.uploaded_youtube_video_id) + '" target="_blank" rel="noopener">' + esc(u.uploaded_youtube_video_id) + "</a>"
+        : '<span class="muted">—</span>';
+    }
+    const backendTag = u.backend === "tebar" ? '<span class="chip">tebar</span> ' : "";
     return "<li><span>" + esc(u.title || u.job_id || "(tanpa judul)") + "</span>" +
-      '<span class="muted small">' + esc(fmtDate(u.uploaded_at)) + " · " + link +
+      '<span class="muted small">' + backendTag + esc(fmtDate(u.uploaded_at)) + " · " + link +
       (u.quality_score != null ? " · skor " + esc(u.quality_score) : "") + "</span></li>";
   }).join("") : '<li class="muted">Belum ada upload tercatat.</li>';
   setErr("uploads-err", null);
@@ -443,6 +459,88 @@ function renderAccess(system) {
     : '<option value="">(tidak ada profil)</option>';
   if (profiles.some((p) => p.profile_id === prev)) sel.value = prev;
   setErr("oauth-err", null);
+}
+
+// ---------- panel: tebar upload backend (read-only) ----------
+function renderTebar(system) {
+  const wrap = $("tebar-status");
+  const t = system.tebar;
+  if (!t) {
+    wrap.innerHTML = '<div class="muted small">Status backend Tebar tidak tersedia.</div>';
+    return;
+  }
+  const isTebar = t.backend === "tebar";
+  let html = "<div>";
+  if (isTebar) {
+    html += '<span class="chip ok">backend aktif: tebar</span>';
+  } else if (t.backend == null) {
+    // backend null = override UPLOAD_BACKEND tidak valid — kondisi error,
+    // BUKAN mode youtube yang sehat (review pass 2).
+    html += '<span class="chip bad">UPLOAD_BACKEND tidak valid</span>';
+  } else {
+    html += '<span class="chip">backend aktif: youtube (OAuth)</span>';
+  }
+  if (isTebar && !t.has_api_key) {
+    html += ' <span class="chip bad">TEBAR_API_KEY kosong</span>';
+  }
+  if (t.upload_backend_env && t.upload_backend_env !== "auto") {
+    html += ' <span class="chip">UPLOAD_BACKEND=' + esc(t.upload_backend_env) + "</span>";
+  }
+  html += "</div>";
+  if (t.error) {
+    html += '<div class="err">' + esc(t.error) + "</div>";
+  }
+
+  const quota = t.quota;
+  if (quota) {
+    // paused diparse toleran string, sama seperti sisi agent ("true"/"1")
+    const paused = String(quota.paused).toLowerCase() === "true";
+    html += '<div class="small muted" style="margin-top:6px">Kuota YouTube Tebar: user ' +
+      esc(quota.user_used ?? "?") + "/" + esc(quota.user_limit ?? "?") +
+      " · global " + esc(quota.used ?? "?") + "/" + esc(quota.limit ?? "?") +
+      (paused ? ' <span class="chip bad">paused</span>' : "") +
+      " · reset " + esc(fmtDate(quota.resets_at)) + "</div>";
+  }
+
+  const accounts = t.accounts || [];
+  if (accounts.length) {
+    html += '<div class="small" style="margin-top:8px"><b>Akun Tebar terhubung:</b></div>';
+    html += accounts.map((a) =>
+      '<div class="access-row"><b>' + esc(a.platform || "?") + ": " + esc(a.username || a.display_name || "?") + "</b> " +
+      '<span class="chip ' + (a.status === "active" ? "ok" : "bad") + '">' + esc(a.status || "?") + "</span> " +
+      "<code>" + esc(a.id || "") + "</code></div>"
+    ).join("");
+  }
+
+  const bindings = t.bindings || [];
+  if (bindings.length) {
+    html += '<div class="small" style="margin-top:8px"><b>Binding upload profile:</b></div>';
+    html += bindings.map((b) => {
+      let row = '<div class="access-row"><b>' + esc(b.profile_id || "?") + "</b> ";
+      if (b.tebar_account_id) {
+        row += '<span class="chip ok">bound via ' + esc(b.binding_source) + "</span> " +
+          "<code>" + esc(b.tebar_account_id) + "</code>";
+        // binding_valid: true = terdaftar sbg akun youtube aktif; false =
+        // ID tidak dikenal Tebar (agent akan fail fast) -> chip peringatan;
+        // null = tidak diketahui (daftar akun tidak ter-fetch).
+        if (b.binding_valid === true) {
+          row += ' <span class="chip ok">valid</span>';
+        } else if (b.binding_valid === false) {
+          row += ' <span class="chip bad">ID tidak terdaftar — agent akan gagal</span>';
+        }
+      } else {
+        row += '<span class="chip bad">belum di-bind</span>';
+        if (b.snippet) {
+          row += '<div class="small muted" style="margin-top:4px">Salin ke channels.json (field tebar_account_id):</div>' +
+            "<code>" + esc(b.snippet) + "</code>" +
+            (b.snippet_note ? '<div class="small muted">' + esc(b.snippet_note) + "</div>" : "");
+        }
+      }
+      return row + "</div>";
+    }).join("");
+  }
+  wrap.innerHTML = html;
+  setErr("tebar-err", null);
 }
 
 $("btn-cookies-upload").addEventListener("click", async () => {
@@ -654,6 +752,13 @@ async function loadSystem() {
     const { ok, data } = await fetchJSON("/api/dashboard/system");
     if (!ok) throw new Error("http error");
     renderAccess(data);
+    // Guarded: a throw inside renderTebar (unexpected payload shape) must not
+    // kill the other system panels.
+    try {
+      renderTebar(data);
+    } catch (te) {
+      setErr("tebar-err", "Gagal merender status Tebar: " + te);
+    }
     renderSystem(data);
     if (data.hook_styles) renderHookStyles(data.hook_styles);
     stampRefresh();

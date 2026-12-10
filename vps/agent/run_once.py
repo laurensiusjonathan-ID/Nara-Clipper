@@ -61,6 +61,7 @@ def main() -> None:
     print(f"- started_jobs: {summary.started_jobs}")
     print(f"- completed_jobs: {summary.completed_jobs}")
     print(f"- uploaded_clips: {summary.uploaded_clips}")
+    print(f"- failed_clips: {summary.failed_clips}")
     print(f"- skipped_by_quota: {summary.skipped_by_quota}")
     print(f"- bootstrap_initialized: {summary.bootstrap_initialized}")
 

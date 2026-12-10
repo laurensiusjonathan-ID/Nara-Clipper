@@ -22,7 +22,7 @@ from .settings import (
     load_env,
 )
 from .state_store import StateStore
-from .youtube_uploader import YouTubeUploader
+from .uploader_base import UploaderError, build_uploader
 from .logger import setup_logger
 
 
@@ -35,6 +35,7 @@ class RunSummary:
     uploaded_clips: int
     skipped_by_quota: int
     bootstrap_initialized: bool
+    failed_clips: int = 0
 
 
 def _resolve_upload_profile(channels_config: Dict, source_channel_id: str) -> Dict:
@@ -128,7 +129,16 @@ def run_once(
     )
 
     nara_client = NaraClient(base_url=get_nara_base_url(), repo_root=paths.root.parents[1])
-    uploader = YouTubeUploader(tokens_dir=paths.tokens_dir, root_dir=paths.root)
+    uploader = build_uploader(paths, channels_config)
+    logger.info("Upload backend selected: %s", uploader.backend)
+    # Tebar quota pre-check asymmetry (intentional, pinned by tests on both
+    # sides): run_upload_only pre-checks EAGERLY inside its run lock (the run
+    # IS the upload batch, and --dry-run still pre-checks), while run_once
+    # pre-checks LAZILY right before the first clip upload so download_only /
+    # dry-run / no-selected-clip runs never touch the Tebar API. A fatal
+    # pre-check result (paused, quota exhausted, unverifiable) aborts the
+    # whole run via UploaderError on both paths.
+    checked_ready = False
 
     max_daily = get_max_daily_uploads(channels_config.get("policy", {}).get("max_daily_uploads", 3))
     max_per_source = int(channels_config.get("policy", {}).get("max_clips_per_source", 3))
@@ -141,6 +151,7 @@ def run_once(
     completed_jobs = 0
     uploaded_clips = 0
     skipped_by_quota = 0
+    failed_clips = 0
     bootstrap_initialized = False
 
     with state_store.acquire_run_lock():
@@ -164,6 +175,7 @@ def run_once(
                 uploaded_clips=0,
                 skipped_by_quota=0,
                 bootstrap_initialized=True,
+                failed_clips=0,
             )
 
         enabled_sources = get_enabled_sources(channels_config)
@@ -264,6 +276,7 @@ def run_once(
                     manifest_path = _write_manifest(paths, source_video, selected)
                     logger.info("Manifest generated: %s (%d clips)", manifest_path, len(selected))
 
+                    failed_for_source = 0
                     for clip in selected:
                         if download_only:
                             logger.info("DOWNLOAD-ONLY - skip upload clip %s/%s", clip.job_id, clip.final_clip_id)
@@ -273,49 +286,171 @@ def run_once(
                             logger.info("DRY RUN - skip upload clip %s/%s", clip.job_id, clip.final_clip_id)
                             continue
 
-                        youtube_video_id = uploader.upload_video(
-                            upload_profile=upload_profile,
-                            file_path=clip.clip_path,
-                            title=clip.title,
-                            description=clip.description,
-                            privacy_status=privacy_status,
-                        )
+                        # Lazy pre-check (CAP-3): exactly once per run, only
+                        # when a clip is about to be uploaded. A fatal result
+                        # propagates as UploaderError and aborts the run.
+                        if not checked_ready:
+                            uploader.check_ready()
+                            checked_ready = True
 
-                        archive_path = _archive_uploaded_clip(paths, clip)
+                        # Two-tier error contract (CAP-4, applies to BOTH
+                        # runners): run-level fatal errors propagate; every
+                        # other failure fails only this clip and the batch
+                        # continues with the next one.
+                        try:
+                            dedupe_key = f"{clip.source_video_id}:{clip.job_id}:{clip.final_clip_id}"
+                            outcome = uploader.upload_video(
+                                upload_profile=upload_profile,
+                                file_path=clip.clip_path,
+                                title=clip.title,
+                                description=clip.description,
+                                privacy_status=privacy_status,
+                                idempotency_seed=dedupe_key,
+                            )
+                        except UploaderError:
+                            # Run-level fatal (auth, binding, quota pause):
+                            # stop the whole run.
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - per-clip isolation
+                            failed_clips += 1
+                            failed_for_source += 1
+                            logger.warning(
+                                "Upload failed for clip %s/%s: %s (continuing with the next clip)",
+                                clip.job_id,
+                                clip.final_clip_id,
+                                exc,
+                            )
+                            continue
+
+                        # Bookkeeping isolation, same contract as
+                        # upload_only_runner (review pass 2): log row + daily
+                        # counter are critical and written BEFORE the spool
+                        # archive (a crash after this point still leaves the
+                        # dedupe row behind); a failure here counts the clip
+                        # as failed with its own per-case error log.
                         uploaded_at = datetime.utcnow().isoformat() + "Z"
-
-                        state_store.append_upload_log(
-                            {
-                                "dedupe_key": f"{clip.source_video_id}:{clip.job_id}:{clip.final_clip_id}",
-                                "source_video_id": clip.source_video_id,
-                                "source_channel_id": clip.source_channel_id,
-                                "source_channel_label": clip.source_channel_label,
-                                "job_id": clip.job_id,
-                                "final_clip_id": clip.final_clip_id,
-                                "quality_score": clip.quality_score,
-                                "uploaded_youtube_video_id": youtube_video_id,
-                                "upload_profile_id": upload_profile["profile_id"],
-                                "privacy_status": privacy_status,
-                                "uploaded_at": uploaded_at,
-                                "clip_path": str(clip.clip_path),
-                                "archived_clip_path": str(archive_path),
-                                "title": clip.title,
-                            }
-                        )
+                        try:
+                            state_store.append_upload_log(
+                                {
+                                    "dedupe_key": dedupe_key,
+                                    "source_video_id": clip.source_video_id,
+                                    "source_channel_id": clip.source_channel_id,
+                                    "source_channel_label": clip.source_channel_label,
+                                    "job_id": clip.job_id,
+                                    "final_clip_id": clip.final_clip_id,
+                                    "quality_score": clip.quality_score,
+                                    "uploaded_youtube_video_id": outcome.video_id or "",
+                                    "backend": outcome.backend,
+                                    "tebar_post_id": outcome.post_id,
+                                    "tebar_media_id": outcome.media_id,
+                                    "publish_status": outcome.publish_status,
+                                    "targets": outcome.targets,
+                                    "upload_profile_id": upload_profile["profile_id"],
+                                    "privacy_status": privacy_status,
+                                    "uploaded_at": uploaded_at,
+                                    "clip_path": str(clip.clip_path),
+                                    # archive runs AFTER the log write and
+                                    # back-fills this field on success
+                                    "archived_clip_path": None,
+                                    "title": clip.title,
+                                }
+                            )
+                        except Exception as exc:  # noqa: BLE001 - bookkeeping isolation
+                            failed_clips += 1
+                            failed_for_source += 1
+                            logger.error(
+                                "[bookkeeping:log-write] Post %s succeeded but the dedupe "
+                                "row could not be written for clip %s/%s: %s (dedupe row "
+                                "missing — the clip may be re-uploaded on the next run!)",
+                                outcome.post_id or outcome.media_id,
+                                clip.job_id,
+                                clip.final_clip_id,
+                                exc,
+                            )
+                            continue
                         if today_key:
-                            state_store.increment_daily_uploaded_count(today_key, 1)
+                            try:
+                                state_store.increment_daily_uploaded_count(today_key, 1)
+                            except Exception as exc:  # noqa: BLE001 - bookkeeping isolation
+                                failed_clips += 1
+                                failed_for_source += 1
+                                logger.error(
+                                    "[bookkeeping:counter] Post %s logged (dedupe row safe) "
+                                    "but the daily counter could not be incremented for clip "
+                                    "%s/%s: %s",
+                                    outcome.post_id or outcome.media_id,
+                                    clip.job_id,
+                                    clip.final_clip_id,
+                                    exc,
+                                )
+                                continue
                         uploaded_clips += 1
-                        logger.info("Uploaded clip %s/%s as YouTube video %s", clip.job_id, clip.final_clip_id, youtube_video_id)
+                        logger.info(
+                            "Uploaded clip %s/%s via %s (post=%s video=%s)",
+                            clip.job_id,
+                            clip.final_clip_id,
+                            outcome.backend,
+                            outcome.post_id,
+                            outcome.video_id,
+                        )
+
+                        # Best-effort archive in its OWN try/except: an
+                        # archive failure never fails the clip (post exists,
+                        # dedupe row written, counter incremented) — warning
+                        # only, with back-fill of the archived path on success.
+                        try:
+                            archive_path = _archive_uploaded_clip(paths, clip)
+                        except Exception as exc:  # noqa: BLE001 - archive is best-effort
+                            logger.warning(
+                                "[archive] Failed to archive uploaded clip %s/%s "
+                                "(upload still counted as success; archived_clip_path "
+                                "stays null): %s",
+                                clip.job_id,
+                                clip.final_clip_id,
+                                exc,
+                            )
+                        else:
+                            try:
+                                state_store.update_upload_log_entry(
+                                    dedupe_key,
+                                    upload_profile["profile_id"],
+                                    {"archived_clip_path": str(archive_path)},
+                                )
+                            except Exception as exc:  # noqa: BLE001 - cosmetic back-fill
+                                logger.warning(
+                                    "[archive] Could not back-fill archived_clip_path for clip %s: %s",
+                                    dedupe_key,
+                                    exc,
+                                )
+                            logger.info("Archived uploaded clip to %s", archive_path)
 
                     if not dry_run:
-                        state_store.mark_source_video_processed(
-                            source_video.video_id,
-                            source_video.source_channel_id,
-                            job_id,
-                            source_video.published_at.isoformat(),
-                        )
+                        # Source is only marked processed on a CLEAN batch: any
+                        # clip failure leaves it unprocessed so the whole
+                        # source is retried next run (already-uploaded clips
+                        # are dedupe-skipped there).
+                        if failed_for_source == 0:
+                            state_store.mark_source_video_processed(
+                                source_video.video_id,
+                                source_video.source_channel_id,
+                                job_id,
+                                source_video.published_at.isoformat(),
+                            )
+                        else:
+                            logger.warning(
+                                "Source video %s NOT marked processed: %d clip(s) "
+                                "failed this run; it will be retried on the next "
+                                "run (succeeded clips are dedupe-skipped).",
+                                source_video.video_id,
+                                failed_for_source,
+                            )
                     else:
                         logger.info("DRY RUN - source video not marked processed: %s", source_video.video_id)
+                except UploaderError:
+                    # Fatal uploader errors are NOT per-source failures: they
+                    # must abort the whole run (the per-source handler below is
+                    # for non-upload errors only — Nara jobs, downloads, etc.).
+                    raise
                 except Exception as exc:
                     logger.exception("Failed processing source video %s: %s", source_video.video_id, exc)
 
@@ -333,4 +468,5 @@ def run_once(
         uploaded_clips=uploaded_clips,
         skipped_by_quota=skipped_by_quota,
         bootstrap_initialized=bootstrap_initialized,
+        failed_clips=failed_clips,
     )

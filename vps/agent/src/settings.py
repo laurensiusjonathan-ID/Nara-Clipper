@@ -101,3 +101,75 @@ def get_max_daily_uploads(default_from_config: int = 3) -> int:
 
 def get_enabled_sources(channels_config: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [s for s in channels_config.get("sources", []) if s.get("enabled", True)]
+
+
+# ============================================================
+# Upload backend selection (Tebar vs YouTube OAuth)
+# ============================================================
+
+DEFAULT_TEBAR_API_BASE_URL = "https://api.tebar.app/v1"
+
+
+def get_upload_backend() -> str:
+    """Raw UPLOAD_BACKEND override, normalized; "auto" when unset/empty."""
+    raw = (os.getenv("UPLOAD_BACKEND") or "").strip().lower()
+    return raw or "auto"
+
+
+def get_tebar_api_key() -> str:
+    """TEBAR_API_KEY (stripped). Empty string = Tebar backend not active.
+
+    Secret hygiene: callers must never log/print/serialize this value.
+    """
+    return (os.getenv("TEBAR_API_KEY") or "").strip()
+
+
+def get_tebar_api_base_url() -> str:
+    """Base URL of the Tebar REST API (override mainly for tests/mocks).
+
+    Guard: an unset OR whitespace-only value falls back to the production
+    default (a stripped-to-empty override must never yield a broken URL).
+    """
+    raw = (os.getenv("TEBAR_API_BASE_URL") or "").strip()
+    return (raw or DEFAULT_TEBAR_API_BASE_URL).rstrip("/")
+
+
+def get_tebar_youtube_account_id() -> str:
+    """Global fallback binding when upload_profiles[].tebar_account_id is unset."""
+    return (os.getenv("TEBAR_YOUTUBE_ACCOUNT_ID") or "").strip()
+
+
+def resolve_upload_backend(channels_config: Dict[str, Any] | None = None) -> str:
+    """Pick the upload backend: "tebar" or "youtube".
+
+    Precedence (vps-integration-surface.md):
+    1. UPLOAD_BACKEND="tebar"/"youtube" overrides auto-detection;
+       "tebar" without TEBAR_API_KEY is a fatal configuration error.
+    2. Auto ("auto"/empty): TEBAR_API_KEY non-empty after strip -> "tebar",
+       otherwise "youtube" (OAuth path, unchanged behavior).
+
+    ``channels_config`` is accepted for call-site symmetry with the other
+    settings helpers but is DELIBERATELY ignored: the backend decision is
+    env-only by design (per-profile Tebar binding lives in channels.json, not
+    the backend choice). Do not add config-based branching here without
+    amending the spec.
+    """
+    override = get_upload_backend()
+    api_key = get_tebar_api_key()
+
+    if override in ("", "auto"):
+        return "tebar" if api_key else "youtube"
+    if override == "tebar":
+        if not api_key:
+            raise RuntimeError(
+                "UPLOAD_BACKEND=tebar but TEBAR_API_KEY is empty. "
+                "Set TEBAR_API_KEY in vps/.env (and restart), or unset "
+                "UPLOAD_BACKEND / set UPLOAD_BACKEND=youtube to keep the "
+                "Google OAuth uploader."
+            )
+        return "tebar"
+    if override == "youtube":
+        return "youtube"
+    raise RuntimeError(
+        f"UPLOAD_BACKEND={override!r} is not valid; expected 'auto', 'tebar' or 'youtube'."
+    )

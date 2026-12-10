@@ -57,6 +57,7 @@ def main() -> None:
     print("Upload-only summary:")
     print(f"- scanned_candidates: {summary.scanned_candidates}")
     print(f"- uploaded_clips: {summary.uploaded_clips}")
+    print(f"- failed_clips: {summary.failed_clips}")
     print(f"- skipped_existing: {summary.skipped_existing}")
     print(f"- skipped_quota: {summary.skipped_quota}")
     print(f"- bootstrap_initialized: {summary.bootstrap_initialized}")

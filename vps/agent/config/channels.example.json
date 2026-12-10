@@ -17,7 +17,8 @@
     {
       "profile_id": "main-upload",
       "label": "Main Upload Channel",
-      "client_secret_file": "tokens/client_secret_main.json"
+      "client_secret_file": "tokens/client_secret_main.json",
+      "tebar_account_id": ""
     }
   ],
   "routes": [
