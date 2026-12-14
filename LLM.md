@@ -15,7 +15,7 @@ Two modes from one codebase:
 | **GPU mode** (full UI) | `main.py` / `app_full.py`, venv on the machine | a GPU workstation | `QUICKSTART.md`, `README.md` |
 
 This guide covers **VPS mode** end-to-end: deploy → clip a real episode → upload to
-YouTube as private. GPU mode: follow `QUICKSTART.md` instead (gotcha there: build the
+YouTube as private (§5) or schedule public posts through tebar.app (§5a). GPU mode: follow `QUICKSTART.md` instead (gotcha there: build the
 venv with `uv venv --seed`, not `python -m venv` — uv-managed Pythons crash on the
 latter).
 
@@ -127,6 +127,53 @@ Candidates are sorted by score, descending. Watch the container TZ: `--since-hou
 is relative to container time (UTC on stock images) — a job finished 13 hours ago in
 UTC+7 is 13+ hours old in UTC; widen the window rather than debugging the scanner.
 
+### 5a. Publish via tebar.app: QC loop vs scheduler (when `TEBAR_API_KEY` is set)
+
+With the key set, `run_upload_only.py` posts the day's top clips through Tebar as
+**private** posts right away (the QC phase — `tebar_uploader.py`, verified live). The
+scheduler is the phase after it: **public posts at fixed slots, YouTube + TikTok in one
+post**, re-planned every cycle (`tebar_scheduler.py` on `tebar_client.py`, which rides on
+the QC uploader's transport — keep ONE HTTP path to Tebar).
+
+- Adding `tebar.schedules` to `channels.json` switches the agent loop from the QC loop to
+  `run_tebar_schedule.py`. Without that block the CLI exits **3** and the entrypoint keeps
+  running the QC loop (never both: that would upload every clip twice).
+- Config: `channels.json` → `tebar.schedules` (copy `channels.example.json`). The YouTube
+  target posts to `upload_profiles[].tebar_account_id` / `TEBAR_YOUTUBE_ACCOUNT_ID` — the
+  QC uploader's binding; TikTok takes `TEBAR_TIKTOK_ACCOUNT_ID`. An unset target is skipped
+  with a warning. **The agent container bakes its config into the image** — rebuild after
+  editing it. The compose on a Dokploy host bind-mounts `agent-config`, so there no rebuild
+  is needed.
+- Order of first contact: `run_tebar_schedule.py --verify` (key, accounts, quota, posts
+  endpoint) → `--dry-run` (the plan) → a real cycle. Exit codes: 1 = attention, 2 = config
+  problem, 3 = no schedule configured.
+- State: `agent-data/data/tebar_state.json` (+ `tebar.lock`). Corrupt/unreadable state
+  stops the scheduler on purpose (running with empty books would double-post). Lost state
+  is survivable: the scheduler asks Tebar which slots are taken and leaves them alone. If
+  `GET /v1/posts` does not work, **nothing is created** by design.
+- Semantics that surprise people: a slot is re-planned every cycle until
+  `min_lead_minutes` before it (a fresh episode takes it over: cancel, then create); a
+  post cancelled by hand in Tebar = that slot stays empty and that clip is never planned
+  again; `days_ahead: 1` means "today only" and therefore plans nothing after the last
+  slot of the day (use 2).
+- Upload-log rows use the QC loop's fields (`backend`, `tebar_post_id`,
+  `publish_status: "scheduled"`, …): the dashboard renders them, and `run_upload_only.py`
+  dedupes on them. A clip only counts as published once a row is public or scheduled —
+  private QC posts do not block it.
+- YouTube via Tebar shares one upload quota with every Tebar user (10/day, reset
+  ~14.00–15.00 WIB): morning posts can come out late when it is exhausted. Private QC
+  posts use the account's 10/day too.
+- Deployment without the agent container (the production VPS): whatever cron runs
+  `run_upload_only.py` must be stopped when the scheduler starts, or it keeps making
+  private posts next to the public schedule. The scheduler needs no LLM: run it hourly from
+  a plain cron or a script-only cron job and forward its output only when `created` /
+  `replaced` / `published` / `post_failed` is non-zero or the exit code is
+  (`DEPLOYMENT.md` § 4.5).
+- Verified live on 2026-12-14 with a YouTube-only `unlisted` schedule: create, takeover (cancel,
+  then create), manual-cancel detection, and the publish at the slot time (Tebar publishes
+  seconds after `scheduled_at`; the permalink shows up in `--status`). A YouTube + TikTok post
+  has not been run live yet — start with YouTube only.
+
 ## 6. Known-good deployment variant (Dokploy)
 
 On Dokploy-managed hosts: Dokploy executes compose commands **inside the Dokploy
@@ -148,6 +195,11 @@ requires genuine loopback; dashboard goes through the SSH tunnel).
 | `Errno 30 Read-only file system: /app/cookies.txt` | compose bind has `:ro` | fixed in this repo; ensure your compose matches |
 | upload: `got multiple values for keyword argument 'redirect_uri'` | old oauth_flow.py | fixed in this repo; rebuild image |
 | browser POST 403 `Forbidden origin` | access not through SSH tunnel | use `ssh -L 5000:127.0.0.1:5000` |
+| tebar: `TEBAR_API_KEY is not set` (exit 2) | key missing from `.env` | add it and recreate the agent container |
+| tebar: `403 plan_required` | Free plan has no API | upgrade to Starter or higher |
+| tebar: `could not check which slots Tebar already holds … nothing created` | `GET /v1/posts` failed | check the key scope / an API change; the scheduler stays fail-closed |
+| tebar: target `has no account id — set …` | account env var empty | copy the id from the Tebar dashboard; the target is skipped until then |
+| tebar: cycle exits `1`, log says slot `ended as failed/partial` | Tebar could not publish the post | retry it from the Tebar dashboard; the scheduler never retries a sent-or-failed post itself |
 
 ## 8. Operational notes
 

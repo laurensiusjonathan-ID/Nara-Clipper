@@ -298,7 +298,8 @@ docker compose --profile auto up -d
 
 Results are reviewed in **YouTube Studio**. Uploads are always `privacy_status: private`,
 so clips appear as **private drafts** on the target channel — review them manually before
-publishing.
+publishing. (This is the default mode; [4.5](#45-publish-through-tebarapp-scheduled-public-posts)
+replaces it with scheduled public posts through tebar.app.)
 
 **Tuning** (in `~/nara-vps/.env`, then recreate the container):
 
@@ -313,6 +314,119 @@ backfill old videos). To process historical uploads manually:
 ```bash
 docker exec nara-agent python /app/automation/nara-youtube-agent/run_once.py --backfill-on-first-run
 ```
+
+### 4.5 Publish through tebar.app (scheduled public posts)
+
+Two publish phases talk to tebar.app, both switched on by `TEBAR_API_KEY`:
+
+- **QC loop** (`run_upload_only.py`, the default): the top clips of the day become
+  **private** Tebar posts right away — for review.
+- **Scheduler** (`run_tebar_schedule.py`): each cycle it decides which clip goes into which
+  upcoming time slot and creates **one Tebar post per slot — YouTube + TikTok together —
+  public, at the scheduled time**.
+
+Adding a `tebar` block to `channels.json` switches the agent loop from the first to the
+second. Until then the QC loop keeps running, so nothing goes quiet by accident.
+
+**Requirements**
+
+- A paid Tebar plan — Starter or higher. The Free plan has no API access (`403
+  plan_required`). Starter allows videos up to 500 MB; clips are 30–90 s.
+- A Tebar API key with write access.
+- The YouTube channel (and, for TikTok, a **public** TikTok account) connected in the
+  Tebar dashboard.
+
+**Setup**
+
+```bash
+# 1. ~/nara-vps/.env — TEBAR_API_KEY and TEBAR_YOUTUBE_ACCOUNT_ID are the QC loop's
+#    variables and the scheduler reuses them. The TikTok target has its own:
+TEBAR_TIKTOK_ACCOUNT_ID=<id>        # may stay empty: YouTube then starts alone
+
+# 2. ~/nara-vps/agent/config/channels.json — copy the "tebar" block from
+#    agent/config/channels.example.json (schedule, targets, platform options).
+#    The YouTube target posts to upload_profiles[].tebar_account_id, the binding
+#    the QC uploader already uses (TEBAR_YOUTUBE_ACCOUNT_ID as fallback).
+
+# 3. with the agent container (profile auto): its config is baked into the image
+cd ~/nara-vps/docker
+docker compose build agent && docker compose --profile auto up -d agent
+
+# 4. check key, accounts, YouTube upload quota and the posts endpoint — creates nothing
+docker exec nara-agent python /app/automation/nara-youtube-agent/run_tebar_schedule.py --verify
+
+# 5. the plan for the open slots — nothing uploaded, created, cancelled or locked
+docker exec nara-agent python /app/automation/nara-youtube-agent/run_tebar_schedule.py --dry-run
+```
+
+**Without the agent container** (a deployment that runs the pipeline container only, as in
+the Dokploy variant): the scheduler just needs to run regularly — hourly is enough, since
+posts live in Tebar once created. For example from cron, against the `nara-vps` container:
+
+```bash
+docker exec nara-vps python /app/automation/nara-youtube-agent/run_tebar_schedule.py
+```
+
+Exit codes: `0` fine · `1` a slot failed or was missed, or a scheduled post ended `failed`/`partial`
+in Tebar (retry it from the Tebar dashboard) · `2` config problem · `3` no `tebar` block in
+`channels.json`.
+
+The cycle line ends with `published=N post_failed=N` — what Tebar did since the previous cycle —
+and the slot list with permalinks is printed when either is non-zero, so an hourly wrapper only
+has to forward the output of those cycles (and of every non-zero exit).
+
+**How the schedule is decided** (each cycle: download check → scheduler)
+
+| Step | What happens |
+|---|---|
+| Window | Only slots inside `days_ahead` are planned (default 2 = today + tomorrow). Nothing is scheduled further out, so a new episode never queues behind old content. |
+| Choice | `priority = score + freshness bonus` (the bonus decays to zero over `freshness_horizon_hours`). The best clip of the day gets the day's **last** slot (evening), at most `max_per_episode_per_day` clips per episode per day. `min_score` and `max_age_days` filter the pool. |
+| Takeover | A slot further away than `min_lead_minutes` is re-planned every cycle: when a fresh episode outranks what an older clip is holding, the old post is cancelled **first** and the new one created after it. |
+| Lock | Inside the lead window the slot is frozen and written to `upload_log.json` (it shows up under uploads in the dashboard). |
+| After the slot | The next cycle reads the outcome from Tebar. `published` closes the slot; `failed`/`partial` makes the cycle exit `1` — nothing is retried behind your back. |
+| Human veto | A post cancelled by hand in the Tebar dashboard leaves that slot empty and excludes that clip for good. A slot that already holds a Tebar post the scheduler did not create is tracked but never touched. |
+
+Defaults: `07:00`, `12:30`, `20:00` in the agent timezone, 3 per day, 30-minute lead,
+at most 2 clips per episode per day.
+
+**State**
+
+- `agent-data/data/tebar_state.json` is the scheduler's record of which Tebar post sits in
+  which slot. Back it up with the rest of `agent-data/`. If it is lost, the scheduler asks
+  Tebar which slots are already taken and leaves those alone instead of posting twice; if
+  it cannot be read, the scheduler stops rather than guessing.
+- State is saved before every call that changes something in Tebar, and a create whose
+  outcome is unknown is replayed with the same idempotency key. The failure mode is an
+  empty slot, never a double post.
+
+**Operating notes**
+
+```bash
+# upcoming slots + their Tebar post status
+docker exec nara-agent python /app/automation/nara-youtube-agent/run_tebar_schedule.py --status
+```
+
+- Tebar publishes at the scheduled time itself, so a stopped VPS does not delay posts that
+  are already scheduled.
+- YouTube through Tebar uses an **upload quota shared by every Tebar user** (and 10 videos
+  per day for your own Tebar account — the QC loop's private posts count too). The quota
+  resets around 14.00–15.00 WIB; when it is used up, posts wait and go out after the reset:
+  the 20:00 slot is the safe one, a morning slot may come out late. `--verify` prints the
+  quota.
+- `MAX_DAILY_UPLOADS` does not apply to the scheduler — the number of slots per day is the
+  cap.
+- **Cutting over from the QC loop:** stop whatever triggers `run_upload_only.py` (the agent
+  loop switches by itself; a cron job does not). Left running, it keeps turning the newest
+  clips into private posts next to the scheduler's public ones. Private posts never block a
+  clip — only a public or scheduled upload does — so nothing is posted twice either way.
+- A row is written to `upload_log.json` when a slot locks (same fields as the QC loop's
+  rows), which is also what stops `run_upload_only.py` from ever re-uploading a scheduled
+  clip.
+- The first cycle that creates a post is the real test of the scheduled post shape (read
+  calls were verified against the live API on 2026-12-14): watch the Tebar calendar and
+  `agent-data/logs/agent.log` on day one. To validate the chain without anything going
+  public, start with `"privacy": "unlisted"` in the YouTube target options and switch to
+  `"public"` once the first posts have gone out.
 
 ---
 

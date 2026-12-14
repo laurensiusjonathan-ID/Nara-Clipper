@@ -137,6 +137,10 @@ class StateStore:
         data = self._read_json(self.state_file)
         return video_id in data.get("processed_source_videos", {})
 
+    def get_processed_source_videos(self) -> Dict[str, Any]:
+        """source video id -> {source_channel_id, job_id, published_at, processed_at}."""
+        return self._read_json(self.state_file).get("processed_source_videos", {})
+
     def mark_source_video_processed(
         self,
         video_id: str,
@@ -218,6 +222,11 @@ class StateStore:
                 continue
             return True
         return False
+
+    def get_upload_rows(self, dedupe_key: str) -> List[Dict[str, Any]]:
+        """Every upload-log row for one clip, across upload profiles and backends."""
+        data = self._read_json(self.upload_log_file)
+        return [row for row in data.get("uploads", []) if row.get("dedupe_key") == dedupe_key]
 
     def update_upload_log_entry(
         self,

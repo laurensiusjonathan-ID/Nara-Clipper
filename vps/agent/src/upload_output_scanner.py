@@ -22,6 +22,10 @@ class OutputClipCandidate:
     description: str
     hashtags: List[str]
     output_dir: Path
+    # Tebar scheduler extras (empty when captions.md has no TikTok section —
+    # the VPS pipeline only generates YouTube metadata)
+    tiktok_title: str = ""
+    tiktok_description: str = ""
 
 
 def _extract_source_video_id(source_url: str) -> str:
@@ -34,7 +38,7 @@ def _extract_source_video_id(source_url: str) -> str:
     return (query.get("v") or ["unknown"])[0]
 
 
-def _parse_youtube_sections(captions_md_path: Path) -> Dict[int, Dict[str, str | List[str]]]:
+def _parse_platform_sections(captions_md_path: Path, header: str) -> Dict[int, Dict[str, str | List[str]]]:
     text = captions_md_path.read_text(encoding="utf-8")
     sections: Dict[int, Dict[str, str | List[str]]] = {}
 
@@ -43,7 +47,7 @@ def _parse_youtube_sections(captions_md_path: Path) -> Dict[int, Dict[str, str |
         clip_num = int(block.group(1))
         content = block.group(0)
 
-        yt_match = re.search(r"### YouTube Shorts\n(.*?)(?:\n### |\n## |\Z)", content, re.DOTALL)
+        yt_match = re.search(rf"### {re.escape(header)}\n(.*?)(?:\n### |\n## |\Z)", content, re.DOTALL)
         if not yt_match:
             continue
         yt = yt_match.group(1)
@@ -70,6 +74,10 @@ def _parse_youtube_sections(captions_md_path: Path) -> Dict[int, Dict[str, str |
         }
 
     return sections
+
+
+def _parse_youtube_sections(captions_md_path: Path) -> Dict[int, Dict[str, str | List[str]]]:
+    return _parse_platform_sections(captions_md_path, "YouTube Shorts")
 
 
 def scan_output_candidates(
@@ -99,6 +107,7 @@ def scan_output_candidates(
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             youtube_meta = _parse_youtube_sections(captions_path)
+            tiktok_meta = _parse_platform_sections(captions_path, "TikTok")
 
             source_video_id = _extract_source_video_id(str(metadata.get("source", "")))
             source_channel_label = str(metadata.get("source_channel", "Unknown"))
@@ -120,6 +129,7 @@ def scan_output_candidates(
                     continue
 
                 yt_row = youtube_meta.get(clip_number, {})
+                tiktok_row = tiktok_meta.get(clip_number, {})
                 title = str(yt_row.get("title") or f"Clip {clip_number:02d}")
                 description = str(yt_row.get("description") or "")
                 hashtags = list(yt_row.get("hashtags") or [])
@@ -139,6 +149,8 @@ def scan_output_candidates(
                         description=description[:5000],
                         hashtags=hashtags,
                         output_dir=job_dir,
+                        tiktok_title=str(tiktok_row.get("title") or "")[:150],
+                        tiktok_description=str(tiktok_row.get("description") or ""),
                     )
                 )
 

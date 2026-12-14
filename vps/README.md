@@ -10,7 +10,10 @@ A **self-contained, torch-free** automated clipping pipeline, built for a
 - **Mandatory 1080p gate** — sources below 1080p on the short side are rejected with 422
   before any download.
 - **Private-draft auto-upload** — an opt-in agent (`profile auto`) watches source channels
-  and uploads clips as private drafts to the target channel.
+  and uploads clips as private drafts to the target channel (through tebar.app when
+  `TEBAR_API_KEY` is set). A `tebar` schedule in `channels.json` turns that into
+  **scheduled public posts through tebar.app** (YouTube + TikTok, fixed daily slots, fresh
+  episodes first) — see [`DEPLOYMENT.md`](DEPLOYMENT.md) § 4.5.
 
 ## Quick start
 
@@ -27,8 +30,8 @@ docker compose --profile auto up -d          # optional: auto-upload agent
 On Windows, Git Bash has no `rsync` — use the `scp`/`tar` variants in
 [`DEPLOYMENT.md`](DEPLOYMENT.md) (section 2).
 
-Results are reviewed in YouTube Studio (private drafts). Full deployment and testing
-guides are linked below.
+Results are reviewed in YouTube Studio (private drafts), or in the Tebar calendar when the
+agent publishes through tebar.app. Full deployment and testing guides are linked below.
 
 ## Status
 
