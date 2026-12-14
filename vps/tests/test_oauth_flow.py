@@ -56,9 +56,10 @@ class FakeInstalledAppFlow:
         FakeInstalledAppFlow.instances.append(self)
 
     @classmethod
-    def from_client_secrets_file(cls, path, scopes):
+    def from_client_secrets_file(cls, path, scopes, redirect_uri=None):
         instance = cls()
         instance.secret_args = (path, list(scopes))
+        instance.redirect_uri_arg = redirect_uri
         return instance
 
     def authorization_url(self, **kwargs):
@@ -131,11 +132,11 @@ def test_start_happy_path(agent_files, monkeypatch):
     secret_path, scopes = flow.secret_args
     assert secret_path == os.path.join(agent_files["tokens_dir"], "client_secret_main.json")
     assert scopes == oauth_flow.SCOPES
-    # the exact kwargs that make the paste-flow work
-    assert flow.auth_kwargs == {
-        "access_type": "offline", "prompt": "consent",
-        "redirect_uri": "http://localhost:1",
-    }
+    # loopback redirect rides ON the flow (set at from_client_secrets_file,
+    # 067121f) — re-passing it to authorization_url makes oauthlib raise
+    # duplicate-kwarg, so the auth call carries only these two
+    assert flow.redirect_uri_arg == "http://localhost:1"
+    assert flow.auth_kwargs == {"access_type": "offline", "prompt": "consent"}
     # one active flow stored for the profile
     assert oauth_flow._ACTIVE_FLOWS["main-upload"] is flow
 
@@ -224,9 +225,9 @@ def test_finish_happy_path(agent_files, monkeypatch):
     assert result["verified"] is True
     assert result["channel"] == {"channel_id": "UC123", "title": "Chan",
                                  "custom_url": "@chan"}
-    # fetch_token got the parsed code + the same loopback redirect_uri
-    assert flow.fetch_kwargs == {"code": "4/0AZzbVa",
-                                 "redirect_uri": "http://localhost:1"}
+    # fetch_token gets only the parsed code — redirect_uri comes from the
+    # flow itself; passing it again makes oauthlib raise duplicate-kwarg
+    assert flow.fetch_kwargs == {"code": "4/0AZzbVa"}
     # token written in the uploader's expected format at the expected name
     token_path = os.path.join(agent_files["tokens_dir"], "token_main-upload.json")
     with open(token_path, encoding="utf-8") as fh:
