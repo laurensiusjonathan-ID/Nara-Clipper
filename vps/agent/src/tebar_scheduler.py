@@ -26,6 +26,17 @@ public posts at fixed slots, YouTube + TikTok from one post. One cycle per loop:
 The window rolls: nothing is scheduled further than `days_ahead`, so new
 episodes never queue behind old content.
 
+Two optional settings turn that rolling window into a decision taken once a
+day (for a scheduler that runs from cron once, after the clipper is done):
+
+  lock_on_plan    a slot is frozen the moment its post exists — the same freeze
+                  as inside the lead window, upload row included — and never
+                  re-planned. A run therefore only fills slots that are still
+                  empty: a second run the same day is a retry, nothing else.
+  last_day_until  on the last day of the window only the slots up to this time
+                  are planned, so "the rest of today + tomorrow's first slot"
+                  works as a window too.
+
 Nothing is trusted to remember a half-finished API call. State is saved
 BEFORE every side effect, a create whose outcome is unknown is replayed with
 the same Idempotency-Key and the same stored body, and a new key is used only
@@ -102,6 +113,8 @@ class ScheduleConfig:
     freshness_horizon_hours: float = 72.0
     max_per_episode_per_day: int = 2
     source_labels: Optional[List[str]] = None
+    lock_on_plan: bool = False
+    last_day_until: Optional[time] = None
 
     @property
     def resolved_targets(self) -> List[TargetConfig]:
@@ -137,6 +150,34 @@ def _parse_times(raw: Any) -> List[time]:
     if not times:
         raise ValueError("tebar schedule has no times")
     return sorted(set(times))
+
+
+def _bool_field(raw: Dict[str, Any], key: str, default: bool) -> bool:
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"tebar schedule field {key!r} must be true or false, got {value!r}")
+    return value
+
+
+def _parse_last_day_until(raw_value: Any, times: List[time], days_ahead: int) -> Optional[time]:
+    """`last_day_until`: HH:MM or empty. It has to sit inside the schedule's
+    own range of times, and it needs a second day to cut short."""
+    if raw_value is None or not str(raw_value).strip():
+        return None
+    match = _TIME_RE.match(str(raw_value).strip())
+    if not match:
+        raise ValueError(f"tebar schedule field 'last_day_until' must be HH:MM (24h), got {raw_value!r}")
+    until = time(int(match.group(1)), int(match.group(2)))
+    if days_ahead < 2:
+        raise ValueError(
+            "tebar schedule field 'last_day_until' needs days_ahead >= 2: with days_ahead 1 the last day is today"
+        )
+    if not times[0] <= until <= times[-1]:
+        raise ValueError(
+            f"tebar schedule field 'last_day_until' must lie between the schedule's first and last time "
+            f"({times[0]:%H:%M}-{times[-1]:%H:%M}), got {until:%H:%M}"
+        )
+    return until
 
 
 def load_schedules(channels_config: Dict[str, Any], env: Optional[Dict[str, str]] = None) -> List[ScheduleConfig]:
@@ -201,13 +242,15 @@ def load_schedules(channels_config: Dict[str, Any], env: Optional[Dict[str, str]
             raise ValueError(f"tebar schedule {name!r} has no targets")
 
         source_labels = [str(s).strip() for s in (raw.get("source_labels") or []) if str(s).strip()]
+        times = _parse_times(raw.get("times"))
+        days_ahead = _number_field(raw, "days_ahead", 2, 1, int)
         schedules.append(
             ScheduleConfig(
                 name=name,
                 upload_profile_id=upload_profile_id,
-                times=_parse_times(raw.get("times")),
+                times=times,
                 targets=targets,
-                days_ahead=_number_field(raw, "days_ahead", 2, 1, int),
+                days_ahead=days_ahead,
                 min_lead_minutes=_number_field(raw, "min_lead_minutes", 30, 0, int),
                 min_score=_number_field(raw, "min_score", 0, 0, int),
                 max_age_days=_number_field(raw, "max_age_days", 14, 1, int),
@@ -215,6 +258,8 @@ def load_schedules(channels_config: Dict[str, Any], env: Optional[Dict[str, str]
                 freshness_horizon_hours=_number_field(raw, "freshness_horizon_hours", 72.0, 0, float),
                 max_per_episode_per_day=_number_field(raw, "max_per_episode_per_day", 2, 1, int),
                 source_labels=source_labels or None,
+                lock_on_plan=_bool_field(raw, "lock_on_plan", False),
+                last_day_until=_parse_last_day_until(raw.get("last_day_until"), times, days_ahead),
             )
         )
 
@@ -241,14 +286,18 @@ def upcoming_slots(
     times: List[time],
     days_ahead: int,
     min_lead_minutes: int,
+    last_day_until: Optional[time] = None,
 ) -> List[Slot]:
-    """Slots from now+lead up to the end of today + (days_ahead - 1), chronological."""
+    """Slots from now+lead up to the end of today + (days_ahead - 1), chronological.
+    The last day stops at `last_day_until` when it is given."""
     local = now.astimezone(tz)
     earliest = now + timedelta(minutes=min_lead_minutes)
     slots: List[Slot] = []
     for day_offset in range(days_ahead):
         day = local.date() + timedelta(days=day_offset)
         for moment in times:
+            if day_offset == days_ahead - 1 and last_day_until is not None and moment > last_day_until:
+                continue
             at = datetime.combine(day, moment, tzinfo=tz)
             if at >= earliest:
                 slots.append(Slot(key=at.strftime("%Y-%m-%dT%H:%M"), at=at))
@@ -563,6 +612,10 @@ class ScheduleRunner:
         elif not dry_run:
             raise RuntimeError("tebar client is not configured (TEBAR_API_KEY)")
         self.lock_due_slots(now, dry_run=dry_run, summary=summary)
+        if self.schedule.lock_on_plan:
+            # Posts made by an earlier cycle (or just confirmed by settle()):
+            # frozen before anything is planned, so they are never swapped.
+            self.lock_planned_slots(now, dry_run=dry_run, summary=summary)
 
         # Before anything is created: ask Tebar which open slots already hold
         # a post our books do not know about (lost state, a post made by hand).
@@ -579,6 +632,8 @@ class ScheduleRunner:
         view = self.plan_view(open_slots, plan)
         if not dry_run:
             self.apply_plan(view, now, summary)
+            if self.schedule.lock_on_plan:
+                self.lock_planned_slots(now, dry_run=False, summary=summary)  # what this cycle just created
 
         self.logger.info(
             "Schedule %s: %d clip(s) eligible, %d open slot(s); kept=%d created=%d replaced=%d failed=%d locked=%d missed=%d%s",
@@ -594,11 +649,21 @@ class ScheduleRunner:
         return str(((record or {}).get("attempt") or {}).get("state") or "")
 
     def open_slots(self, now: datetime) -> List[Slot]:
-        """Upcoming slots that are not closed (published, missed, skipped, given up)."""
+        """Upcoming slots that are not closed (published, missed, skipped, given up)
+        and not frozen: a locked slot is never re-planned."""
         upcoming = upcoming_slots(
-            now, self.tz, self.schedule.times, self.schedule.days_ahead, self.schedule.min_lead_minutes
+            now, self.tz, self.schedule.times, self.schedule.days_ahead, self.schedule.min_lead_minutes,
+            self.schedule.last_day_until,
         )
-        return [slot for slot in upcoming if not (self.slots.get(slot.key) or {}).get("final")]
+        open_slots: List[Slot] = []
+        for slot in upcoming:
+            record = self.slots.get(slot.key) or {}
+            if record.get("final") or record.get("locked"):
+                continue
+            if self.schedule.lock_on_plan and record.get("post_id") and self._attempt_state(record) == "alive":
+                continue  # lock_planned_slots() freezes it this cycle (a dry run shows the same plan)
+            open_slots.append(slot)
+        return open_slots
 
     def recent_slots(self, now: datetime, days: int = 2) -> List[Tuple[datetime, Dict[str, Any]]]:
         """Locked/closed slots of the last `days` days, newest first."""
@@ -821,6 +886,17 @@ class ScheduleRunner:
                 if attempt_state == "canceling" and record.get("post_id"):
                     self._cancel_slot_post(key, record)
                 elif attempt_state == "unknown":
+                    slot_at = parse_iso(record.get("slot_at"))
+                    if slot_at is not None and now >= slot_at:
+                        # Too late to find out safely: the replay could still create
+                        # the post, and Tebar may send it at once. A missed slot is the
+                        # failure mode — never one that goes out late. lock_due_slots()
+                        # reports it; the record keeps its clip out of the pool.
+                        self.logger.error(
+                            "Schedule %s: slot %s passed with an unconfirmed create — check the Tebar dashboard",
+                            self.schedule.name, key,
+                        )
+                        continue
                     attempt = record["attempt"]
                     self._create_post(key, record, attempt["idempotency_key"], attempt["body"], now)
             except TebarError as exc:
@@ -860,6 +936,31 @@ class ScheduleRunner:
                 summary.missed += 1
                 self.logger.warning("Schedule %s: slot %s has no post — missed", self.schedule.name, key)
             record["updated_at"] = utc_iso(now)
+            self.state.save()
+
+    def lock_planned_slots(self, now: datetime, *, dry_run: bool, summary: ScheduleRunSummary) -> None:
+        """lock_on_plan: freeze every slot that already holds its post.
+
+        The freeze lock_due_slots() applies inside the lead window — the post
+        stays, its clip leaves the pool, the upload row is written — moved to
+        the moment the slot was filled, so no later cycle that day re-plans
+        it. A slot without a confirmed post stays open: the next run retries it."""
+        changed = False
+        for key, record in sorted(self.slots.items()):
+            if record.get("locked") or record.get("final"):
+                continue
+            if not record.get("post_id") or self._attempt_state(record) != "alive":
+                continue
+            if dry_run:
+                self.logger.info("DRY RUN schedule %s: slot %s would lock now", self.schedule.name, key)
+                continue
+            record["locked"] = True
+            record["updated_at"] = utc_iso(now)
+            summary.locked += 1
+            changed = True
+            if not record.get("logged"):
+                self._append_upload_log(record, now)  # the row first, then the record with it
+        if changed:
             self.state.save()
 
     def _append_upload_log(self, record: Dict[str, Any], now: datetime, *, publish_status: str = "scheduled") -> None:

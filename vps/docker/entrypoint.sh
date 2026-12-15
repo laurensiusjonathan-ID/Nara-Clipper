@@ -14,6 +14,8 @@ case "$1" in
       python /app/automation/nara-youtube-agent/run_once.py --download-only --max-source-videos-per-run 1 || true
       if [ -n "${TEBAR_API_KEY:-}" ]; then
         # Right after a job finished, so a fresh episode takes over open slots at once.
+        # (lock_on_plan is NOT for this loop: the cycle after midnight would fill the whole
+        # window from yesterday's pool and freeze it — run that mode from cron, DEPLOYMENT.md 4.5.)
         status=0
         python /app/automation/nara-youtube-agent/run_tebar_schedule.py || status=$?
         if [ "$status" -eq 3 ]; then

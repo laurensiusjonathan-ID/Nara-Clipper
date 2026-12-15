@@ -364,7 +364,8 @@ docker exec nara-agent python /app/automation/nara-youtube-agent/run_tebar_sched
 
 **Without the agent container** (a deployment that runs the pipeline container only, as in
 the Dokploy variant): the scheduler just needs to run regularly — hourly is enough, since
-posts live in Tebar once created. For example from cron, against the `nara-vps` container:
+posts live in Tebar once created, or twice in the morning with the decide-once settings
+(further down). For example from cron, against the `nara-vps` container:
 
 ```bash
 docker exec nara-vps python /app/automation/nara-youtube-agent/run_tebar_schedule.py
@@ -384,13 +385,58 @@ has to forward the output of those cycles (and of every non-zero exit).
 |---|---|
 | Window | Only slots inside `days_ahead` are planned (default 2 = today + tomorrow). Nothing is scheduled further out, so a new episode never queues behind old content. |
 | Choice | `priority = score + freshness bonus` (the bonus decays to zero over `freshness_horizon_hours`). The best clip of the day gets the day's **last** slot (evening), at most `max_per_episode_per_day` clips per episode per day. `min_score` and `max_age_days` filter the pool. |
-| Takeover | A slot further away than `min_lead_minutes` is re-planned every cycle: when a fresh episode outranks what an older clip is holding, the old post is cancelled **first** and the new one created after it. |
+| Takeover | A slot further away than `min_lead_minutes` is re-planned every cycle (not with `lock_on_plan`, see below): when a fresh episode outranks what an older clip is holding, the old post is cancelled **first** and the new one created after it. |
 | Lock | Inside the lead window the slot is frozen and written to `upload_log.json` (it shows up under uploads in the dashboard). |
 | After the slot | The next cycle reads the outcome from Tebar. `published` closes the slot; `failed`/`partial` makes the cycle exit `1` — nothing is retried behind your back. |
 | Human veto | A post cancelled by hand in the Tebar dashboard leaves that slot empty and excludes that clip for good. A slot that already holds a Tebar post the scheduler did not create is tracked but never touched. |
 
 Defaults: `07:00`, `12:30`, `20:00` in the agent timezone, 3 per day, 30-minute lead,
 at most 2 clips per episode per day.
+
+**Decide once a day** (`lock_on_plan` + `last_day_until`)
+
+The rolling window re-plans every open slot on every cycle, so a slot keeps moving until it
+is 30 minutes out. That pays off with hourly cycles after every job; when the clipper runs
+once in the morning it only churns — and an hourly cycle right after midnight fills the
+whole window from yesterday's pool. Decide once instead: the settings below make the window
+"the rest of today + tomorrow's first slot" and freeze every slot the moment its post
+exists.
+
+```json
+"days_ahead": 2,
+"last_day_until": "07:00",
+"lock_on_plan": true
+```
+
+| Setting | Effect |
+|---|---|
+| `lock_on_plan` | A slot is frozen as soon as its post is created — the freeze of the lead window, upload row included — and never re-planned. A run only fills slots that are still empty, so a second run the same day is a retry and nothing else. |
+| `last_day_until` | On the last day of the window only the slots up to this time are planned; `07:00` leaves tomorrow's later slots for tomorrow. Needs `days_ahead >= 2`. |
+
+Run it twice in the morning. On the production VPS that is two Hermes cron jobs
+([`vps/skills/hermes-tebar-scheduler`](skills/hermes-tebar-scheduler/README.md)). Plain cron
+works too, but Debian/Ubuntu cron **ignores `CRON_TZ`**: write the times in the host's time
+zone. The lines below are for a host on Asia/Jakarta — shift them on a UTC or UTC+8 host:
+
+```cron
+0 11 * * *   docker exec nara-vps python /app/automation/nara-youtube-agent/run_tebar_schedule.py
+30 11 * * *  docker exec nara-vps python /app/automation/nara-youtube-agent/run_tebar_schedule.py
+```
+
+- **11:00 is the decision.** The morning's clips are in the pool (the production VPS finishes
+  them by about 07:00). It has to be at least `min_lead_minutes` before the first slot of the
+  day: 12:00 is already too late for a 12:30 slot.
+- **11:30 is the retry.** A post Tebar did not accept at 11:00, or whose answer never
+  arrived, is completed here. When everything is in place the run changes nothing.
+- An optional evening run reads the day's outcome while it is still fresh
+  (`published=` / `post_failed=` in the cycle line).
+- Not with hourly cycles (the agent container's loop, an hourly cron): the cycle right after
+  midnight would fill the window from yesterday's pool and freeze it.
+- Posts already in Tebar when the settings are added are frozen as they are by the first run.
+  `--dry-run` shows only what is still open, so `open slots: 0` after a decision is normal;
+  `--status` lists the frozen slots.
+- A create whose outcome is still unknown once its slot has passed is not replayed: the slot
+  counts as missed, the log says `check the Tebar dashboard`.
 
 **State**
 

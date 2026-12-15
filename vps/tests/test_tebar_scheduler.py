@@ -2,7 +2,8 @@
 
 The clock is frozen (NOW) and driven explicitly, so every scenario is the
 same on every machine: planning, slot takeover by a fresh episode, locking,
-replay of a create whose outcome is unknown, manual cancels.
+replay of a create whose outcome is unknown, manual cancels, and the
+decide-once mode (lock_on_plan / last_day_until) with a run a day.
 """
 import json
 import logging
@@ -426,6 +427,55 @@ def test_load_schedules_rejects_invalid_config(schedules, message):
         load_schedules({"tebar": {"schedules": schedules}}, env={})
 
 
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ({"lock_on_plan": "yes"}, "true or false"),
+        ({"last_day_until": "7am"}, "HH:MM"),
+        ({"last_day_until": "07:00"}, "days_ahead >= 2"),
+        ({"days_ahead": 2, "last_day_until": "06:00"}, "between"),
+        ({"days_ahead": 2, "last_day_until": "21:00"}, "between"),
+    ],
+)
+def test_decide_once_fields_are_validated(extra, message):
+    schedule = {
+        "name": "main",
+        "times": ["07:00", "20:00"],
+        "days_ahead": 1,
+        "targets": [{"platform": "youtube", "account_id": "a"}],
+    }
+    schedule.update(extra)
+
+    with pytest.raises(ValueError, match=message):
+        load_schedules({"tebar": {"schedules": [schedule]}}, env={})
+
+
+def test_load_schedules_reads_the_decide_once_settings():
+    youtube = [{"platform": "youtube"}]
+    config = {
+        "default_upload_profile_id": "main-upload",
+        "tebar": {
+            "schedules": [
+                {
+                    "name": "main",
+                    "times": ["07:00", "12:30", "20:00"],
+                    "targets": youtube,
+                    "lock_on_plan": True,
+                    "last_day_until": "07:00",
+                },
+                {"name": "rolling", "times": ["07:00"], "targets": youtube, "lock_on_plan": False, "last_day_until": ""},
+                {"name": "plain", "times": ["07:00"], "targets": youtube},
+            ]
+        },
+    }
+
+    decide_once, rolling, plain = load_schedules(config, env={})
+
+    assert decide_once.lock_on_plan is True and decide_once.last_day_until == time(7, 0)
+    assert rolling.lock_on_plan is False and rolling.last_day_until is None
+    assert plain.lock_on_plan is False and plain.last_day_until is None  # absent: the rolling window as before
+
+
 # ============================================================
 # slots / ranking / plan / body (pure)
 # ============================================================
@@ -441,6 +491,18 @@ def test_upcoming_slots_respect_lead_time_and_window():
 
     evening = upcoming_slots(datetime(2026, 12, 14, 21, 0, tzinfo=WIB), WIB, times, days_ahead=1, min_lead_minutes=30)
     assert evening == []
+
+
+def test_upcoming_slots_can_stop_on_the_last_days_first_slot():
+    times = [time(7, 0), time(12, 30), time(20, 0)]
+    morning = datetime(2026, 12, 14, 11, 0, tzinfo=WIB)
+
+    window = upcoming_slots(morning, WIB, times, days_ahead=2, min_lead_minutes=30, last_day_until=time(7, 0))
+
+    # the rest of today, and of tomorrow only its first slot
+    assert [slot.key for slot in window] == ["2026-12-14T12:30", "2026-12-14T20:00", "2026-12-15T07:00"]
+    # without it the whole of tomorrow is in the window, as before
+    assert len(upcoming_slots(morning, WIB, times, days_ahead=2, min_lead_minutes=30)) == 5
 
 
 def test_rank_gives_fresh_episodes_a_decaying_bonus(tmp_path):
@@ -857,6 +919,166 @@ def test_dry_run_touches_nothing(harness):
     assert harness.client.creates == 0 and harness.client.uploads == []
     assert harness.runner().slots == {}
     assert not (harness.root / "data" / "tebar_state.json").exists()
+
+
+# ============================================================
+# decide once a day: lock_on_plan / last_day_until
+# ============================================================
+
+def test_lock_on_plan_freezes_a_slot_as_soon_as_it_is_filled(harness):
+    harness.schedule = make_schedule(days_ahead=1, lock_on_plan=True)
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+
+    summary, view = runner.run(NOW)
+
+    assert [item.action for item in view] == ["create", "create", "create"]
+    assert summary.created == 3 and summary.locked == 3  # created and frozen in the same cycle
+    assert [runner.slots[key]["locked"] for key in SLOT_KEYS] == [True, True, True]
+    post_ids = {key: runner.slots[key]["post_id"] for key in SLOT_KEYS}
+    # the upload row is written at the freeze, same as for a slot locked inside the lead window
+    rows = harness.upload_rows()
+    assert sorted(row["tebar_post_id"] for row in rows) == sorted(post_ids.values())
+    assert {row["publish_status"] for row in rows} == {"scheduled"}
+
+    # a hot episode lands an hour later: every slot is closed to it
+    harness.job("jobB", [(1, 99, 60, "B1"), (2, 98, 45, "B2"), (3, 97, 30, "B3")], source_video_id="VB", age_hours=0)
+    summary, view = runner.run(NOW + timedelta(hours=1))
+
+    assert view == []  # nothing is open any more
+    assert (summary.created, summary.replaced, summary.failed, summary.locked) == (0, 0, 0, 0)
+    assert harness.client.cancels == [] and harness.client.creates == 3
+    assert {key: runner.slots[key]["post_id"] for key in SLOT_KEYS} == post_ids
+    assert {"output:VA:jobA:1", "output:VA:jobA:2", "output:VA:jobA:3"} <= runner._taken_clip_keys()
+    assert len(harness.upload_rows()) == 3  # written once
+
+
+def test_lock_on_plan_retries_only_the_slot_that_is_still_empty(harness):
+    harness.schedule = make_schedule(days_ahead=1, lock_on_plan=True)
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+    rejected = TebarError("POST /posts -> 400 invalid_options: bad", status_code=400, code="invalid_options")
+    harness.client.fail_next_create = (rejected, False)
+
+    summary, view = runner.run(NOW)
+
+    assert (summary.created, summary.failed, summary.locked) == (2, 1, 2)
+    assert runner.slots[SLOT_KEYS[0]]["post_id"] is None and runner.slots[SLOT_KEYS[0]]["locked"] is False
+    assert [runner.slots[key]["locked"] for key in SLOT_KEYS[1:]] == [True, True]
+
+    # half an hour later a hot episode exists too: only the empty slot is there to take
+    harness.job("jobB", [(1, 99, 60, "B1")], source_video_id="VB", age_hours=0)
+    summary, view = runner.run(NOW + timedelta(minutes=30))
+
+    assert [item.slot.key for item in view] == [SLOT_KEYS[0]]
+    assert titles_by_slot(view) == {SLOT_KEYS[0]: "B1"}
+    assert (summary.created, summary.failed, summary.locked) == (1, 0, 1)
+    assert harness.client.cancels == [] and harness.client.creates == 4  # three posts and the one rejected attempt
+    assert [runner.slots[key]["locked"] for key in SLOT_KEYS] == [True, True, True]
+    assert len(harness.upload_rows()) == 3
+
+
+def test_lock_on_plan_keeps_the_human_veto(harness):
+    harness.schedule = make_schedule(days_ahead=1, lock_on_plan=True)
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+    runner.run(NOW)
+    harness.client.status_override[runner.slots[SLOT_KEYS[1]]["post_id"]] = "canceled"  # by hand in Tebar
+    harness.job("jobB", [(1, 99, 60, "B1")], source_video_id="VB", age_hours=0)
+
+    summary, view = runner.run(NOW + timedelta(hours=1))
+
+    assert runner.slots[SLOT_KEYS[1]]["final"] == "canceled"  # the slot stays empty
+    assert "output:VA:jobA:2" in runner.rejected
+    assert view == [] and (summary.created, summary.replaced) == (0, 0)
+    assert harness.client.cancels == []
+
+
+def test_lock_on_plan_waits_for_an_unconfirmed_create(harness):
+    harness.schedule = make_schedule(days_ahead=1, lock_on_plan=True)
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+    harness.client.fail_next_create = (TebarError("POST /posts: read timed out", ambiguous=True), False)
+
+    summary, _ = runner.run(NOW)
+
+    assert (summary.created, summary.failed, summary.locked) == (2, 1, 2)
+    morning = runner.slots[SLOT_KEYS[0]]
+    assert morning["attempt"]["state"] == "unknown" and morning["locked"] is False  # nothing confirmed to freeze
+
+    summary, view = runner.run(NOW + timedelta(minutes=30))
+
+    assert morning["post_id"] is not None and morning["locked"] is True  # the replay confirmed it, then it froze
+    assert view == [] and summary.failed == 0
+    assert harness.client.creates == 4 and harness.client.cancels == []  # one replay, nothing swapped
+    assert len(harness.upload_rows()) == 3
+
+
+def test_decide_once_a_day_fills_the_rest_of_today_and_tomorrows_first_slot(harness):
+    harness.schedule = make_schedule(days_ahead=2, lock_on_plan=True, last_day_until=time(7, 0))
+    decision = datetime(2026, 12, 14, 11, 0, tzinfo=WIB)  # the morning clipper is long done
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+
+    summary, view = runner.run(decision)
+
+    # the best clip closes the day, the third goes to tomorrow morning; tomorrow's other slots wait for tomorrow
+    assert titles_by_slot(view) == {"2026-12-14T12:30": "A2", "2026-12-14T20:00": "A1", "2026-12-15T07:00": "A3"}
+    assert (summary.created, summary.locked) == (3, 3)
+    assert sorted(post["scheduled_at"] for post in harness.client.live_posts()) == [
+        "2026-12-14T12:30:00+07:00",
+        "2026-12-14T20:00:00+07:00",
+        "2026-12-15T07:00:00+07:00",
+    ]
+
+    # clips that appear after the decision are not squeezed in: the retry run and the evening run change nothing
+    harness.job("jobB", [(1, 99, 60, "B1"), (2, 98, 45, "B2"), (3, 97, 30, "B3")], source_video_id="VB", age_hours=0)
+    for moment in (decision + timedelta(minutes=30), datetime(2026, 12, 14, 21, 30, tzinfo=WIB)):
+        summary, view = runner.run(moment)
+        assert view == [] and (summary.created, summary.replaced, summary.locked) == (0, 0, 0)
+    assert harness.client.cancels == [] and harness.client.creates == 3
+
+    # next day's decision: the fresh episode gets the rest of that day and the following morning
+    for key in ("2026-12-14T12:30", "2026-12-14T20:00"):
+        harness.client.status_override[runner.slots[key]["post_id"]] = "published"
+    summary, view = runner.run(decision + timedelta(days=1))
+
+    assert titles_by_slot(view) == {"2026-12-15T12:30": "B2", "2026-12-15T20:00": "B1", "2026-12-16T07:00": "B3"}
+    assert (summary.created, summary.replaced, summary.locked, summary.published) == (3, 0, 3, 2)
+    assert harness.client.cancels == [] and harness.client.creates == 6
+    assert len(harness.upload_rows()) == 6
+
+
+def test_dry_run_shows_frozen_slots_as_closed_in_decide_once_mode(harness):
+    harness.schedule = make_schedule(days_ahead=1, lock_on_plan=True)
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+    runner.run(NOW)
+    for key in SLOT_KEYS:  # books as if a cycle had died right after creating the posts
+        runner.slots[key]["locked"] = False
+    harness.job("jobB", [(1, 99, 60, "B1")], source_video_id="VB", age_hours=0)
+
+    summary, view = runner.run(NOW + timedelta(hours=1), dry_run=True)
+
+    assert view == []  # the real run would freeze the slots first: the plan shows no swap
+    assert [runner.slots[key]["locked"] for key in SLOT_KEYS] == [False, False, False]  # and the dry run froze nothing
+    assert harness.client.cancels == [] and harness.client.creates == 3
+
+
+def test_settle_leaves_a_passed_slot_alone(harness):
+    harness.job("jobA", [(1, 95, 60, "A1"), (2, 90, 45, "A2"), (3, 85, 30, "A3")], age_hours=5)
+    runner = harness.runner()
+    harness.client.fail_next_create = (TebarError("POST /posts: read timed out", ambiguous=True), False)
+    runner.run(NOW)
+    morning = runner.slots[SLOT_KEYS[0]]
+    assert morning["attempt"]["state"] == "unknown"
+
+    # no cycle ran before the slot: a replay now could still create the post, and Tebar may send it at once
+    runner.run(datetime(2026, 12, 14, 7, 5, tzinfo=WIB))
+
+    assert harness.client.creates == 3  # no replay
+    assert morning["post_id"] is None and morning["final"] is None and morning["locked"] is True
+    assert "output:VA:jobA:3" in runner._taken_clip_keys()  # the record still holds its clip out of the pool
 
 
 def test_foreign_post_in_an_open_slot_is_left_alone(harness):

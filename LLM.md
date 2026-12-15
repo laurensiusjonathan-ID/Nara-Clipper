@@ -161,6 +161,15 @@ the QC uploader's transport — keep ONE HTTP path to Tebar).
   post cancelled by hand in Tebar = that slot stays empty and that clip is never planned
   again; `days_ahead: 1` means "today only" and therefore plans nothing after the last
   slot of the day (use 2).
+- Decide once a day (`"lock_on_plan": true` + `"last_day_until": "07:00"` with `days_ahead: 2`,
+  run from cron only — `DEPLOYMENT.md` § 4.5): a slot is frozen the moment its post exists, so a
+  run only fills empty slots, and the window is "the rest of today + tomorrow's first slot". Run it
+  at 11:00 and 11:30 WIB (11:00, not 12:00, because of `min_lead_minutes` before a 12:30 slot).
+  Never with hourly cycles: the cycle after midnight fills the window from yesterday's pool and
+  freezes it. On the production VPS the trigger is two Hermes cron jobs, not system cron
+  (`vps/skills/hermes-tebar-scheduler`); Debian/Ubuntu cron ignores `CRON_TZ`, so plain cron
+  times go in the host's zone (sumo8 runs UTC+8). After a decision `--dry-run` prints
+  `open slots: 0` — use `--status` to see the frozen slots.
 - Upload-log rows use the QC loop's fields (`backend`, `tebar_post_id`,
   `publish_status: "scheduled"`, …): the dashboard renders them, and `run_upload_only.py`
   dedupes on them. A clip only counts as published once a row is public or scheduled —
@@ -171,7 +180,8 @@ the QC uploader's transport — keep ONE HTTP path to Tebar).
 - Deployment without the agent container (the production VPS): whatever cron runs
   `run_upload_only.py` must be stopped when the scheduler starts, or it keeps making
   private posts next to the public schedule. The scheduler needs no LLM: run it hourly from
-  a plain cron or a script-only cron job and forward its output only when `created` /
+  a plain cron or a script-only cron job (on the production VPS: a Hermes cron job — twice in
+  the morning with the decide-once settings) and forward its output only when `created` /
   `replaced` / `published` / `post_failed` is non-zero or the exit code is
   (`DEPLOYMENT.md` § 4.5).
 - Verified live on 2026-12-14 with a YouTube-only `unlisted` schedule: create, takeover (cancel,
@@ -205,6 +215,7 @@ requires genuine loopback; dashboard goes through the SSH tunnel).
 | tebar: `could not check which slots Tebar already holds … nothing created` | `GET /v1/posts` failed | check the key scope / an API change; the scheduler stays fail-closed |
 | tebar: target `has no account id — set …` | account env var empty | copy the id from the Tebar dashboard; the target is skipped until then |
 | tebar: cycle exits `1`, log says slot `ended as failed/partial` | Tebar could not publish the post | retry it from the Tebar dashboard; the scheduler never retries a sent-or-failed post itself |
+| tebar: log says slot `passed with an unconfirmed create` | a create's answer never arrived and no cycle ran before the slot | the slot is not replayed (it could go out late); check the Tebar dashboard for a post there |
 
 ## 8. Operational notes
 
