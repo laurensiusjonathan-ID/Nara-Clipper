@@ -29,8 +29,10 @@ pipeline API is reachable at `http://127.0.0.1:5000` (loopback only, no tunnel n
 2. **Never** print, copy, or transmit the cookies file
    (`/var/lib/nara-vps/data/cookies/cookies.txt`). It contains the channel owner's
    YouTube session.
-3. **Never** retry a failed submission more than once. Failed items stay un-recorded in
-   the state file so the next daily run retries them naturally.
+3. **A video gets at most 2 submission attempts — ever.** Failures are recorded in the
+   state file's `failed` map with an attempt count. On the second failure the video moves
+   to `skipped` permanently. Pipeline-wide failures (PIPELINE DOWN, COOKIES EXPIRED)
+   don't count — nothing was attempted.
 4. If the pipeline container is unhealthy → **stop and report**. Do not attempt repairs.
 
 ## Workflow
@@ -63,11 +65,18 @@ to fix cookies yourself.
 Read `/var/lib/nara-vps/data/agent/clipper-state.json`. Its shape:
 
 ```json
-{"submitted": {"<video_id>": {"job_id": "...", "date": "YYYY-MM-DD", "title": "..."}}, "skipped": {"<video_id>": {"reason": "...", "date": "..."}}}
+{"submitted": {"<id>": {"job_id": "...", "date": "YYYY-MM-DD", "title": "..."}},
+ "skipped": {"<id>": {"reason": "...", "date": "..."}},
+ "failed": {"<id>": {"reason": "...", "attempts": 1, "date": "..."}}}
 ```
 
+(`failed` may be absent in older state files — treat as empty.)
+
 New candidates = listed IDs not present in `submitted` **or** `skipped`.
-Take at most **3 newest**. If zero → report `NO NEW EPISODES` and stop.
+Any candidate sitting in `failed` with `attempts >= 2` is done trying: move it
+to `skipped` (reason: `"<failed reason> — gave up after 2 attempts"`) and
+exclude it. Take at most **3 newest** of the rest. If zero → report
+`NO NEW EPISODES` and stop.
 
 ### Step 4 — Submit each new episode
 
@@ -84,14 +93,35 @@ Interpret the response:
 | Response | Meaning | Action |
 |---|---|---|
 | `{"job_id": "...", "message": ...}` | Accepted | Record under `submitted` |
-| `422 {"error": ..., "job_id": null}` | Pre-gate rejected (below 1080p — e.g. a video-only podcast clip) | Record under `skipped`, reason from `error` |
-| `400` / `500` / timeout / connection refused | Pipeline problem | **Do not record** — report, move on to next candidate |
+| `422 {"error": ..., "job_id": null}` | Pre-gate rejected — PERMANENT by design: below 1080p, `members-only video: ...`, or `... likely a Short ...` (the pipeline gates all three) | Record under `skipped` with the `error` as reason. Never retried, never probed, move on |
+| `400` / `500` / timeout / connection refused | Pipeline problem, possibly transient | Record in `failed` with the reason and `attempts: <previous + 1>`. If that brings `attempts` to 2 → move to `skipped` (`gave up after 2 attempts`). Report and move on |
+
+A members-only video MUST end up in `skipped` the day it is first diagnosed
+(by a 422 reason or the probe below) — it can never succeed, so retrying it
+daily is wrong: it also blocks the "3 newest" window with a dead candidate.
+
+If **2+ submissions fail** with 500/timeout, run the single-video probe to
+identify the root cause before finishing the report:
+
+```bash
+sudo docker exec nara-vps yt-dlp --no-warnings --skip-download \
+  --cookies /app/cookies/cookies.txt --print "%(id)s" "https://youtu.be/<FAILED_ID>"
+```
+
+If the probe returns `Sign in to confirm you're not a bot` (or another auth
+error) while the Step 2 listing still worked → YouTube invalidated the cookies
+for **per-video access**. Report `COOKIES EXPIRED (video path) — need human to
+re-export cookies.txt` and stop submitting further candidates. Channel listing
+is NOT proof cookies are alive: the listing endpoint works without auth, only
+the per-video path needs valid cookies.
 
 ### Step 5 — Persist state
 
 Write the updated JSON back to
 `/var/lib/nara-vps/data/agent/clipper-state.json` (atomic: write temp file + `mv`).
-Keep the file compact — prune `skipped` entries older than 30 days.
+Keep the file compact — prune `skipped` entries older than 30 days and `failed`
+entries older than 14 days (an old `failed` entry whose attempts were reset by
+pruning may be retried twice again — acceptable for a two-week-old listing).
 
 ### Step 6 — Report
 
@@ -103,7 +133,7 @@ Daily clipper check <YYYY-MM-DD>
 - New episodes found: N
 - Submitted: <id1> → <job_id1> ("<title>")
 - Skipped: <id2> ("<reason>")
-- Failed: <id3> ("<detail>")
+- Failed: <id3> ("<detail>", attempt <n>/2)
 - Pipeline: <health summary, e.g. "Up, mem 1.2G/3G">
 ```
 

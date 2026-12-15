@@ -1,7 +1,8 @@
 # vps/tests/test_gate.py
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gate import check_resolution_meta, check_resolution_file, pre_gate_url
+import pytest
+from gate import check_resolution_meta, check_source_meta, check_resolution_file, pre_gate_url
 
 
 def _install_fake_popen(monkeypatch, stdout=b'{}', stderr=b'', returncode=0):
@@ -57,6 +58,51 @@ def test_pre_gate_uses_raw_info_formats(monkeypatch):
     monkeypatch.setattr("core.downloader.VideoDownloader", FakeDownloader)
     res = pre_gate_url("url")
     assert res.ok is True and res.short_side == 1080
+
+
+def _episode_info(**extra):
+    info = {"formats": [{"vcodec": "h264", "width": 1920, "height": 1080}], "duration": 1500.0}
+    info.update(extra)
+    return info
+
+
+def test_source_gate_rejects_shorts_by_duration():
+    res = check_source_meta(_episode_info(duration=59.0))
+    assert res.ok is False
+    assert "Short" in res.reason and "59s" in res.reason
+
+def test_source_gate_accepts_long_videos():
+    assert check_source_meta(_episode_info(duration=1200)).ok is True
+
+def test_source_gate_unknown_duration_does_not_reject():
+    assert check_source_meta(_episode_info(duration=None)).ok is True
+
+def test_source_gate_rejects_subscriber_only_availability():
+    res = check_source_meta(_episode_info(availability="subscriber_only"))
+    assert res.ok is False and "members-only" in res.reason
+
+def test_pre_gate_maps_members_only_extraction_error_to_a_permanent_reject(monkeypatch):
+    class MembersOnlyDownloader:
+        def get_raw_info(self, url):
+            raise Exception(
+                "ERROR: [youtube] AkF13ihTTIY: Join this channel to get access to "
+                "members-only content like this video, and other exclusive perks."
+            )
+
+    monkeypatch.setattr("core.downloader.VideoDownloader", MembersOnlyDownloader)
+    res = pre_gate_url("url")
+    assert res.ok is False and "members-only" in res.reason
+
+def test_pre_gate_other_extraction_errors_still_raise(monkeypatch):
+    # Non-members-only failures stay exceptions -> the API answers 500 and the
+    # daily operator keeps treating them as transient (retry, probe, cookies).
+    class BotCheckDownloader:
+        def get_raw_info(self, url):
+            raise Exception("Sign in to confirm you're not a bot")
+
+    monkeypatch.setattr("core.downloader.VideoDownloader", BotCheckDownloader)
+    with pytest.raises(Exception, match="not a bot"):
+        pre_gate_url("url")
 
 def test_post_gate_reads_ffprobe(monkeypatch):
     calls = _install_fake_popen(monkeypatch, stdout=b'{"streams":[{"width":1920,"height":720}]}')

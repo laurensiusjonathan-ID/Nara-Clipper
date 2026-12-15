@@ -89,6 +89,10 @@ REFRAME_MODE = "crop"  # Options: "crop", "scale_to_fit"
 # ====================
 VPS_FACE_SAMPLE_FPS = int(os.getenv("VPS_FACE_SAMPLE_FPS", "2"))
 VPS_MIN_SOURCE_SHORT_SIDE = int(os.getenv("VPS_MIN_SOURCE_SHORT_SIDE", "1080"))
+# Podcast episodes are 20+ min; YouTube Shorts are <= 3 min and would clip into
+# garbage. 0 disables the check. Members-only sources are rejected by the gate
+# regardless of duration (see gate.pre_gate_url).
+VPS_MIN_SOURCE_DURATION = int(os.getenv("VPS_MIN_SOURCE_DURATION", "180"))
 VPS_TRANSCRIPT_MODE = os.getenv("VPS_TRANSCRIPT_MODE", "auto")  # auto|force_subs|force_whisper
 VPS_JOBS_DIR = os.getenv("VPS_JOBS_DIR", DOWNLOAD_DIR)
 

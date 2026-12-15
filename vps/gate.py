@@ -60,9 +60,48 @@ def check_resolution_file(path: str, min_short_side: Optional[int] = None) -> Ga
     return GateResult(True, side, f"OK: {w}x{h}")
 
 
+def check_source_meta(
+    info: dict,
+    min_short_side: Optional[int] = None,
+    min_duration: Optional[int] = None,
+) -> GateResult:
+    """Judge a yt-dlp info dict as a SOURCE for this pipeline: resolution gate
+    first, then duration (a 1080x1920 Short passes the resolution gate and
+    would clip into garbage) and availability (members-only)."""
+    result = check_resolution_meta(info, min_short_side)
+    if not result.ok:
+        return result
+    limit = config.VPS_MIN_SOURCE_DURATION if min_duration is None else min_duration
+    duration = info.get("duration")
+    if limit and duration and float(duration) < limit:
+        return GateResult(
+            False, result.short_side,
+            f"Source is {float(duration):.0f}s long (below mandatory {limit}s) — likely a Short, not an episode",
+        )
+    if str(info.get("availability") or "") == "subscriber_only":
+        return GateResult(
+            False, result.short_side,
+            "members-only video: requires a paid channel membership — never retryable, skip it",
+        )
+    return result
+
+
 def pre_gate_url(url: str) -> GateResult:
-    """Convenience: fetch raw info via vendored downloader and run the pre-gate."""
+    """Convenience: fetch raw info via vendored downloader and run the source gate."""
     # Lazy import defers the yt-dlp import until this helper is actually used.
     from core.downloader import VideoDownloader
-    info = VideoDownloader().get_raw_info(url)
-    return check_resolution_meta(info)
+    try:
+        info = VideoDownloader().get_raw_info(url)
+    except Exception as exc:
+        # Members-only videos die at info extraction ("Failed to get raw video
+        # info"). Surfacing them as 500 would make every scheduler treat them
+        # as a transient pipeline problem and resubmit forever (this loop ran
+        # daily on AkF13ihTTIY). A permanent rejection must look like the
+        # other permanent rejections: a 422 the caller records as skipped.
+        if "members-only content" in str(exc):
+            return GateResult(
+                False, 0,
+                "members-only video: requires a paid channel membership — never retryable, skip it",
+            )
+        raise
+    return check_source_meta(info)
