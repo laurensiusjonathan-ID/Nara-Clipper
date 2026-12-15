@@ -146,7 +146,7 @@ def load_schedules(channels_config: Dict[str, Any], env: Optional[Dict[str, str]
     env = os.environ if env is None else env
     raw_schedules = (channels_config.get("tebar") or {}).get("schedules") or []
     if not raw_schedules:
-        raise ValueError("channels config has no tebar.schedules entries (see agent/config/channels.example.json)")
+        raise ValueError("channels config has no tebar.schedules entries (see agent/config/tebar.example.json)")
 
     schedules: List[ScheduleConfig] = []
     names = set()

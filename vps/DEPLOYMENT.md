@@ -343,8 +343,11 @@ second. Until then the QC loop keeps running, so nothing goes quiet by accident.
 #    variables and the scheduler reuses them. The TikTok target has its own:
 TEBAR_TIKTOK_ACCOUNT_ID=<id>        # may stay empty: YouTube then starts alone
 
-# 2. ~/nara-vps/agent/config/channels.json — copy the "tebar" block from
-#    agent/config/channels.example.json (schedule, targets, platform options).
+# 2. ~/nara-vps/agent/config/channels.json — put the object from
+#    agent/config/tebar.example.json under a top-level "tebar" key (schedule,
+#    targets, platform options). It is deliberately not part of channels.example.json:
+#    that file is the fallback when channels.json is missing, and it must never
+#    switch a deployment to public posts.
 #    The YouTube target posts to upload_profiles[].tebar_account_id, the binding
 #    the QC uploader already uses (TEBAR_YOUTUBE_ACCOUNT_ID as fallback).
 

@@ -87,7 +87,10 @@ YouTube serves **no media formats** (storyboards only) to datacenter IPs without
    `yt-dlp-ejs` pip package, or every format is silently dropped
    (`n challenge solving failed` in verbose logs).
 
-Install all three into the container (persistent bind or image layer), then verify:
+Install all three into the container (persistent bind or image layer), then verify.
+The image already ships ③ for one proven pair (`vps/docker/Dockerfile`: yt-dlp
+nightly `2026.12.10.232943.dev0` + `yt-dlp-ejs==0.9.0`, pinned together — bump
+both). A `pip install` done by hand in a running container is lost on recreate.
 
 ```bash
 docker exec nara-vps yt-dlp --cookies /app/cookies.txt -f b \
@@ -138,7 +141,9 @@ the QC uploader's transport — keep ONE HTTP path to Tebar).
 - Adding `tebar.schedules` to `channels.json` switches the agent loop from the QC loop to
   `run_tebar_schedule.py`. Without that block the CLI exits **3** and the entrypoint keeps
   running the QC loop (never both: that would upload every clip twice).
-- Config: `channels.json` → `tebar.schedules` (copy `channels.example.json`). The YouTube
+- Config: `channels.json` → `tebar` (merge `agent/config/tebar.example.json`). Never add a
+  `tebar` block to `channels.example.json` — it is the loader's fallback when `channels.json`
+  is missing, and from there it would opt every such deployment in. The YouTube
   target posts to `upload_profiles[].tebar_account_id` / `TEBAR_YOUTUBE_ACCOUNT_ID` — the
   QC uploader's binding; TikTok takes `TEBAR_TIKTOK_ACCOUNT_ID`. An unset target is skipped
   with a warning. **The agent container bakes its config into the image** — rebuild after
@@ -191,7 +196,7 @@ requires genuine loopback; dashboard goes through the SSH tunnel).
 | `422` at submit | source below 1080p (pre-gate) | pick a 1080p source; not a bug |
 | job `FAILED` at TRANSCRIBING/ANALYZING, error mentions LLM/API key | `ZAI_API_KEY` empty/invalid | fill `.env`, re-run job |
 | download: `Sign in to confirm you're not a bot` | cookies missing/expired | re-export cookies into `cookies/cookies.txt`, `docker compose restart` |
-| download: `Requested format is not available` | PO token / deno / ejs missing (§4) | install all three, see verify command |
+| download: `Requested format is not available` | PO token / deno / ejs missing (§4) — or a recreate dropped an in-container pip fix | install all three (the image ships ejs), see verify command |
 | `Errno 30 Read-only file system: /app/cookies.txt` | compose bind has `:ro` | fixed in this repo; ensure your compose matches |
 | upload: `got multiple values for keyword argument 'redirect_uri'` | old oauth_flow.py | fixed in this repo; rebuild image |
 | browser POST 403 `Forbidden origin` | access not through SSH tunnel | use `ssh -L 5000:127.0.0.1:5000` |

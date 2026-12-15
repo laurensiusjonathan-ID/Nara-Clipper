@@ -1,0 +1,41 @@
+{
+  "schedules": [
+    {
+      "name": "main",
+      "upload_profile_id": "main-upload",
+      "times": ["07:00", "12:30", "20:00"],
+      "days_ahead": 2,
+      "min_lead_minutes": 30,
+      "min_score": 0,
+      "max_age_days": 14,
+      "freshness_bonus_points": 15,
+      "freshness_horizon_hours": 72,
+      "max_per_episode_per_day": 2,
+      "source_labels": [],
+      "targets": [
+        {
+          "label": "youtube",
+          "platform": "youtube",
+          "options": {
+            "privacy": "public",
+            "made_for_kids": false,
+            "category_id": "22"
+          }
+        },
+        {
+          "label": "tiktok",
+          "platform": "tiktok",
+          "account_id_env": "TEBAR_TIKTOK_ACCOUNT_ID",
+          "options": {
+            "post_mode": "direct",
+            "privacy_level": "PUBLIC_TO_EVERYONE",
+            "allow_comment": true,
+            "allow_duet": true,
+            "allow_stitch": true,
+            "is_aigc": false
+          }
+        }
+      ]
+    }
+  ]
+}

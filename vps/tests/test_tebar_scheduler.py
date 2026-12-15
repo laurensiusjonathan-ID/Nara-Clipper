@@ -310,9 +310,13 @@ def harness(tmp_path):
 # config
 # ============================================================
 
+AGENT_CONFIG = Path(__file__).resolve().parents[1] / "agent" / "config"
+
+
 def test_example_channels_config_loads():
-    config_path = Path(__file__).resolve().parents[1] / "agent" / "config" / "channels.example.json"
-    schedules = load_schedules(json.loads(config_path.read_text(encoding="utf-8")), env={})
+    # The schedule lives in its own file and goes under `tebar` in channels.json.
+    schedule_block = json.loads((AGENT_CONFIG / "tebar.example.json").read_text(encoding="utf-8"))
+    schedules = load_schedules({"tebar": schedule_block, "upload_profiles": [{"profile_id": "main-upload"}]}, env={})
 
     (schedule,) = schedules
     assert schedule.name == "main"
@@ -324,6 +328,17 @@ def test_example_channels_config_loads():
         "TEBAR_TIKTOK_ACCOUNT_ID",
     ]
     assert schedule.days_ahead == 2 and schedule.min_lead_minutes == 30 and schedule.max_per_episode_per_day == 2
+
+
+def test_channels_example_never_carries_a_schedule():
+    # It is the loader's fallback when channels.json is missing: a `tebar` block
+    # here would switch every such deployment to public posts (or to an error
+    # loop) the moment TEBAR_API_KEY is set.
+    example = json.loads((AGENT_CONFIG / "channels.example.json").read_text(encoding="utf-8"))
+
+    assert "tebar" not in example
+    with pytest.raises(ValueError, match="no tebar.schedules"):
+        load_schedules(example, env={"TEBAR_YOUTUBE_ACCOUNT_ID": "yt-1"})
 
 
 def test_youtube_target_reuses_the_profile_binding_of_the_qc_uploader():
@@ -1193,7 +1208,7 @@ def test_cli_exit_codes(monkeypatch, capsys):
         return lambda **kwargs: (_ for _ in ()).throw(ValueError(message))
 
     monkeypatch.setattr(sys, "argv", ["run_tebar_schedule.py"])
-    monkeypatch.setattr(cli, "run_scheduler", raises("channels config has no tebar.schedules entries (see agent/config/channels.example.json)"))
+    monkeypatch.setattr(cli, "run_scheduler", raises("channels config has no tebar.schedules entries (see agent/config/tebar.example.json)"))
     assert cli.main() == 3  # "nothing configured": the agent loop falls back to the QC upload loop
     monkeypatch.setattr(cli, "run_scheduler", raises("invalid tebar schedule time '7am': expected HH:MM (24h)"))
     assert cli.main() == 2

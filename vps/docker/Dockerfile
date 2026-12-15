@@ -27,6 +27,14 @@ RUN pip uninstall -y opencv-contrib-python opencv-python && \
     pip install --no-deps --force-reinstall opencv-python-headless==4.10.0.84 && \
     python -c "import cv2, mediapipe; from google.protobuf import symbol_database; symbol_database.Default().GetPrototype"
 
+# YouTube download path, pinned as a pair to what the production VPS proved
+# (a yt-dlp nightly + the EJS challenge solver it needs). requirements.txt's
+# floor resolves to a stable yt-dlp WITHOUT the solver, and on a datacenter
+# IP yt-dlp then drops every media format silently (LLM.md §4). deno has to
+# be on PATH as well — bind mount or image layer. Bump the two together.
+RUN pip install --no-cache-dir "yt-dlp==2026.12.10.232943.dev0" "yt-dlp-ejs==0.9.0" && \
+    python -c "import yt_dlp_ejs, yt_dlp; print('yt-dlp', yt_dlp.version.__version__, '+ ejs ok')"
+
 COPY . /app
 
 # Relocate the vendored agent two levels below /app. Its path math requires it:
