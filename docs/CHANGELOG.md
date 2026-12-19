@@ -31,6 +31,34 @@ It deploys standalone with Docker Compose and imports nothing from the repositor
   and checkpoints.
 - mtime-based disk retention cleaner (`vps/retention.py`).
 
+**Clip moments + opening (`vps/`, December 2026).** What changes is which moments
+become clips, where each clip starts and how a clip opens — the crop and the
+speaker focus are untouched: every frame keeps the crop decision it already had.
+
+- Episode content map (`vps/content_map.py`): the intro/montage block, the sponsor
+  inserts and the outro are located from the transcript. Clips that sit in those
+  zones are dropped or shifted to the next sentence (`VPS_CLIP_GATE`), the
+  clip-selection LLM only sees the allowed zones (`VPS_MASK_TRANSCRIPT`), and one
+  small LLM call locates the content start when the intro has no anchor
+  (`VPS_CONTENT_MAP_LLM`).
+- Clip starts skip a filler opener ("ee", "oke", "terima kasih") when a full
+  sentence follows it (`VPS_HEAD_TRIM`).
+- Cold open (`VPS_COLD_OPEN`, `vps/core/timeline.py`): the clip's strongest
+  self-contained line (3-8 s, cut on word boundaries) plays first, then the whole
+  clip, so the payoff sits at both ends and the short loops into itself. Every cut
+  is snapped to the video's real frame grid (an extract whose audio starts before
+  its video no longer shifts the picture by a frame). Frame 0 must show a face and
+  must not be black (`VPS_FRAME0_CHECK`); otherwise the opening moves to the next
+  sentence within 1.5 s, or the clip stays one contiguous piece.
+- Clip order = viral score + topic breadth, plus a bonus when the episode's own
+  editor highlighted the moment (`VPS_TOPIC_SCORE`); `viral_score` itself is
+  unchanged.
+- Clip titles cap at 45 characters of everyday language; the caption credits the
+  source episode with a minute mark.
+- Per-clip provenance (rank score, gate decision, head trim, cold-open timeline)
+  is written to `summary.json` and `/api/jobs/<id>`, and the agent report shows
+  the clip gate's drop/shift counts.
+
 **GPU mode (repository root), January–May 2026**
 
 - Batch processing with GPU-aware scheduling and per-video settings.
@@ -46,6 +74,15 @@ It deploys standalone with Docker Compose and imports nothing from the repositor
 
 ### Changed
 
+- Clip supply tightened to 1 clip per 10 minutes, 3-8 per episode (was 1 per 4
+  minutes, 8-25), matching the scheduler's 2 posts per episode per day. A
+  dashboard-saved `user_config.json` that pins the old `AI_CLIP_*` values still wins.
+- LLM clip selection sees only the allowed zones of an episode, is told to value
+  rapid-fire and Q&A answers, and never opens a clip with greetings, subscribe
+  reminders or sponsor mentions.
+- The TTS hook cover (the old hook style: a card with hook text, Ken Burns and a
+  voice over) stays ON by default; the topic sticker ships OFF as an opt-in
+  experiment (`VPS_TOPIC_STICKER`).
 - The VPS pipeline's default LLM provider is `zai`, with keys read from environment
   variables; thinking blocks in provider responses are handled.
 - The repository is documented as two modes — the VPS pipeline (flagship) and the GPU
@@ -56,6 +93,9 @@ It deploys standalone with Docker Compose and imports nothing from the repositor
 
 ### Fixed
 
+- A silent Edge-TTS failure no longer ships the hook cover without its voice over
+  (3 retries, and a 0-byte mp3 is treated as a failure). A cold open no longer
+  gets cancelled by a 0.1 s overshoot from coarse subtitle word timings.
 - `docker build` from a clean clone failed in pip with `ResolutionImpossible`: mediapipe
   0.10.9 declares `protobuf<4` while the requirements pinned `>=4.25,<5`. Cached image
   layers hid the break for eight weeks; a fresh-clone audit caught it.

@@ -204,6 +204,7 @@ requires genuine loopback; dashboard goes through the SSH tunnel).
 | Symptom | Cause | Fix |
 |---|---|---|
 | `422` at submit | source below 1080p (pre-gate) | pick a 1080p source; not a bug |
+| job finishes with fewer clips than expected | the content map put them in montage/sponsor/outro zones (by design) | check `temp/<job>/content_map.json` and `clip_gate` in the job metadata; a genuinely dense source can raise `AI_CLIP_MAX_COUNT` |
 | job `FAILED` at TRANSCRIBING/ANALYZING, error mentions LLM/API key | `ZAI_API_KEY` empty/invalid | fill `.env`, re-run job |
 | download: `Sign in to confirm you're not a bot` | cookies missing/expired | re-export cookies into `cookies/cookies.txt`, `docker compose restart` |
 | download: `Requested format is not available` | PO token / deno / ejs missing (§4) — or a recreate dropped an in-container pip fix | install all three (the image ships ejs), see verify command |
@@ -226,5 +227,8 @@ requires genuine loopback; dashboard goes through the SSH tunnel).
   `cookiesfile`) — same host file, atomic write.
 - Retention: `retention.py` prunes old artifacts by mtime; keep an eye on disk on
   shared hosts (source video ≈ 2–4 GB per hour of content).
-- Tests: `pytest` from `vps/` (192 tests, no network/LLM key needed after the
+- Clip moments + opening flags (content map, clip gate, transcript masking, head
+  trim, cold open, frame-0 check, topic sticker): all in `.env.example` under
+  "Clip moments + opening". None of them changes the crop or the speaker focus.
+- Tests: `pytest` from `vps/` (500+ tests, no network/LLM key needed after the
   key-required tests were made skippable).
