@@ -261,3 +261,40 @@ def test_anthropic_thinking_block_skipped(monkeypatch):
     monkeypatch.setattr(config, 'LLM_API_PROVIDER', 'zai')
     monkeypatch.setenv('ZAI_API_KEY', 'k')
     assert _call_llm('sys', 'user') == VALID_RESPONSE
+
+
+# ============================================================
+# Title rule (docs/plans/2026-12-17-clip-quality-and-content-map-design.md §5.9)
+# ============================================================
+
+def test_titles_are_short_everyday_language_and_credit_the_episode():
+    for lang in ('id', 'en'):
+        system = _build_system_prompt(lang)
+        assert "45" in system and "100" not in system
+        assert "#podcast" in system and "#Shorts" in system
+        assert "pertanyaan" in system or "a question is fine" in system
+    user = _build_user_prompt(TRANSCRIPT, CLIPS)
+    assert "<=45 chars" in user and "<=100" not in user
+    assert "timestamp: " in user                      # minute mark for the episode credit
+
+
+def test_fit_title_cuts_on_a_word_boundary():
+    from metadata_gen import TITLE_MAX_CHARS, _fit_title
+    assert TITLE_MAX_CHARS == 45
+    assert _fit_title('Rahasia Sukses yang Jarang Dibahas') == 'Rahasia Sukses yang Jarang Dibahas'
+    fitted = _fit_title('Rahasia sukses yang jarang dibahas orang-orang di dunia ini')
+    assert fitted == 'Rahasia sukses yang jarang dibahas…' and len(fitted) <= TITLE_MAX_CHARS
+    # a single long word: the first 45 characters, no dangling mark
+    long_word = 'supercalifragilisticexpialidocious' * 2
+    assert _fit_title(long_word) == long_word[:TITLE_MAX_CHARS]
+    assert _fit_title(None) == '' and _fit_title('   ') == ''
+    assert _fit_title('kata ' * 30, 10) == 'kata kata'   # words too short to leave a sensible cut
+
+
+def test_parse_response_applies_the_title_limit():
+    raw = json.dumps({'clips': [
+        {'clip_id': 1, 'title': 'x' * 120, 'caption': 'c', 'hashtags': []},
+        {'clip_id': 2, 'title': 'Judul Oke', 'caption': 'c', 'hashtags': ['#a']},
+    ]})
+    result = _parse_response(raw)
+    assert result[1]['title'] == 'x' * 45 and result[2]['title'] == 'Judul Oke'

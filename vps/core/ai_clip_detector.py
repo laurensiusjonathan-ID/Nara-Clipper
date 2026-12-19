@@ -23,15 +23,24 @@ Vendored edits (keep this list when syncing from root):
    calls validate timestamps against the chunk's ABSOLUTE end time, not
    the chunk span (a 60:00-67:00 chunk must allow clip start > 3600).
 4. Dead hook_ssml field dropped (never consumed downstream in root or vps).
+5. Content map (vps/content_map.py) — detect_clips takes an optional
+   ``content_map``: the LLM only sees the allowed zones (masked transcript),
+   gets the episode structure (content start, sponsor windows, editor
+   highlights) as a header, and returns four extra fields per clip
+   (topic_breadth, cold_open, question_text, keywords). infer_content_start is
+   the one-call fallback when no intro anchor matched. See
+   docs/plans/2026-12-17-clip-quality-and-content-map-design.md §5.3.
 """
 
 import json
+import math
 import os
 import re
 import requests
 from typing import Dict, List, Optional
 import config
 from core.utils import logger
+from content_map import mask_transcript
 
 
 class AIClipDetectionError(Exception):
@@ -135,9 +144,9 @@ class AIClipDetector:
         """
         Calculate target clip count based on video duration.
 
-        Ratio: ~1 clip per 4 minutes of content
-        Minimum: 8 clips (from config)
-        Maximum: 25 clips (from config)
+        Ratio: ~1 clip per AI_CLIP_TARGET_RATIO minutes of content
+        Minimum: AI_CLIP_MIN_COUNT (from config)
+        Maximum: AI_CLIP_MAX_COUNT (from config)
         """
         duration_minutes = video_duration_seconds / 60
         target = int(duration_minutes / config.AI_CLIP_TARGET_RATIO)
@@ -148,7 +157,8 @@ class AIClipDetector:
         transcript: Dict,
         video_duration_seconds: float,
         speaker_data: Dict = None,
-        language: str = None
+        language: str = None,
+        content_map: Dict = None
     ) -> List[Dict]:
         """
         Detect optimal clips using single-pass AI approach (chunked for long
@@ -159,6 +169,11 @@ class AIClipDetector:
             video_duration_seconds: Total video duration
             speaker_data: Optional speaker diarization data for Q&A context
             language: Language code (id, en, etc.) for prompt selection
+            content_map: optional episode map from vps/content_map.py. With
+                config.VPS_MASK_TRANSCRIPT the LLM only sees the allowed zones
+                (absolute times kept); the structure header (content start,
+                sponsor windows, editor highlights) is prepended to the prompt;
+                a cold_open that touches a sponsor window is dropped.
 
         Returns:
             List of clip candidates with start, end, score, and metadata
@@ -168,6 +183,7 @@ class AIClipDetector:
             (root main.py semantics — no silent fallback to rule-based).
         """
         self._speaker_data = speaker_data
+        self._content_map = content_map or None
         # Set language for prompt selection (default to config or 'id')
         self.language = language or config.WHISPER_LANGUAGE or 'id'
         logger.info(f"AI Clip Detection using language: {self.language}")
@@ -178,6 +194,13 @@ class AIClipDetector:
 
         if not self.api_key:
             raise AIClipDetectionError("LLM API key not configured")
+
+        if self._content_map and getattr(config, 'VPS_MASK_TRANSCRIPT', True):
+            before = len(transcript['segments'])
+            transcript = mask_transcript(transcript, self._content_map)
+            logger.info(f"Content map: LLM sees {len(transcript['segments'])}/{before} segments "
+                        f"(source={self._content_map.get('source')}, "
+                        f"content_start={self._content_map.get('content_start')}s)")
 
         target_count = self.calculate_target_clips(video_duration_seconds)
         duration_minutes = int(video_duration_seconds / 60)
@@ -384,6 +407,20 @@ class AIClipDetector:
         else:
             return self._build_indonesian_system_prompt(keywords_hint)
 
+    def _extra_fields_block(self) -> str:
+        """Output fields the opening is built from (both prompt languages)."""
+        co = getattr(config, 'COLD_OPEN_CONFIG', {})
+        return (f'EXTRA FIELDS PER CLIP (REQUIRED):\n'
+                f'- "topic_breadth": 0-100, how many viewers can apply this to their own life '
+                f'(90 = everyone, 40 = a niche subject)\n'
+                f'- "cold_open": {{"start": <seconds>, "end": <seconds>, "text": "..."}} — '
+                f'{co.get("min_sec", 3):.0f}-{co.get("max_sec", 8):.0f} seconds, INSIDE the clip, one '
+                f'complete sentence that stands alone: the single strongest line (usually the payoff). '
+                f'It is played first, before the clip.\n'
+                f'- "question_text": the question the VIEWER would ask about this, max 6 words '
+                f'("" when there is none)\n'
+                f'- "keywords": max 3 topic keywords\n\n')
+
     def _build_english_system_prompt(self, keywords_hint: str) -> str:
         """Build English system prompt for clip detection"""
         return f"""Expert content strategist for TikTok/Reels/Shorts.
@@ -394,11 +431,14 @@ TRANSCRIPT FORMAT: [MM:SS][H]=host, [MM:SS][G]=guest
 
 GOOD CLIP CRITERIA:
 1. Strong hook in first 3 seconds (shocking/question/emotional)
-2. Complete Q&A: full host question [H] + complete guest answer [G], NEVER cut mid-answer
+2. Minimum context: include the host's question [H] only when it takes <= 8 seconds; when it is longer, start at the answer [G] and put the question in "question_text". NEVER cut mid-answer
 3. Single focused topic with payoff/insight at the end
-4. Duration {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} seconds (10-20 transcript lines)
+4. The FIRST sentence must stand alone (a viewer arriving cold understands it); the LAST sentence should answer the first, so the clip loops
+5. Duration {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} seconds (10-20 transcript lines)
+6. NEVER select greetings, subscribe reminders, sponsor/ad reads, or read-outs of viewer usernames (keep the advice, drop the username)
+7. Closing rapid-fire answers and audience Q&A answers are high-value, self-contained moments
 
-HOOK TEXT (max {config.HOOK_COVER_CONFIG['max_words']} words, for cover & VO):
+HOOK TEXT (max {config.HOOK_COVER_CONFIG['max_words']} words, the line that opens the clip):
 ✓ "How did you become a TV host?" / "I slept on the streets for 3 months"
 ✗ "An interesting question about work differences" (too descriptive)
 
@@ -430,9 +470,9 @@ TIME RULES:
 - CORRECT: start:180, end:285 = 105 seconds ✓
 - WRONG: start:3.6, end:4.5 = 0.9 seconds ✗ TOO SHORT!
 
-METADATA PER CLIP (for posting):
+{self._extra_fields_block()}METADATA PER CLIP (for posting):
 Generate title, caption, hashtags for 3 platforms (ALL IN ENGLISH):
-1. youtube: title (SEO, <40 chars), caption (informative), hashtags (3-4, always include #Shorts)
+1. youtube: title (everyday language, <= 40 chars, the sentence a viewer would search; a question is fine), caption (informative), hashtags (3-4, always include #Shorts)
 2. tiktok: title (casual/trendy), caption (conversational), hashtags (5-6 niche tags)
 3. instagram: title (polished, emoji OK), caption (include CTA), hashtags (5-8 mix)
 
@@ -453,11 +493,14 @@ FORMAT TRANSCRIPT: [MM:SS][H]=host, [MM:SS][G]=guest
 
 KRITERIA CLIP BAGUS:
 1. Hook kuat 3 detik pertama (shocking/question/emotional)
-2. Q&A lengkap: pertanyaan [H] + jawaban [G] utuh, JANGAN potong tengah jawaban
+2. Konteks minimum: sertakan pertanyaan host [H] HANYA kalau panjangnya ≤ 8 detik; kalau lebih, mulai dari jawaban [G] dan tulis pertanyaannya di "question_text". JANGAN potong tengah jawaban
 3. Satu topik fokus dengan payoff/insight di akhir
-4. Durasi {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} detik (10-20 baris transkrip)
+4. Kalimat PERTAMA harus berdiri sendiri (penonton yang baru datang langsung paham); kalimat TERAKHIR sebaiknya menjawab kalimat pertama supaya clip terasa loop
+5. Durasi {config.AI_CLIP_MIN_DURATION}-{config.AI_CLIP_MAX_DURATION} detik (10-20 baris transkrip)
+6. JANGAN PERNAH pilih sapaan, pengingat subscribe, bicara sponsor/iklan, atau pembacaan username penonton (ambil nasihatnya, buang usernamenya)
+7. Jawaban rapid-fire penutup dan jawaban pertanyaan audiens adalah momen bernilai tinggi yang berdiri sendiri
 
-HOOK TEXT (max {config.HOOK_COVER_CONFIG['max_words']} kata, untuk cover & VO):
+HOOK TEXT (max {config.HOOK_COVER_CONFIG['max_words']} kata, kalimat pembuka clip):
 ✓ "Kok bisa jadi host TV?" / "Ternyata tidur di jalan 3 bulan"
 ✗ "Pertanyaan menarik tentang perbedaan cara kerja" (terlalu deskriptif)
 
@@ -489,9 +532,9 @@ ATURAN WAKTU:
 - BENAR: start:180, end:285 = 105 detik ✓
 - SALAH: start:3.6, end:4.5 = 0.9 detik ✗ TERLALU PENDEK!
 
-METADATA PER CLIP (untuk posting):
+{self._extra_fields_block()}METADATA PER CLIP (untuk posting):
 Generate title, caption, hashtags untuk 3 platform:
-1. youtube: title (SEO, <40 chars), caption (informative), hashtags (3-4, always include #Shorts)
+1. youtube: title (bahasa sehari-hari, maks 40 karakter, kalimat yang dicari penonton; boleh bentuk pertanyaan), caption (informative), hashtags (3-4, always include #Shorts)
 2. tiktok: title (casual/trendy), caption (conversational), hashtags (5-6 niche tags)
 3. instagram: title (polished, emoji OK), caption (include CTA), hashtags (5-8 mix)
 
@@ -516,22 +559,67 @@ Response: JSON only."""
         else:
             return self._build_indonesian_user_prompt(formatted_transcript, duration_minutes, target_count)
 
+    @staticmethod
+    def _mmss(seconds: float) -> str:
+        total = int(max(0.0, float(seconds or 0)))
+        return f"{total // 60:02d}:{total % 60:02d}"
+
+    def _structure_header(self) -> str:
+        """Episode structure from the content map, prepended to the user
+        prompt: where the real conversation starts, the sponsor windows, the
+        outro, and the lines the episode's own editor put in the opening
+        montage (a positive prior — those are the episode's best moments).
+        Empty without a map."""
+        cmap = getattr(self, '_content_map', None)
+        if not cmap:
+            return ""
+        id_text = self.language == 'id'
+        lines = []
+        start = float(cmap.get('content_start') or 0.0)
+        if start > 0:
+            lines.append(
+                f"- Obrolan asli dimulai di {self._mmss(start)}. JANGAN pilih clip yang mulai sebelum waktu ini."
+                if id_text else
+                f"- Real conversation starts at {self._mmss(start)}. NEVER pick a clip that starts before this.")
+        promos = cmap.get('promos') or []
+        if promos:
+            windows = ", ".join(f"{self._mmss(a)}-{self._mmss(b)}" for a, b in promos)
+            lines.append(f"- JENDELA SPONSOR / IKLAN (bukan konten, JANGAN dipilih): {windows}" if id_text
+                         else f"- SPONSOR / AD WINDOWS (not content, NEVER pick): {windows}")
+        if cmap.get('outro_start'):
+            outro = self._mmss(cmap['outro_start'])
+            lines.append(f"- Penutup episode (terima kasih penutup) dimulai di {outro}; clip harus berakhir sebelum itu."
+                         if id_text else
+                         f"- Episode outro (closing thanks) starts at {outro}; clips must end before it.")
+        highlights = cmap.get('editor_highlights') or []
+        if highlights:
+            quoted = "; ".join(f'"{str(h.get("text") or "")[:90]}" @ {self._mmss(h.get("t"))}'
+                               for h in highlights[:8])
+            lines.append(
+                f"- HIGHLIGHT EDITOR (montage pembuka episode; momen yang memuat kalimat ini PALING DIPRIORITASKAN): {quoted}"
+                if id_text else
+                f"- EDITOR HIGHLIGHTS (the episode's opening montage; moments containing these lines are the MOST preferred): {quoted}")
+        if not lines:
+            return ""
+        return ("STRUKTUR EPISODE (WAJIB DIIKUTI):\n" if id_text else "EPISODE STRUCTURE (MUST FOLLOW):\n") \
+            + "\n".join(lines) + "\n\n"
+
     def _build_english_user_prompt(self, formatted_transcript: str, duration_minutes: int, target_count: int) -> str:
         """Build English user prompt"""
-        return f"""Transcript {duration_minutes} minutes. Target: {target_count} clips (score >= {config.VIRAL_SCORE_THRESHOLD}).
+        return f"""{self._structure_header()}Transcript {duration_minutes} minutes. Target: {target_count} clips (score >= {config.VIRAL_SCORE_THRESHOLD}).
 
 OUTPUT JSON:
-{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "hook": "How did you become a TV host?", "reason": "Complete Q&A with insight", "hook_type": "question", "youtube": {{"title": "Secret to becoming TV host", "caption": "The journey was longer than expected...", "hashtags": ["#Shorts", "#Career", "#Inspiration"]}}, "tiktok": {{"title": "POV: becoming a TV host", "caption": "I got rejected 50 times before...", "hashtags": ["#storytime", "#career", "#success", "#hosting", "#tips"]}}, "instagram": {{"title": "Journey to TV host 🎤", "caption": "Save for motivation! Real story...", "hashtags": ["#reels", "#hosting", "#career", "#inspiration", "#success", "#motivation"]}}}}]}}
+{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "topic_breadth": 85, "cold_open": {{"start": 272.0, "end": 277.5, "text": "The journey was longer than I thought"}}, "question_text": "How do you become a TV host?", "keywords": ["career", "persistence"], "hook": "How did you become a TV host?", "reason": "Answer with a strong payoff that loops", "hook_type": "question", "youtube": {{"title": "Secret to becoming TV host", "caption": "The journey was longer than expected...", "hashtags": ["#Shorts", "#Career", "#Inspiration"]}}, "tiktok": {{"title": "POV: becoming a TV host", "caption": "I got rejected 50 times before...", "hashtags": ["#storytime", "#career", "#success", "#hosting", "#tips"]}}, "instagram": {{"title": "Journey to TV host 🎤", "caption": "Save for motivation! Real story...", "hashtags": ["#reels", "#hosting", "#career", "#inspiration", "#success", "#motivation"]}}}}]}}
 
 TRANSCRIPT:
 {formatted_transcript}"""
 
     def _build_indonesian_user_prompt(self, formatted_transcript: str, duration_minutes: int, target_count: int) -> str:
         """Build Indonesian user prompt"""
-        return f"""Transkrip {duration_minutes} menit. Target: {target_count} clip (score >= {config.VIRAL_SCORE_THRESHOLD}).
+        return f"""{self._structure_header()}Transkrip {duration_minutes} menit. Target: {target_count} clip (score >= {config.VIRAL_SCORE_THRESHOLD}).
 
 OUTPUT JSON:
-{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "hook": "Kok bisa jadi host TV?", "reason": "Q&A lengkap", "hook_type": "question", "youtube": {{"title": "Rahasia jadi host TV", "caption": "Ternyata jalannya panjang...", "hashtags": ["#Shorts", "#Karir", "#Inspirasi"]}}, "tiktok": {{"title": "POV: jadi host TV", "caption": "Gue ditolak 50 kali sebelum...", "hashtags": ["#storytime", "#karir", "#sukses", "#hosting", "#tips"]}}, "instagram": {{"title": "Perjalanan jadi host TV 🎤", "caption": "Save buat motivasi! Kisah nyata...", "hashtags": ["#reels", "#hosting", "#karir", "#inspirasi", "#sukses", "#motivasi"]}}}}]}}
+{{"clips": [{{"start": 180.0, "end": 285.0, "hook_strength": 85, "emotional_intensity": 70, "shareability": 90, "topic_breadth": 85, "cold_open": {{"start": 272.0, "end": 277.5, "text": "Ternyata jalannya panjang"}}, "question_text": "Kok bisa jadi host TV?", "keywords": ["karir", "pantang menyerah"], "hook": "Kok bisa jadi host TV?", "reason": "Jawaban dengan payoff kuat yang loop", "hook_type": "question", "youtube": {{"title": "Rahasia jadi host TV", "caption": "Ternyata jalannya panjang...", "hashtags": ["#Shorts", "#Karir", "#Inspirasi"]}}, "tiktok": {{"title": "POV: jadi host TV", "caption": "Gue ditolak 50 kali sebelum...", "hashtags": ["#storytime", "#karir", "#sukses", "#hosting", "#tips"]}}, "instagram": {{"title": "Perjalanan jadi host TV 🎤", "caption": "Save buat motivasi! Kisah nyata...", "hashtags": ["#reels", "#hosting", "#karir", "#inspirasi", "#sukses", "#motivasi"]}}}}]}}
 
 TRANSKRIP:
 {formatted_transcript}"""
@@ -776,10 +864,17 @@ TRANSKRIP:
                     "youtube": clip.get('youtube', {}),
                     "tiktok": clip.get('tiktok', {}),
                     "instagram": clip.get('instagram', {}),
+                    # Opening / ranking fields (content-map edit #5)
+                    "topic_breadth": self._safe_int_or_none(clip.get('topic_breadth'), 0, 100),
+                    "question_text": self._short_text(clip.get('question_text'), 6),
+                    "keywords": self._keyword_list(clip.get('keywords'), 3),
                     # Legacy fields for backward compatibility
                     "llm_score": int(avg_score / 10),  # Convert to 1-10 scale
                     "llm_reason": clip.get('reason', '')
                 }
+                cold_open = self._parse_cold_open(clip.get('cold_open'), parsed_clip['start'], parsed_clip['end'])
+                if cold_open:
+                    parsed_clip['cold_open'] = cold_open
                 result.append(parsed_clip)
                 logger.debug(f"Parsed clip {i+1}: viral_score={avg_score:.1f}, best={best_platform}, start={parsed_clip['start']}")
 
@@ -804,6 +899,58 @@ TRANSKRIP:
             return max(min_val, min(max_val, value))
         except (ValueError, TypeError):
             return min_val
+
+    def _safe_int_or_none(self, value, min_val: int, max_val: int) -> Optional[int]:
+        """int within range, or None when the LLM gave nothing usable."""
+        if isinstance(value, bool) or value is None:
+            return None
+        try:
+            number = int(float(value))
+        except (ValueError, TypeError):
+            return None
+        return max(min_val, min(max_val, number))
+
+    @staticmethod
+    def _short_text(value, max_words: int) -> str:
+        """First max_words words of a string ('' when nothing is left)."""
+        return ' '.join(str(value or '').split()[:max_words])
+
+    @staticmethod
+    def _keyword_list(value, max_items: int) -> List[str]:
+        """Up to max_items clean keywords; accepts a list or a comma string."""
+        if isinstance(value, str):
+            value = value.split(',')
+        if not isinstance(value, list):
+            return []
+        out = []
+        for item in value:
+            text = str(item or '').strip().lstrip('#').strip()
+            if text and text.lower() not in [k.lower() for k in out]:
+                out.append(text)
+            if len(out) >= max_items:
+                break
+        return out
+
+    def _parse_cold_open(self, raw, start: float, end: float) -> Optional[Dict]:
+        """LLM cold_open -> {"start", "end", "text"} that lies inside the clip
+        and outside every sponsor window, else None. A bad cold open drops the
+        FIELD, never the clip; its length is checked in core/timeline.py."""
+        if not isinstance(raw, dict):
+            return None
+        try:
+            a, b = float(raw.get('start')), float(raw.get('end'))
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return None
+        a, b = max(a, start), min(b, end)
+        if b - a < 1.0:
+            return None
+        promos = (getattr(self, '_content_map', None) or {}).get('promos') or []
+        if any(min(b, q) - max(a, p) > 0.5 for p, q in promos):
+            logger.info(f"Cold open {a:.1f}-{b:.1f}s touches a sponsor window; field dropped")
+            return None
+        return {"start": a, "end": b, "text": self._short_text(raw.get('text'), 30)}
 
     def _calculate_platform_scores(
         self,
@@ -867,6 +1014,10 @@ TRANSKRIP:
             clip['start'] = start
             clip['end'] = end
             clip['duration'] = end - start
+            # A trimmed end can leave the cold open outside the clip: drop the field.
+            cold = clip.get('cold_open')
+            if cold and not (start <= cold['start'] < cold['end'] <= end):
+                clip.pop('cold_open', None)
             valid_clips.append(clip)
 
         # Sort by start time
@@ -877,3 +1028,83 @@ TRANSKRIP:
             clip['clip_id'] = i + 1
 
         return valid_clips
+
+    # ============================================================
+    # Content-map fallback (content-map edit #5)
+    # ============================================================
+
+    def infer_content_start(self, transcript: Dict, language: str = None,
+                            window_s: float = 240.0) -> Optional[float]:
+        """LLM fallback for the content map (config.VPS_CONTENT_MAP_LLM).
+
+        Called only when vps/content_map.py found no intro anchor: one small
+        call on the opening minutes asks where the real conversation starts.
+        Returns that timestamp snapped to a transcript word inside the window,
+        or None — the caller then keeps its conservative default. Never raises.
+        """
+        self.language = language or config.WHISPER_LANGUAGE or 'id'
+        opening = []
+        for seg in transcript.get('segments') or []:
+            start, end = seg.get('start'), seg.get('end')
+            text = (seg.get('text') or '').strip()
+            try:
+                start_f = float(start)
+            except (TypeError, ValueError):
+                continue
+            if not text or start_f >= window_s:
+                continue
+            try:
+                end_f = float(end)
+            except (TypeError, ValueError):
+                end_f = start_f
+            opening.append((start_f, end_f, text))
+        if not opening:
+            return None
+        opening.sort()
+        lines = [f"[{int(s // 60):02d}:{int(s % 60):02d}] {t}" for s, _, t in opening]
+        if max(e for _, e, _ in opening) < 60.0:
+            return None      # too little of an opening block to recognise
+
+        indonesian = self.language == 'id'
+        system = (
+            "Kamu memetakan struktur satu episode podcast dari transkripnya. Episode dibuka dengan "
+            "montage kutipan, lalu blok pembuka host (pengingat subscribe, sapaan, perkenalan tamu, "
+            "terima kasih). Obrolan asli dimulai pada pertanyaan pertama atau kalimat substantif "
+            "pertama SETELAH blok pembuka itu. Jawab HANYA JSON: {\"content_start\": <detik>}"
+            if indonesian else
+            "You map the structure of a podcast episode from its transcript. The episode opens with a "
+            "highlight montage, then the host's opening block (subscribe reminder, greetings, guest "
+            "introduction, thanks). The real conversation starts at the first question or first "
+            "substantive sentence AFTER that opening block. Answer with JSON only: "
+            "{\"content_start\": <seconds>}")
+        question = ("TRANSKRIP PEMBUKA (menit-menit pertama):" if indonesian else
+                    "OPENING TRANSCRIPT (first minutes):")
+        user = f"{question}\n" + "\n".join(lines) + "\n\n" + (
+            "Pada detik ke berapa obrolan asli dimulai?" if indonesian else
+            "At which second does the real conversation start?")
+
+        try:
+            content, _ = self._call_llm_api(system, user)
+        except Exception as e:
+            logger.warning(f"content_start fallback LLM call failed: {e}")
+            return None
+        if not content:
+            return None
+        match = re.search(r'\{[\s\S]*\}', content)
+        try:
+            value = float(json.loads(match.group()).get('content_start')) if match else None
+        except (ValueError, TypeError, json.JSONDecodeError):
+            value = None
+        if value is None or not math.isfinite(value) or not (0.0 < value < window_s):
+            logger.warning(f"content_start fallback gave no usable timestamp: {str(content)[:120]!r}")
+            return None
+        # Snap to the word nearest the answer so the gate lands on real speech.
+        words = []
+        for seg in transcript.get('segments') or []:
+            for w in seg.get('words') or []:
+                if isinstance(w, dict) and isinstance(w.get('start'), (int, float)) \
+                        and abs(w['start'] - value) <= 3.0:
+                    words.append(float(w['start']))
+        snapped = min(words, key=lambda t: abs(t - value)) if words else value
+        logger.info(f"content_start fallback (LLM): {snapped:.2f}s")
+        return round(snapped, 3)

@@ -372,6 +372,14 @@ def build_final_clip_metadata(
             'tiktok': clip.get('tiktok', {}),
             'instagram': clip.get('instagram', {}),
         }
+        # Moment selection + opening (vps/content_map.py, core/timeline.py).
+        # Only carried when that step produced something, so jobs without it
+        # keep the exact metadata shape they always had.
+        for key in ('viral_score', 'rank_score', 'topic_breadth', 'hook_type', 'question_text',
+                    'keywords', 'cold_open', 'timeline', 'editor_highlight', 'gate', 'head_trimmed',
+                    'output_duration', 'llm_quality_score'):
+            if clip.get(key) not in (None, '', [], {}):
+                final_clip[key] = clip[key]
         final_clips.append(final_clip)
 
     return final_clips

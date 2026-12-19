@@ -21,29 +21,41 @@ Any Python 3.11 with `vps/requirements.txt` installed works too:
 python -m pytest tests/ -v
 ```
 
-**192 tests** in total:
+**507 tests** in total (1 skip is expected — the CPU-whisper model download test):
 
 | File | Tests | Coverage |
 |---|---|---|
-| `tests/test_ai_clip_detector.py` | 17 | LLM clip selection: response parsing, score mapping, validation/clamping, campaign guardrails in the prompt, transcript chunking and merge |
+| `tests/test_ai_clip_detector.py` | 37 | LLM clip selection: response parsing, score mapping, validation/clamping, campaign guardrails, the moments prompt (content zones, cold open, question text, standalone-first-sentence rule), transcript chunking and merge, `infer_content_start` |
 | `tests/test_app.py` | 1 | `app_vps.py` entrypoint (`/api/health`) |
 | `tests/test_boundary_snap.py` | 27 | `job_flow._snap_clip_boundaries` — sentence-boundary snap of clip edges |
-| `tests/test_config_defaults.py` | 7 | Shipped defaults for the env-driven knobs |
+| `tests/test_caption_timeline.py` | 11 | Captions on a cold-open timeline: rebased word timings, group breaks at span edges, the topic-sticker box in the ASS output |
+| `tests/test_clip_quality_flow.py` | 17 | The moments flow end to end through `process_video_vps`: clip gate + head trim + rank ordering, cold-open renders on a real encoder (frame-grid snap, durations, a real cut, body identical to the contiguous render), sticker switch, summary/API provenance |
+| `tests/test_config_defaults.py` | 10 | Shipped defaults for the env-driven knobs (incl. the clip moments + opening flags) |
 | `tests/test_config_llm.py` | 3 | LLM provider / key / model resolution |
-| `tests/test_dashboard_api.py` | 24 | Dashboard `build_summary` / `build_system` + GET routes |
+| `tests/test_content_map.py` | 32 | `content_map.py`: intro anchor, sponsor windows, outro, editor highlights; the gate / mask / rank / head-trim rules |
+| `tests/test_dashboard_api.py` | 37 | Dashboard `build_summary` / `build_system` + GET routes |
 | `tests/test_detect_shots.py` | 5 | Adaptive shot detection and its fallbacks |
 | `tests/test_downloader.py` | 3 | `YTDLP_PLAYER_CLIENT` parsing and defaults |
 | `tests/test_face_sampler.py` | 6 | MediaPipe face sampler (counts, centers, failure paths) |
-| `tests/test_gate.py` | 8 | 1080p pre-gate (yt-dlp metadata) and post-gate (ffprobe) |
-| `tests/test_hybrid_reframer.py` | 16 | Hybrid reframer: crop/fill/center decisions, filter graph, `setsar`, audio plan, caption burn-in |
+| `tests/test_gate.py` | 14 | 1080p pre-gate (yt-dlp metadata) and post-gate (ffprobe) |
+| `tests/test_hybrid_reframer.py` | 24 | Hybrid reframer: crop/fill/center decisions, the filter graph incl. a cold-open timeline (span-cut video + audio), `setsar`, caption burn-in, `fontsdir` |
+| `tests/test_hook_cover_fonts.py` | 15 | Hook cover font/style assets |
 | `tests/test_main_pipeline_api.py` | 8 | API contract (`/api/download-video`, status, 422 gate, metadata merge) and the torch-free job flow |
-| `tests/test_metadata_gen.py` | 13 | Per-clip YouTube metadata via LLM (prompts, request formats, parsing, graceful fallback) |
+| `tests/test_metadata_gen.py` | 16 | Per-clip YouTube metadata via LLM (prompts, request formats, parsing, the 45-char title fit, graceful fallback) |
 | `tests/test_oauth_flow.py` | 19 | Dashboard OAuth loopback-paste flow |
 | `tests/test_provider.py` | 6 | Transcript provider chain (subs → whisper) and transcript modes |
 | `tests/test_retention.py` | 4 | Retention cleaner: cutoffs, language buckets, dry-run safety |
 | `tests/test_same_origin_guard.py` | 6 | Same-origin guard |
+| `tests/test_tebar_client.py` | 23 | Tebar REST client primitives |
+| `tests/test_tebar_scheduler.py` | 82 | Rolling-window scheduler: slot planning, the decide-once lock, episode windows, the publish loop |
+| `tests/test_tebar_uploader.py` | 64 | Upload client: auth, post creation, error mapping |
+| `tests/test_timeline.py` | 15 | `core/timeline.py`: cold-open spans, clamping, the last-sentence fallback, word onsets, frame-grid snap incl. an extract's clock origin |
+| `tests/test_hook_cover_tts.py` | 3 | Hook cover TTS: Edge endpoint blips must retry and never ship a 0-byte voice over |
 | `tests/test_whisper_cpu.py` | 4 | faster-whisper CPU fallback (`small`, int8) |
 | `tests/test_youtube_subs.py` | 15 | Subtitle parser (json3 / auto-subs), language priority, cookie handling |
+
+The suite needs the agent's requirements too (`pip install -r ../agent/requirements.txt`)
+for the tebar upload tests — `google-auth` is not in `vps/requirements.txt`.
 
 The suite is hermetic: it needs no `.env` and no network. Tests that exercise the LLM
 path mock the HTTP call and set a throwaway key (the `dummy_llm_key` fixture in
@@ -250,6 +262,17 @@ been deleted; the local log transcript is untracked):
   The native salvage path already covers that failure case; candidate improvement = make
   disk-first the default in `transcript/youtube_subs` (avoids a network call; it is not a
   bug fix).
+
+### Clip moments + opening (2026-12-17/18)
+
+- **Content map on real episodes (2026-12-17):** 5 Suara Berkelas episodes — content
+  start correct 5/5, all 10 sponsor windows found, outro located on every episode.
+- **Cold open on real 1080p footage (2026-12-18):** a full `process_video_vps` run with
+  cold open ON vs OFF — frame counts exact to the video's real frame grid (167 + 958 =
+  1125), audio sample-exact against the source, body frames identical to the contiguous
+  render (low PSNR only at shot-cut frames = encoder noise). The render artifacts lived
+  in `/tmp` and were lost with the 2026-12-18 reboot; the same assertions run on every
+  test pass as the real-render tests in `test_clip_quality_flow.py`.
 
 ### Fresh-clone verification (2026-11-30)
 

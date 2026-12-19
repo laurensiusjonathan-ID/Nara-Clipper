@@ -163,6 +163,10 @@ def test_detect_routes_to_chunked_and_merges(monkeypatch):
 
     monkeypatch.setattr(det, '_detect_clips_single_stage', fake_single_stage)
     monkeypatch.setattr(config, 'AI_CLIP_CHUNK_CHARS', 1000)
+    # This test is about routing + merging, not the shipped supply: pin a
+    # generous target so every non-overlapping chunk window survives the trim.
+    monkeypatch.setattr(config, 'AI_CLIP_MIN_COUNT', 25)
+    monkeypatch.setattr(config, 'AI_CLIP_MAX_COUNT', 25)
 
     transcript = {"language": "id", "segments": _segments(60)}  # forces ~7 chunks
     clips = det.detect_clips(transcript, video_duration_seconds=600)
@@ -295,3 +299,194 @@ def test_call_llm_skips_thinking_blocks(monkeypatch):
     content, tokens = det._call_llm_api('sys', 'user')
     assert content == '{"clips": []}'
     assert tokens == 30
+
+
+# ============================================================
+# Content map (content-map edit #5): fields, prompt, header, masking
+# ============================================================
+
+def test_parse_keeps_the_opening_and_ranking_fields():
+    det = _detector()
+    raw = _llm_clip(180, 285)
+    raw.update(topic_breadth=88.4, question_text="Kok bisa tetap tenang saat bangkrut ya?",
+               keywords=["#keuangan", "mental", "keuangan", "keempat"],
+               cold_open={"start": 272.0, "end": 277.5, "text": "Ternyata jalannya panjang"})
+    c, = det._parse_response(_ok_response([raw]))
+    assert c["topic_breadth"] == 88                    # int, clamped 0-100
+    assert c["question_text"] == "Kok bisa tetap tenang saat bangkrut"   # max 6 words
+    assert c["keywords"] == ["keuangan", "mental", "keempat"]   # '#' stripped, deduped, max 3
+    assert c["cold_open"] == {"start": 272.0, "end": 277.5, "text": "Ternyata jalannya panjang"}
+    # a clip without the new fields carries harmless defaults, no cold_open key
+    plain, = det._parse_response(_ok_response([_llm_clip(180, 285)]))
+    assert plain["topic_breadth"] is None and plain["question_text"] == "" and plain["keywords"] == []
+    assert "cold_open" not in plain
+
+
+@pytest.mark.parametrize("cold", [
+    {"start": 280.0, "end": 295.0},          # mostly outside the clip (clamped to 5 s)
+    {"start": 100.0, "end": 110.0},          # entirely before the clip
+    {"start": 270.0, "end": 270.5},          # under one second
+    {"start": "x", "end": 275.0},            # garbage
+    "the payoff",                            # wrong type
+])
+def test_cold_open_that_is_not_usable_drops_the_field_not_the_clip(cold):
+    det = _detector()
+    raw = _llm_clip(180, 285)
+    raw["cold_open"] = cold
+    clips = det._parse_response(_ok_response([raw]))
+    assert len(clips) == 1
+    if cold.get("start") == 280.0 if isinstance(cold, dict) else False:
+        assert clips[0]["cold_open"] == {"start": 280.0, "end": 285.0, "text": ""}   # clamped inside
+    else:
+        assert "cold_open" not in clips[0]
+
+
+def test_cold_open_inside_a_sponsor_window_is_dropped():
+    det = _detector()
+    det._content_map = {"promos": [[275.0, 290.0]]}
+    raw = _llm_clip(180, 285)
+    raw["cold_open"] = {"start": 278.0, "end": 283.0, "text": "pakai kode promo"}
+    clips = det._parse_response(_ok_response([raw]))
+    assert "cold_open" not in clips[0]
+
+
+def test_validate_drops_a_cold_open_left_outside_a_trimmed_clip():
+    det = _detector()
+    clips = [{"start": 100.0, "end": 195.0, "viral_score": 80, "duration": 95.0,
+              "cold_open": {"start": 187.0, "end": 194.0, "text": "x"}}]
+    out = det._validate_clips(clips, video_duration=600)      # trimmed to 100 + 90 = 190
+    assert out[0]["end"] == 190.0 and "cold_open" not in out[0]
+    clips = [{"start": 100.0, "end": 195.0, "viral_score": 80, "duration": 95.0,
+              "cold_open": {"start": 180.0, "end": 186.0, "text": "x"}}]
+    assert det._validate_clips(clips, video_duration=600)[0]["cold_open"]["start"] == 180.0
+
+
+@pytest.mark.parametrize("language,anchor", [("id", "Konteks minimum"), ("en", "Minimum context")])
+def test_system_prompt_swaps_complete_qa_for_minimum_context_and_the_loop(language, anchor):
+    det = _detector()
+    det.language = language
+    prompt = det._build_system_prompt()
+    assert anchor in prompt
+    assert "Q&A lengkap" not in prompt and "Complete Q&A" not in prompt
+    assert "berdiri sendiri" in prompt or "must stand alone" in prompt
+    assert "username" in prompt.lower() and "rapid-fire" in prompt or "rapid-fire answers" in prompt
+    for field in ("topic_breadth", "cold_open", "question_text", "keywords"):
+        assert f'"{field}"' in prompt
+    # campaign guardrails are untouched (vendored edit #1)
+    assert "CAMPAIGN RULES" in prompt
+
+
+def test_user_prompt_prepends_the_episode_structure():
+    det = _detector()
+    det.language = 'id'
+    det._content_map = {
+        "source": "rules", "content_start": 117.4, "promos": [[1504.33, 1557.59], [3317.53, 3372.43]],
+        "outro_start": 4216.0, "editor_highlights": [{"t": 895.06, "text": "Musibah kalau dijadikan depresi"}],
+    }
+    prompt = det._build_indonesian_user_prompt("[00:10] montage", 70, 5)
+    assert prompt.startswith("STRUKTUR EPISODE (WAJIB DIIKUTI):\n- Obrolan asli dimulai di 01:57.")
+    assert "JENDELA SPONSOR / IKLAN (bukan konten, JANGAN dipilih): 25:04-25:57, 55:17-56:12" in prompt
+    assert "Penutup episode (terima kasih penutup) dimulai di 70:16" in prompt
+    assert '"Musibah kalau dijadikan depresi" @ 14:55' in prompt
+    assert prompt.endswith("TRANSKRIP:\n[00:10] montage")       # transcript still last
+    det.language = 'en'
+    assert det._build_english_user_prompt("x", 70, 5).startswith("EPISODE STRUCTURE (MUST FOLLOW):")
+    det._content_map = None
+    assert det._build_indonesian_user_prompt("[00:10] montage", 70, 5).startswith("Transkrip 70 menit.")
+
+
+def _episode():
+    """A 12-segment transcript: intro block 0-200 s, conversation 200-1200 s,
+    one sponsor insert 600-660 s (overlaps half of seg 6 + seg 7 + half of seg 8)."""
+    segs = []
+    for i in range(12):
+        start = i * 100.0
+        segs.append({"start": start, "end": start + 100.0, "text": f"bagian nomor {i} " + "kata " * 20})
+    return {"language": "id", "segments": segs}
+
+
+def test_detect_passes_the_map_and_masks_the_transcript(monkeypatch):
+    det = _detector()
+    seen = {}
+
+    def fake_single_stage(transcript, duration, target, duration_limit=None):
+        seen['segments'] = [s['start'] for s in transcript['segments']]
+        seen['map'] = det._content_map
+        return [{"clip_id": 1, "start": 300.0, "end": 370.0, "viral_score": 80}]
+
+    monkeypatch.setattr(det, '_detect_clips_single_stage', fake_single_stage)
+    transcript = _episode()
+    cmap = {"source": "rules", "content_start": 200.0, "promos": [[600.0, 660.0]],
+            "allowed": [[200.0, 600.0], [660.0, 1200.0]], "editor_highlights": []}
+    det.detect_clips(transcript, video_duration_seconds=1200, content_map=cmap)
+    # segments overlapping an allowed zone by >= 50%: 2-5 and 7-11 (0, 1 sit in
+    # the intro; 6 overlaps the insert by 60%)
+    assert seen['segments'] == [200.0, 300.0, 400.0, 500.0, 700.0, 800.0, 900.0, 1000.0, 1100.0]
+    assert seen['map'] is cmap
+    assert transcript['segments'][0]['start'] == 0.0                 # caller's dict untouched
+
+    # VPS_MASK_TRANSCRIPT=0: the whole transcript reaches the LLM, map still passed
+    seen.clear()
+    monkeypatch.setattr(config, 'VPS_MASK_TRANSCRIPT', False)
+    det.detect_clips(_episode(), video_duration_seconds=1200, content_map=cmap)
+    assert len(seen['segments']) == 12 and seen['map'] is cmap
+
+
+def test_target_count_defaults_are_the_new_supply():
+    det = _detector()
+    assert det.calculate_target_clips(70 * 60) == 7      # 70 min / 10
+    assert det.calculate_target_clips(20 * 60) == 3      # floor AI_CLIP_MIN_COUNT
+    assert det.calculate_target_clips(300 * 60) == 8     # ceiling AI_CLIP_MAX_COUNT
+
+
+# ============================================================
+# infer_content_start (LLM fallback for the content map)
+# ============================================================
+
+def _opening_transcript():
+    segs = []
+    for i in range(30):
+        start = i * 8.0
+        text = "oke sebelum kita mulai episode hari ini" if i < 14 else "pertama kalau kamu mau mulai investasi"
+        segs.append({"start": start, "end": start + 8.0, "text": text,
+                     "words": [{"word": w, "start": start + k * 0.5, "end": start + (k + 1) * 0.5}
+                               for k, w in enumerate(text.split())]})
+    return {"language": "id", "segments": segs}
+
+
+def test_infer_content_start_snaps_the_llm_answer_to_a_word(monkeypatch):
+    det = _detector()
+    prompts = []
+
+    def fake_call(system, user):
+        prompts.append((system, user))
+        return 'Sure! {"content_start": 113.9}', 10
+
+    monkeypatch.setattr(det, '_call_llm_api', fake_call)
+    value = det.infer_content_start(_opening_transcript(), language='id')
+    assert value == 114.0                       # nearest word onset to 113.9 ("mulai")
+    system, user = prompts[0]
+    assert "content_start" in system and user.count("[") == 30
+    assert "TRANSKRIP PEMBUKA" in user and "[02:14]" not in user      # only the first 4 minutes
+    assert "[01:52] pertama kalau" in user                           # first 4 minutes only
+
+
+@pytest.mark.parametrize("reply", ['no json', '{"content_start": "x"}', '{"content_start": 9999}',
+                                   '{"content_start": 0}', ''])
+def test_infer_content_start_rejects_unusable_answers(monkeypatch, reply):
+    det = _detector()
+    monkeypatch.setattr(det, '_call_llm_api', lambda s, u: (reply, 0))
+    assert det.infer_content_start(_opening_transcript(), language='id') is None
+
+
+def test_infer_content_start_never_raises(monkeypatch):
+    det = _detector()
+
+    def boom(system, user):
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(det, '_call_llm_api', boom)
+    assert det.infer_content_start(_opening_transcript(), language='id') is None
+    assert det.infer_content_start({"segments": []}, language='id') is None
+    short = {"segments": [{"start": 0.0, "end": 20.0, "text": "halo semua hari ini kita bahas sesuatu"}]}
+    assert det.infer_content_start(short, language='id') is None       # too short to have an opening block

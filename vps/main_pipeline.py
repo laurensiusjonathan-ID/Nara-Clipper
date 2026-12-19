@@ -223,6 +223,12 @@ def get_job_info(job_id: str):
         'available_steps': []
     }
 
+    # Moment selection (vps/content_map.py): episode zones and the clip gate's
+    # outcome, when the job mapped them — lets the daily skill report drops.
+    for key in ('content_map', 'clip_gate'):
+        if metadata.get(key):
+            info[key] = metadata[key]
+
     # Load clips if available
     clips_path = os.path.join(job_dir, 'clips.json')
     if info['has_clips']:

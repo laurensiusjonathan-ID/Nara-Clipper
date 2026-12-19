@@ -8,6 +8,7 @@ import io
 import os
 import subprocess
 import asyncio
+import time
 from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 from core.utils import logger
@@ -203,8 +204,24 @@ class HookCoverGenerator:
                 )
                 await communicate.save(output_path)
 
-            # Run async function
-            asyncio.run(_generate())
+            # Run async function. The Edge endpoint blips now and then, and the
+            # failure is silent — a 0-byte mp3 downgraded a real cover to
+            # echo'd clip audio (seen live 2026-12-19). Retry, and only trust
+            # a file that carries actual audio.
+            for attempt in range(1, 4):
+                try:
+                    asyncio.run(_generate())
+                except Exception as e:
+                    logger.warning(f"TTS attempt {attempt}/3 failed: {e}")
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 1024:
+                    break
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+                if attempt < 3:
+                    time.sleep(1.5 * attempt)
+            else:
+                logger.warning(f"TTS failed after 3 attempts; cover falls back to clip audio")
+                return None
 
             # Get audio duration using ffprobe
             if os.path.exists(output_path):

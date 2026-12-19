@@ -216,3 +216,130 @@ def test_reframe_clip_without_caption_keeps_pure_cmd(monkeypatch, tmp_path):
     graph = captured["cmd"][captured["cmd"].index("-filter_complex") + 1]
     assert "ass=" not in graph
     assert graph.endswith("[vout]")
+
+
+# ============================================================
+# Cold open: ordered source spans (core/timeline.py)
+# ============================================================
+
+TWO_SHOTS = [
+    {"mode": "crop", "crop_x": 100, "start": 0.0, "end": 10.0},
+    {"mode": "fill", "start": 10.0, "end": 20.0},
+]
+
+
+def test_timeline_graph_intersects_shots_with_spans_in_output_order():
+    # cold open 15-17.5 (fill shot), then the body 0-12 (crop shot + start of fill)
+    graph, out_label = build_filter_complex(TWO_SHOTS, timeline=[(15.0, 17.5), (0.0, 12.0)])
+    parts = graph.split(";")
+    # every piece keeps its shot's own crop / fill block — the frame's look
+    # is decided by the shot it belongs to, never by the span
+    assert parts[0] == "[0:v]trim=start=15.0:end=17.5,setpts=PTS-STARTPTS,split[b0][f0]"
+    assert "[0:v]trim=start=0.0:end=10.0,setpts=PTS-STARTPTS,crop=608:1080:100:0" in parts[4]
+    assert "[0:v]trim=start=10.0:end=12.0,setpts=PTS-STARTPTS,split[b2][f2]" in parts[5]
+    assert "concat=n=3:v=1:a=0" in graph            # 3 pieces, video only
+    # audio follows the same cuts: one atrim per span, then an audio concat
+    assert "[0:a]atrim=start=15.000000:end=17.500000,asetpts=PTS-STARTPTS[a0]" in parts
+    assert "[0:a]atrim=start=0.000000:end=12.000000,asetpts=PTS-STARTPTS[a1]" in parts
+    assert parts[-1] == "[a0][a1]concat=n=2:v=0:a=1[aout]"
+    assert out_label == "[vout]"                     # return shape unchanged
+    # video chain ends on [vout] BEFORE the audio chain starts
+    assert graph.index("concat=n=3:v=1:a=0[vout]") < graph.index("[0:a]atrim")
+
+
+def test_timeline_captions_still_ride_on_the_video_chain(tmp_path):
+    ass = tmp_path / "c.ass"
+    ass.write_text("[Script Info]\n", encoding="utf-8")
+    graph, _ = build_filter_complex(TWO_SHOTS[:1], caption_file=str(ass), timeline=[(5.0, 7.0), (0.0, 10.0)])
+    escaped = str(ass).replace("\\", "/").replace(":", "\\:")
+    # ass= binds the VIDEO chain ([vout]); the audio concat is a separate chain
+    assert f"concat=n=2:v=1:a=0,ass='{escaped}'[vout];[0:a]atrim" in graph
+    assert "[aout],ass=" not in graph
+
+
+def test_contiguous_graph_is_untouched_by_the_new_arguments():
+    plain, vout = build_filter_complex(TWO_SHOTS, caption_file=None)
+    for kwargs in ({}, {"timeline": None}, {"timeline": [], "has_audio": False, "fontsdir": None}):
+        assert build_filter_complex(TWO_SHOTS, caption_file=None, **kwargs) == (plain, vout)
+    assert "atrim" not in plain
+
+
+def test_audio_map_follows_the_timeline_only_when_there_is_audio():
+    from reframe.hybrid_reframer import _audio_out_label
+    assert _audio_out_label(None) == "0:a?"
+    assert _audio_out_label([(5.0, 7.0), (0.0, 10.0)]) == "[aout]"
+    assert _audio_out_label([(5.0, 7.0), (0.0, 10.0)], has_audio=False) == "0:a?"
+    graph, vout = build_filter_complex(TWO_SHOTS[:1], timeline=[(5.0, 7.0), (0.0, 10.0)])
+    cmd = _build_ffmpeg_cmd("in.mp4", "out.mp4", graph, vout, audio=_audio_out_label([(0, 1), (2, 3)]))
+    maps = [cmd[i + 1] for i, c in enumerate(cmd) if c == "-map"]
+    assert maps == ["[vout]", "[aout]"]
+
+
+def test_reframe_clip_timeline_probes_audio_and_threads_the_spans(monkeypatch):
+    import reframe.hybrid_reframer as hr
+
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "ffprobe":
+            seen["probe"] = cmd
+            seen["audio"] = True
+            return type("R", (), {"returncode": 0, "stdout": "1\n"})()
+
+        seen["cmd"] = list(cmd)
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    ok = hr.reframe_clip("in.mp4", "out.mp4", TWO_SHOTS, timeline=[(5.0, 7.0), (0.0, 10.0)],
+                         fontsdir="/fonts")
+    assert ok is True
+    assert seen["probe"][0] == "ffprobe" and "-select_streams" in seen["probe"]
+    graph = seen["cmd"][seen["cmd"].index("-filter_complex") + 1]
+    assert "[aout]" in graph and "atrim=start=5.000000:end=7.000000" in graph
+    maps = [seen["cmd"][i + 1] for i, c in enumerate(seen["cmd"]) if c == "-map"]
+    assert maps == ["[vout]", "[aout]"]
+
+
+def test_reframe_clip_without_timeline_never_probes(monkeypatch):
+    import reframe.hybrid_reframer as hr
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd[0])
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    hr.reframe_clip("in.mp4", "out.mp4", TWO_SHOTS)
+    assert calls == ["ffmpeg"]                        # the old path: no extra process
+
+
+def test_reframe_clip_source_without_audio_is_rendered_video_only(monkeypatch):
+    import reframe.hybrid_reframer as hr
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "ffprobe":
+            return type("R", (), {"returncode": 0, "stdout": ""})()   # no audio stream
+        seen.append(list(cmd))
+        return type("R", (), {"returncode": 0})()
+
+    seen = []
+    monkeypatch.setattr("subprocess.run", fake_run)
+    assert hr.reframe_clip("in.mp4", "out.mp4", TWO_SHOTS, timeline=[(5.0, 7.0), (0.0, 10.0)]) is True
+    cmd = seen[0]
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert "atrim" not in graph
+    maps = [cmd[i + 1] for i, c in enumerate(cmd) if c == "-map"]
+    assert maps == ["[vout]", "0:a?"]               # optional map: nothing to take
+
+
+def test_caption_filter_adds_fontsdir_only_for_an_existing_dir(tmp_path):
+    from reframe.hybrid_reframer import _caption_filter
+    ass = tmp_path / "c.ass"
+    ass.write_text("[Script Info]\n", encoding="utf-8")
+    fonts = tmp_path / "fonts"
+    assert "fontsdir" not in _caption_filter(str(ass))
+    assert "fontsdir" not in _caption_filter(str(ass), str(tmp_path / "missing"))
+    fonts.mkdir()
+    assert f":fontsdir='{fonts}'" in _caption_filter(str(ass), str(fonts))
+

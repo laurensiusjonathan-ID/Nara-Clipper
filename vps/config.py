@@ -159,9 +159,14 @@ DEBUG = False  # Set to True for development
 # AI-First detection: LLM identifies clip boundaries with full context
 AI_CLIP_DETECTION_ENABLED = True          # Use AI for clip detection (recommended)
 AI_CLIP_MIN_SCORE = 7                     # Minimum score threshold (1-10 scale) - legacy
-AI_CLIP_TARGET_RATIO = 4                  # 1 clip per N minutes of video
-AI_CLIP_MIN_COUNT = 8                     # Minimum clips regardless of duration
-AI_CLIP_MAX_COUNT = 25                    # Maximum clips regardless of duration
+# Clip supply (docs/plans/2026-12-17-clip-quality-and-content-map-design.md §5.3):
+# the scheduler publishes at most 2 clips per episode per day, so 3-6 good clips
+# per episode is the right supply. Ranking within an episode is relative; the
+# absolute threshold (VIRAL_SCORE_THRESHOLD) is non-binding because LLM scores
+# cluster at 85-92. core/settings_manager.py mirrors these three defaults.
+AI_CLIP_TARGET_RATIO = 10                 # 1 clip per N minutes of video
+AI_CLIP_MIN_COUNT = 3                     # Minimum clips regardless of duration
+AI_CLIP_MAX_COUNT = 8                     # Maximum clips regardless of duration
 AI_CLIP_MIN_DURATION = 30                 # Minimum clip duration (seconds)
 AI_CLIP_MAX_DURATION = 90                 # Maximum clip duration (seconds)
 # Long-transcript chunking (core/ai_clip_detector): above this size the
@@ -182,6 +187,52 @@ CAMPAIGN_CLIP_RULES = os.getenv("CAMPAIGN_CLIP_RULES", """- JANGAN pilih clip ya
 - JANGAN pilih clip drama, konflik palsu, atau hate-baiting
 - UTAMAKAN clip bernada hangat, jujur, reflektif, dan empatik (hook tipe emotional/quote lebih diprioritaskan daripada shocking yang manipulatif)
 - Kualitas lebih penting dari kuantitas: lebih baik sedikit clip berkualitas daripada banyak clip biasa""")
+
+# ============================================================
+# CLIP MOMENTS + OPENING
+# (docs/plans/2026-12-17-clip-quality-and-content-map-design.md)
+# ============================================================
+# Crop / face focus is NOT touched by any of these flags: only which moments
+# are clipped, where a clip starts, and what its first second looks like.
+#
+# Content map (vps/content_map.py): where an episode's real conversation is.
+VPS_CONTENT_MAP = _env_flag("VPS_CONTENT_MAP", "1")          # map montage/intro, sponsor inserts, outro
+VPS_CLIP_GATE = _env_flag("VPS_CLIP_GATE", "1")              # drop or shift clips that touch them
+VPS_MASK_TRANSCRIPT = _env_flag("VPS_MASK_TRANSCRIPT", "1")  # the LLM only sees the allowed zones
+VPS_CONTENT_MAP_LLM = _env_flag("VPS_CONTENT_MAP_LLM", "1")  # LLM fallback when no intro anchor matched
+# Opening
+VPS_COLD_OPEN = _env_flag("VPS_COLD_OPEN", "1")              # strongest line first; payoff stays at the end
+VPS_TOPIC_STICKER = _env_flag("VPS_TOPIC_STICKER", "0")       # optional experiment: fixed-spot question box
+HOOK_COVER_ENABLED = _env_flag("VPS_HOOK_COVER", "1")         # TTS hook card in front of the clip (the old hook style)
+VPS_FRAME0_CHECK = _env_flag("VPS_FRAME0_CHECK", "1")         # frame 0 shows a face and is not black
+VPS_HEAD_TRIM = _env_flag("VPS_HEAD_TRIM", "1")               # start past "ee", "oke", "terima kasih"
+# Moment ranking (ordering + scheduling only; viral_score itself is unchanged)
+VPS_TOPIC_SCORE = _env_flag("VPS_TOPIC_SCORE", "1")           # order by viral + topic breadth + editor highlight
+CLIP_RANK_WEIGHTS = {"viral": 0.6, "topic": 0.4, "editor_highlight_bonus": 8.0}
+
+# Cold open: the LLM's strongest self-contained line (3-8 s) plays first.
+COLD_OPEN_CONFIG = {
+    "min_sec": 3.0,
+    "max_sec": 8.0,
+    "lead_in_s": 0.10,    # room before the first word so its attack is not clipped
+    "tail_s": 0.12,       # room after the last word
+}
+
+# Topic sticker: question_text as an opaque box on frame 0 (doubles as the
+# Shorts thumbnail). Burned in the same libass pass as the captions; the font
+# comes from FONTS_DIR via the ass filter's fontsdir option.
+TOPIC_STICKER_CONFIG = {
+    "font_family": "Poppins Black",
+    "font_size": 60,
+    "text_color": "&H00202020",     # near-black text (ASS AABBGGRR)
+    "box_color": "&H00FFFFFF",      # white box
+    "padding": 14,                  # box depth around the text (px)
+    "margin_v": 538,                # top edge of the box (28% of 1920)
+    "duration_sec": 1.0,
+    "fade_out_sec": 0.2,
+    "max_chars_per_line": 20,       # real phrases stay < 880 px wide at font 60 (1000 available)
+    "max_lines": 3,
+}
 
 # ============================================================
 # VIRAL SCORING DIMENSIONS (Story 1.5)

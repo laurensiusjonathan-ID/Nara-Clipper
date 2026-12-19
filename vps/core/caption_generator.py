@@ -92,7 +92,9 @@ class CaptionGenerator:
         clip_start: float = 0,
         clip_end: float = None,
         reframe_mode: str = None,
-        language: str = None
+        language: str = None,
+        timeline: List = None,
+        sticker: str = None
     ) -> str:
         """
         Generate ASS subtitle file from transcript.
@@ -107,6 +109,11 @@ class CaptionGenerator:
             clip_end: End time of clip
             reframe_mode: Reframe mode ("scale_to_fit" or "crop") for position adjustment
             language: Language code for word-breaking strategy (e.g., "en", "id")
+            timeline: [(src_start, src_end), ...] source spans in output order
+                (episode clock, same as clip_start/clip_end). Words are rebased
+                through the spans, so captions follow a cold open / every cut.
+                None = one contiguous clip from clip_start to clip_end.
+            sticker: short text shown as an opaque box on frame 0 (topic sticker)
 
         Returns:
             Path to generated ASS file
@@ -123,12 +130,12 @@ class CaptionGenerator:
         logger.info(f"Generating captions: style={style}, resolution={video_width}x{video_height}")
 
         # Extract words from transcript
-        words = self._extract_words(transcript, clip_start, clip_end)
+        words = self._extract_words(transcript, clip_start, clip_end, timeline)
 
         if not words:
             logger.warning("No words found in transcript for caption generation")
             # Create empty subtitle file
-            self._write_ass_file(output_path, [], video_width, video_height, style)
+            self._write_ass_file(output_path, [], video_width, video_height, style, sticker=sticker)
             return output_path
 
         logger.info(f"Extracted {len(words)} words for captions")
@@ -142,7 +149,7 @@ class CaptionGenerator:
             events = self._generate_simple_events(words)
 
         # Write ASS file
-        self._write_ass_file(output_path, events, video_width, video_height, style)
+        self._write_ass_file(output_path, events, video_width, video_height, style, sticker=sticker)
 
         logger.info(f"Caption file generated: {output_path}")
         return output_path
@@ -151,7 +158,8 @@ class CaptionGenerator:
         self,
         transcript: Dict,
         clip_start: float = 0,
-        clip_end: float = None
+        clip_end: float = None,
+        timeline: List = None
     ) -> List[Dict]:
         """
         Extract word-level timestamps from transcript.
@@ -160,10 +168,13 @@ class CaptionGenerator:
             transcript: Whisper transcript
             clip_start: Start time filter
             clip_end: End time filter
+            timeline: ordered source spans; output time = span offset + (t - span start)
 
         Returns:
             List of {"word": str, "start": float, "end": float}
         """
+        if timeline:
+            return self._extract_words_on_timeline(transcript, clip_start, clip_end, timeline)
         words = []
         segments = transcript.get('segments', [])
 
@@ -222,6 +233,58 @@ class CaptionGenerator:
                         'end': max(0, word_end - clip_start)
                     })
 
+        return words
+
+    def _extract_words_on_timeline(
+        self,
+        transcript: Dict,
+        clip_start: float,
+        clip_end,
+        timeline: List
+    ) -> List[Dict]:
+        """Words for an ordered list of source spans, on the output clock.
+
+        A word cut by a span edge is clipped to the span. The last word of a
+        span carries ``brk`` so no caption chunk ever straddles a cut."""
+        timed = []   # (start, end, text) for the whole transcript, time-sorted
+        for segment in transcript.get('segments', []):
+            segment_words = segment.get('words', [])
+            if segment_words:
+                for word_data in segment_words:
+                    start, end = word_data.get('start'), word_data.get('end')
+                    if start is None or end is None:
+                        continue
+                    timed.append((float(start), float(end), str(word_data.get('word', ''))))
+                continue
+            # No word-level data: estimate from the segment, like _extract_words
+            segment_start, segment_end = segment.get('start'), segment.get('end')
+            text = (segment.get('text') or '').strip()
+            if segment_start is None or segment_end is None or not text:
+                continue
+            toks = text.split()
+            step = (float(segment_end) - float(segment_start)) / len(toks)
+            for i, word in enumerate(toks):
+                timed.append((float(segment_start) + i * step, float(segment_start) + (i + 1) * step, word))
+        timed.sort()
+
+        words: List[Dict] = []
+        offset = 0.0
+        for src_start, src_end in timeline:
+            src_start = max(float(src_start), clip_start)
+            src_end = min(float(src_end), clip_end) if clip_end else float(src_end)
+            in_span = [(s, e, t) for s, e, t in timed if e > src_start and s < src_end]
+            last = None
+            for start, end, text in in_span:
+                text = text.strip()
+                if not text:
+                    continue
+                a, b = max(start, src_start), min(end, src_end)
+                last = {'word': text, 'start': round(offset + a - src_start, 3),
+                        'end': round(offset + b - src_start, 3)}
+                words.append(last)
+            if last is not None:
+                last['brk'] = True
+            offset += src_end - src_start
         return words
 
     def _generate_simple_events(self, words: List[Dict]) -> List[Dict]:
@@ -431,6 +494,10 @@ class CaptionGenerator:
             if word.rstrip().endswith(('.', '!', '?')):
                 should_break = True
 
+            # End of a timeline span: the next word comes from another place
+            if word_data.get('brk'):
+                should_break = True
+
             if should_break and current_chunk:
                 chunks.append(current_chunk)
                 current_chunk = []
@@ -479,7 +546,7 @@ class CaptionGenerator:
             # Check if we should end this group
             if len(current_group) >= words_per_group:
                 # Also check for sentence endings
-                if word['word'].rstrip().endswith(('.', '!', '?', ',')):
+                if word['word'].rstrip().endswith(('.', '!', '?', ',')) or word.get('brk'):
                     groups.append(current_group)
                     current_group = []
                 elif len(current_group) >= words_per_group:
@@ -498,9 +565,14 @@ class CaptionGenerator:
         events: List[Dict],
         video_width: int,
         video_height: int,
-        style: str
+        style: str,
+        sticker: str = None
     ) -> None:
-        """Write ASS subtitle file with mode-specific positioning"""
+        """Write ASS subtitle file with mode-specific positioning.
+
+        sticker: when given, one extra opaque-box event on frame 0 (layer 2,
+        above the captions) using the "Sticker" style, at the configured
+        fixed spot (config.TOPIC_STICKER_CONFIG['margin_v'])."""
         style_config = self.styles.get(style, self.styles.get('simple', {}))
 
         # Scale font size based on video height
@@ -559,11 +631,17 @@ class CaptionGenerator:
             elif style == "hormozi":
                 f.write(f"Style: Hormozi,{font},{font_size},{primary_color},{primary_color},{outline_color},&H00000000,1,0,0,0,100,100,0,0,1,{outline_width},0,{alignment},10,10,{margin_v},1\n")
 
+            if sticker:
+                f.write(self._sticker_style_line(video_height) + "\n")
+
             f.write("\n")
 
             # Events
             f.write("[Events]\n")
             f.write("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+
+            if sticker:
+                f.write(self._sticker_dialogue_line(sticker, video_height) + "\n")
 
             for event in events:
                 start_str = self._format_time(event['start'])
@@ -573,6 +651,51 @@ class CaptionGenerator:
                 text = event.get('text', '')
 
                 f.write(f"Dialogue: {layer},{start_str},{end_str},{style_name},,0,0,0,,{text}\n")
+
+    def _sticker_style_line(self, video_height: int, margin_v: int = None) -> str:
+        """Opaque box, dark bold text, top-centre (config.TOPIC_STICKER_CONFIG).
+        BorderStyle=3 draws the box in the OutlineColour; BackColour is set to
+        the same white so either reading of the spec renders the same.
+        margin_v is given on a 1920-high frame and scaled with the video."""
+        c = config.TOPIC_STICKER_CONFIG
+        scale = video_height / 1920
+        size = max(10, int(c['font_size'] * scale))
+        padding = max(2, int(c['padding'] * scale))
+        margin_v = int((c['margin_v'] if margin_v is None else margin_v) * scale)
+        # Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
+        # BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing,
+        # Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        return (f"Style: Sticker,{c['font_family']},{size},{c['text_color']},{c['text_color']},"
+                f"{c['box_color']},{c['box_color']},1,0,0,0,100,100,0,0,3,{padding},0,8,40,40,{margin_v},1")
+
+    def _sticker_dialogue_line(self, text: str, video_height: int) -> str:
+        """The sticker event: visible from 0 for duration_sec, fading out over
+        fade_out_sec. ASS override braces and backslashes are stripped from the
+        text so a question mark or quote can never inject tags."""
+        c = config.TOPIC_STICKER_CONFIG
+        clean = re.sub(r'[{}\\]', '', str(text or '')).replace('\n', ' ').strip()
+        lines = self._wrap_sticker(clean, c['max_chars_per_line'])[:c['max_lines']]
+        fade_out_ms = int(round(c['fade_out_sec'] * 1000))
+        longest = max((len(line) for line in lines), default=0)
+        if longest > c['max_chars_per_line']:
+            shrink = max(60, int(100 * c['max_chars_per_line'] / longest))
+            lines = [f"{{\\fscx{shrink}\\fscy{shrink}}}" + lines[0]] + lines[1:]
+        return (f"Dialogue: 2,{self._format_time(0)},{self._format_time(c['duration_sec'])},Sticker,,0,0,0,,"
+                f"{{\\fad(0,{fade_out_ms})}}" + r"\N".join(lines))
+
+    @staticmethod
+    def _wrap_sticker(text: str, max_chars: int) -> List[str]:
+        """Greedy word wrap; a single word longer than max_chars stays alone."""
+        lines, current = [], ""
+        for word in text.split():
+            if current and len(current) + 1 + len(word) > max_chars:
+                lines.append(current)
+                current = word
+            else:
+                current = f"{current} {word}" if current else word
+        if current:
+            lines.append(current)
+        return lines
 
     def _format_time(self, seconds: float) -> str:
         """Format seconds to ASS time format (H:MM:SS.cc)"""

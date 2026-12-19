@@ -134,18 +134,27 @@ Daily clipper check <YYYY-MM-DD>
 - Submitted: <id1> → <job_id1> ("<title>")
 - Skipped: <id2> ("<reason>")
 - Failed: <id3> ("<detail>", attempt <n>/2)
+- Clip gate: <one line per finished job from "check pending jobs", or "no job finished yet">
 - Pipeline: <health summary, e.g. "Up, mem 1.2G/3G">
 ```
 
 ### Optional — check pending jobs
 
 ```bash
-curl -s http://127.0.0.1:5000/api/jobs/<job_id> | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['state'],'| clips:',len(d.get('clips',[])))"
+curl -s http://127.0.0.1:5000/api/jobs/<job_id> | python3 -c "import sys,json;d=json.load(sys.stdin);g=d.get('clip_gate') or {};print(d['state'],'| clips:',len(d.get('clips',[])),'| gate:',g.get('selected','-'),'->',g.get('kept','-'),'| dropped:',g.get('dropped') or 'none')"
 ```
 
 States: `QUEUED → DOWNLOADING → TRANSCRIBING → ANALYZING → CLIPPING → COMPOSING → COMPLETED | FAILED`.
 Yesterday's jobs still in `FAILED` with `error` containing `LLM` or `API key` → report
 `PIPELINE CONFIG ISSUE — LLM key needs human attention`.
+
+`gate: selected -> kept` is the clip gate (`vps/content_map.py`): the LLM picked
+`selected` moments, `kept` survived. A `dropped` list of `montage` / `intro` /
+`promo` / `outro` is the gate doing its job (the opening block, sponsor reads
+and closing thanks are not content) — report it, do not act on it. A `COMPLETED`
+job that kept **fewer than 3 clips** gets its own line in the report:
+`LOW CLIP COUNT — <job_id> kept <n> clips` (the gate never backfills; the human
+decides whether the episode is worth another look).
 
 ## Manual sanity test (run once after any pipeline change)
 

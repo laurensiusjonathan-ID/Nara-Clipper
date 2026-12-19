@@ -30,6 +30,11 @@ from core.utils import logger
 
 _EXCERPT_CHARS = 500
 
+# The channel's best clips all carry short titles; 60+ char titles only appear
+# from months when views were near zero (docs/plans/2026-12-17-clip-quality-and-
+# content-map-design.md §5.9).
+TITLE_MAX_CHARS = 45
+
 
 def _build_system_prompt(lang: str) -> str:
     """Metadata-writer system prompt (metadata-only counterpart of root's
@@ -37,21 +42,25 @@ def _build_system_prompt(lang: str) -> str:
     if lang != 'id':
         return (
             "You are an expert YouTube Shorts metadata writer. "
-            "You receive clip excerpts (clip_id, duration, text) from one podcast video. "
+            "You receive clip excerpts (clip_id, timestamp, duration, text) from one podcast video. "
             "For EACH clip write YouTube metadata in the SAME language as the excerpt:\n"
-            "- title: scroll-stopping, <=100 characters, no clickbait lies\n"
-            "- caption: 1-2 sentences, adds context or a takeaway\n"
-            "- hashtags: 3-5 niche, content-descriptive tags, always include #Shorts; "
-            "never generic spam like #fyp #viral #trending\n"
+            "- title: at most 45 characters, everyday language, the sentence a viewer would "
+            "search for (a question is fine); no clickbait lies\n"
+            "- caption: 1-2 sentences, adds context or a takeaway, and credits the full "
+            "episode with the clip's minute mark\n"
+            "- hashtags: 3-5 niche, content-descriptive tags, always include #Shorts and "
+            "#podcast; never generic spam like #fyp #viral #trending\n"
             "Respond with JSON only."
         )
     return (
         "Kamu expert penulis metadata YouTube Shorts. "
-        "Kamu menerima potongan transkrip (clip_id, durasi, teks) dari satu video podcast. "
+        "Kamu menerima potongan transkrip (clip_id, menit, durasi, teks) dari satu video podcast. "
         "Untuk SETIAP clip tulis metadata YouTube dalam bahasa yang sama dengan kutipannya:\n"
-        "- title: hook kuat, maksimal 100 karakter, tanpa clickbait palsu\n"
-        "- caption: 1-2 kalimat, beri konteks atau kesimpulan\n"
-        "- hashtags: 3-5 tag niche yang deskriptif, selalu sertakan #Shorts; "
+        "- title: maksimal 45 karakter, bahasa sehari-hari, kalimat yang dicari penonton "
+        "(boleh bentuk pertanyaan); tanpa clickbait palsu\n"
+        "- caption: 1-2 kalimat, beri konteks atau kesimpulan, lalu kredit ke episode aslinya "
+        "dengan menit cuplikannya\n"
+        "- hashtags: 3-5 tag niche yang deskriptif, selalu sertakan #Shorts dan #podcast; "
         "jangan tag generik seperti #fyp #viral #trending\n"
         "Balas HANYA dengan JSON."
     )
@@ -79,11 +88,13 @@ def _build_user_prompt(transcript_data: Dict, clips: List[Dict]) -> str:
         clip_id = clip.get('clip_id', 0)
         duration = clip.get('duration') or (clip.get('end', 0) - clip.get('start', 0))
         excerpt = _clip_excerpt(transcript_data, clip)
-        blocks.append(f"---\nclip_id: {clip_id}\nduration: {float(duration):.0f}s\nexcerpt: \"{excerpt}\"")
+        minutes, seconds = divmod(int(clip.get('start') or 0), 60)
+        blocks.append(f"---\nclip_id: {clip_id}\ntimestamp: {minutes:02d}:{seconds:02d}\n"
+                      f"duration: {float(duration):.0f}s\nexcerpt: \"{excerpt}\"")
 
     return (
         f"{len(clips)} clips from one video. For each clip_id output "
-        '{"clip_id": <int>, "title": "<=100 chars", "caption": "1-2 sentences", '
+        '{"clip_id": <int>, "title": "<=45 chars", "caption": "1-2 sentences", '
         '"hashtags": ["#Shorts", "#..."]}\n\n'
         'OUTPUT JSON ONLY:\n{"clips": [{"clip_id": 1, "title": "...", "caption": "...", '
         '"hashtags": ["#Shorts"]}]\n}\n\nCLIPS:\n' + "\n".join(blocks)
@@ -160,6 +171,19 @@ def _normalize_hashtags(tags: List) -> List[str]:
     return out
 
 
+def _fit_title(title, max_chars: int = TITLE_MAX_CHARS) -> str:
+    """Title cut to max_chars on a word boundary ('…' marks the cut). A title
+    that opens with one long word keeps its first max_chars instead."""
+    text = str(title or '').strip()
+    if len(text) <= max_chars:
+        return text
+    head = text[:max_chars].rstrip(' ,;:-')
+    cut_at = head.rfind(' ')
+    if cut_at < 12:                      # (almost) one long word: nothing to cut back to
+        return head
+    return head[:cut_at].rstrip(' ,;:-') + "…"
+
+
 def _parse_response(response: str) -> Dict[int, Dict]:
     """Parse the LLM JSON into {clip_id: {title, caption, hashtags}}.
     Malformed/missing data -> {} (caller keeps fallbacks)."""
@@ -183,7 +207,7 @@ def _parse_response(response: str) -> Dict[int, Dict]:
             continue
         hashtags = entry.get('hashtags', [])
         parsed[clip_id] = {
-            'title': str(entry.get('title', '') or '').strip(),
+            'title': _fit_title(entry.get('title')),
             'caption': str(entry.get('caption', '') or '').strip(),
             'hashtags': _normalize_hashtags(hashtags if isinstance(hashtags, list) else []),
         }

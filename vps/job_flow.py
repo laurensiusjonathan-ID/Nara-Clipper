@@ -32,9 +32,10 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import config
+import content_map
 from core.utils import logger, save_json, load_json
 from core import job_manager
 from core.clip_generator import ClipGeneratorService
@@ -47,6 +48,14 @@ from core.hook_cover_generator import HookCoverGenerator
 from core.ai_clip_detector import AIClipDetector, AIClipDetectionError
 from core.downloader import VideoDownloader
 from core.reframer import VideoReframer
+from core.timeline import (
+    build_timeline,
+    frame_index,
+    next_word_onset,
+    output_duration,
+    snap_to_frames,
+    spans as timeline_spans,
+)
 from core.pipeline_helpers import (
     get_video_properties,
     ensure_video_in_job_dir,
@@ -170,18 +179,31 @@ def generate_summary_json(output_dir: str, job_id: str, sorted_clips: List[Dict]
         "clips": []
     }
 
+    # Episode zones the clips were chosen in (vps/content_map.py), so the
+    # upload log can carry them next to the per-clip fields below.
+    if metadata.get('content_map'):
+        summary["content_map"] = metadata['content_map']
+
     for clip in sorted_clips:
         final_id = clip.get('final_clip_id', clip.get('clip_id', 0))
         score = int(clip.get('quality_score', 0) * 100)
         duration = int(clip.get('duration', 0))
 
-        summary["clips"].append({
+        entry = {
             "file": f"clip_{final_id:02d}_score{score}_{duration}s.mp4",
             "score": score,
             "duration": duration,
             "start": clip.get('start', 0),
             "end": clip.get('end', 0)
-        })
+        }
+        # What the opening / ranking decided (present only when it ran).
+        for key in ("rank_score", "hook_type", "question_text", "topic_breadth", "keywords",
+                    "editor_highlight", "gate", "head_trimmed", "output_duration"):
+            if clip.get(key) is not None:
+                entry[key] = clip[key]
+        if clip.get('cold_open'):
+            entry["cold_open"] = {k: clip['cold_open'].get(k) for k in ("start", "end", "text", "source")}
+        summary["clips"].append(entry)
 
     save_json(os.path.join(output_dir, 'summary.json'), summary)
     logger.info(f"Generated summary.json in {output_dir}")
@@ -504,11 +526,124 @@ def _snap_clip_boundaries(clips: List[Dict], transcript_data: Dict) -> List[Dict
 
 
 # ============================================================
+# CONTENT MAP (vps/content_map.py) — where clipping is allowed
+# ============================================================
+
+def build_content_map_for_job(transcript_data: Dict) -> Optional[Dict]:
+    """Episode content map, or None when disabled or when the source has
+    nothing to skip (short, anchor-less source: source == 'none'). Never raises."""
+    if not getattr(config, 'VPS_CONTENT_MAP', True):
+        return None
+    try:
+        cmap = content_map.build_content_map(transcript_data)
+    except Exception:
+        logger.warning("content map failed; clipping without zone info", exc_info=True)
+        return None
+    if cmap.get('source') == 'none':
+        return None
+    logger.info(f"Content map: source={cmap['source']} content_start={cmap['content_start']:.1f}s, "
+                f"{len(cmap['promos'])} sponsor window(s), outro={cmap.get('outro_start')}, "
+                f"{len(cmap['editor_highlights'])} editor highlight(s)")
+    return cmap
+
+
+def content_map_summary(cmap: Dict) -> Dict:
+    """The part of the map worth keeping in job metadata / summary.json."""
+    return {
+        "source": cmap.get('source'),
+        "content_start": round(cmap.get('content_start') or 0.0, 2),
+        "promos": [[round(a, 2), round(b, 2)] for a, b in cmap.get('promos') or []],
+        "outro_start": cmap.get('outro_start'),
+        "editor_highlights": [round(h['t'], 2) for h in cmap.get('editor_highlights') or []],
+    }
+
+
+def _content_start_fallback(transcript_data: Dict, cmap: Dict, language: str = None) -> Dict:
+    """No intro anchor matched (source 'default'): one small LLM call decides
+    where the conversation starts. The conservative default stays on failure."""
+    if not getattr(config, 'VPS_CONTENT_MAP_LLM', True):
+        return cmap
+    try:
+        start = ai_clip_detector.infer_content_start(transcript_data, language=language)
+    except Exception as e:
+        logger.warning(f"content_start fallback failed: {e}")
+        return cmap
+    if start is None:
+        return cmap
+    try:
+        return content_map.build_content_map(transcript_data, forced_content_start=start)
+    except Exception:
+        logger.warning("content map rebuild failed; keeping the default content start", exc_info=True)
+        return cmap
+
+
+def _apply_content_map(clips: List[Dict], cmap: Dict, words: List[Dict]) -> List[Dict]:
+    """Clip gate -> head trim -> rank score. Every step is logged and none of
+    them may fail a job: on an error the previous clip list wins."""
+    original = list(clips)
+    if getattr(config, 'VPS_CLIP_GATE', True):
+        try:
+            clips = content_map.gate_clips(clips, cmap, words=words,
+                                           min_duration=float(config.AI_CLIP_MIN_DURATION))
+        except Exception:
+            logger.warning("clip gate failed; keeping ungated clips", exc_info=True)
+            clips = original
+    dropped, shifted = [], []
+    for clip in original:
+        gate = clip.get('gate') or {}
+        if gate.get('action') == 'dropped':
+            dropped.append(gate.get('reason'))
+        elif gate.get('action') == 'shifted':
+            shifted.append(gate.get('reason'))
+    if dropped or shifted:
+        logger.info(f"Clip gate: {len(original)} in -> {len(clips)} kept "
+                    f"(shifted: {shifted or 0}, dropped: {dropped or 0})")
+    if len(clips) < int(getattr(config, 'AI_CLIP_MIN_COUNT', 0) or 0):
+        logger.warning(f"Only {len(clips)} clip(s) left after the gate "
+                       f"(AI_CLIP_MIN_COUNT={config.AI_CLIP_MIN_COUNT}); they are NOT backfilled")
+    if getattr(config, 'VPS_HEAD_TRIM', True):
+        try:
+            clips = content_map.trim_clip_heads(clips, words,
+                                                min_duration=float(config.AI_CLIP_MIN_DURATION))
+        except Exception:
+            logger.warning("head trim failed; keeping clip starts", exc_info=True)
+    trimmed = [c for c in clips if c.get('head_trimmed')]
+    if trimmed:
+        logger.info(f"Head trim: {len(trimmed)} clip(s) now start past filler / hand-over words "
+                    f"({sum(c['head_trimmed'] for c in trimmed):.1f}s removed in total)")
+    try:
+        weights = getattr(config, 'CLIP_RANK_WEIGHTS', {}) or {}
+        content_map.rank_clips(clips, cmap, viral_weight=weights.get('viral', 0.6),
+                               topic_weight=weights.get('topic', 0.4),
+                               highlight_bonus=weights.get('editor_highlight_bonus', 8.0))
+    except Exception:
+        logger.warning("rank score failed; clips keep their viral order", exc_info=True)
+    return clips
+
+
+def _record_clip_gate(job_id: str, before: List[Dict], after: List[Dict]) -> None:
+    """Gate outcome onto the job metadata (GET /api/jobs/<id> -> 'clip_gate'),
+    so the daily skill can report dropped:* counts without opening the job
+    folder. Best effort: a missing metadata.json simply skips it."""
+    dropped = []
+    for clip in before:
+        gate = clip.get('gate') or {}
+        if gate.get('action') == 'dropped':
+            dropped.append(gate.get('reason'))
+    try:
+        job_manager.update_job_metadata(job_id, {
+            'clip_gate': {'selected': len(before), 'kept': len(after), 'dropped': dropped}})
+    except Exception:
+        logger.debug("clip_gate could not be recorded on the job metadata", exc_info=True)
+
+
+# ============================================================
 # ANALYZING (root main.py:1958, VPS-adapted)
 # ============================================================
 
 def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Dict,
-                 speaker_data: Dict, video_duration: float, language: str = None) -> list:
+                 speaker_data: Dict, video_duration: float, language: str = None,
+                 cmap: Dict = None) -> list:
     """Detect clips from the transcript (root main.py:1958, VPS-adapted).
 
     Branches on ``config.AI_CLIP_DETECTION_ENABLED`` exactly like root
@@ -525,11 +660,22 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
     sentence boundaries before clips.json is written — clips_ai.json keeps
     the raw pre-snap values as provenance. Disabled by setting
     config.VPS_BOUNDARY_SNAP falsy (= old behavior).
+
+    cmap (episode content map, vps/content_map.py) then runs on both
+    branches: masked transcript + structure header for the LLM, and after
+    the snap the clip gate (drop/shift clips out of the montage, intro,
+    sponsor inserts and outro), the head trim and the rank score.
     """
+    words = _flat_words(transcript_data)
+    if cmap is not None and cmap.get('source') == 'default':
+        cmap = _content_start_fallback(transcript_data, cmap, language)
+        save_json(os.path.join(job_dir, 'content_map.json'), content_map_summary(cmap))
+
     if config.AI_CLIP_DETECTION_ENABLED:
         try:
             clips = ai_clip_detector.detect_clips(
-                transcript_data, video_duration, speaker_data, language=language)
+                transcript_data, video_duration, speaker_data, language=language,
+                **({'content_map': cmap} if cmap is not None else {}))
             save_json(os.path.join(job_dir, 'clips_ai.json'), clips)
         except AIClipDetectionError as e:
             logger.error(f"AI clip detection failed for job {job_id}: {e}")
@@ -551,6 +697,11 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
             # The refinement pass must never fail a job on the hot path:
             # raw (clamped) detector output wins, clips.json still gets written.
             logger.warning("boundary snap failed; keeping raw clips", exc_info=True)
+
+    if cmap is not None:
+        selected = list(clips)
+        clips = _apply_content_map(clips, cmap, words)
+        _record_clip_gate(job_id, selected, clips)
 
     save_json(os.path.join(job_dir, 'clips.json'), clips)
     return clips
@@ -670,7 +821,8 @@ def _detect_shots(video_path: str) -> list:
 
 
 def _generate_clip_caption(job_id: str, clip: Dict, transcript_data: Dict, job_dir: str,
-                           reframe_mode: str = "crop", language: str = None) -> str:
+                           reframe_mode: str = "crop", language: str = None,
+                           timeline: List = None, sticker: str = None) -> str:
     """Generate the clip's ASS caption + per-clip caption JSON (spec §5 burn-in).
 
     Mirrors root's placement — the ASS is generated BEFORE COMPOSING burns it:
@@ -679,6 +831,10 @@ def _generate_clip_caption(job_id: str, clip: Dict, transcript_data: Dict, job_d
       the extracted clip's 0-based timeline) — root main.py:1774 pattern.
     - JSON: captions/clip_{id:02d}_caption.json via CaptionManager (root
       main.py:1936-1943 pattern) for the editor routes and the /api/reframe flow.
+
+    timeline (cold open, core/timeline.py) rebases the words through the
+    spans; sticker is the frame-0 topic box. Both are passed only when set, so
+    a contiguous clip goes through the exact call it always did.
 
     Returns the ASS path, or '' when generation fails — the reframe then proceeds
     caption-free (root passes caption_file only when the file exists).
@@ -690,6 +846,11 @@ def _generate_clip_caption(job_id: str, clip: Dict, transcript_data: Dict, job_d
 
     try:
         target_width, target_height = config.VIDEO_FORMATS["9:16"]
+        opening = {}
+        if timeline:
+            opening['timeline'] = timeline
+        if sticker:
+            opening['sticker'] = sticker
         caption_generator.generate_captions(
             transcript=transcript_data,
             output_path=caption_path,
@@ -699,7 +860,8 @@ def _generate_clip_caption(job_id: str, clip: Dict, transcript_data: Dict, job_d
             clip_start=clip['start'],
             clip_end=clip['end'],
             reframe_mode=reframe_mode,
-            language=language
+            language=language,
+            **opening
         )
     except Exception as e:
         logger.error(f"Clip {clip_id}: caption generation failed: {e}")
@@ -717,11 +879,18 @@ def _generate_clip_caption(job_id: str, clip: Dict, transcript_data: Dict, job_d
 
 
 def reframe_clip_hybrid(job_id: str, clip: dict, video_path: str, job_dir: str,
-                        caption_file: str = None) -> dict:
+                        caption_file: str = None, timeline: List = None,
+                        fontsdir: str = None) -> dict:
     """MediaPipe hybrid reframe for one clip (spec §5). Replaces YOLO/speaker flow.
 
     caption_file (ASS, clip-relative timings) is burned into the 9:16 output when
-    provided and present — root burns captions during reframe (main.py:1786-1795)."""
+    provided and present — root burns captions during reframe (main.py:1786-1795).
+
+    timeline ([(src_start, src_end), ...], core/timeline.py) renders the clip
+    as an ordered list of spans (cold open). Faces and shots are sampled and
+    decided ONCE on the raw clip exactly as before, so every frame keeps its
+    crop / fill decision; only the frame order and the audio cuts follow the
+    spans. fontsdir is only needed for the topic sticker's font."""
     from reframe.face_sampler import sample_faces
     from reframe.hybrid_reframer import decide_shot_modes
     from reframe.hybrid_reframer import reframe_clip as ffmpeg_reframe
@@ -745,13 +914,128 @@ def reframe_clip_hybrid(job_id: str, clip: dict, video_path: str, job_dir: str,
     shots = _detect_shots(raw_path)
     modes = decide_shot_modes(samples, shots, src_w=src_w, src_h=src_h)
     logger.info(f"Job {job_id} clip {clip.get('clip_id', 1)}: {len(shots)} shot(s), "
-                f"modes={[m['mode'] for m in modes]}, captions={'yes' if caption_file else 'no'}")
-    ok = ffmpeg_reframe(raw_path, out_path, modes, caption_file=caption_file)
+                f"modes={[m['mode'] for m in modes]}, captions={'yes' if caption_file else 'no'}"
+                + (f", {len(timeline)} span(s) (cold open)" if timeline else ""))
+    opening = {}
+    if timeline:
+        opening['timeline'] = timeline
+    if fontsdir:
+        opening['fontsdir'] = fontsdir
+    ok = ffmpeg_reframe(raw_path, out_path, modes, caption_file=caption_file, **opening)
     clip["file_9x16"] = out_path if ok else None
     clip["reframe_modes"] = modes
     if not ok:
         logger.error(f"Job {job_id} clip {clip.get('clip_id', 1)}: hybrid reframe failed")
     return clip
+
+
+# ============================================================
+# OPENING — cold open + topic sticker (core/timeline.py)
+# ============================================================
+
+def _sticker_text(clip: Dict) -> Optional[str]:
+    """Frame-0 topic sticker: the viewer's question the LLM wrote
+    (question_text), else the clip's hook when it is short enough.
+    None when the sticker is off or there is no short text."""
+    if not getattr(config, 'VPS_TOPIC_STICKER', True):
+        return None
+    for key in ('question_text', 'text'):
+        value = ' '.join(str((clip or {}).get(key) or '').split())
+        if value and len(value.split()) <= 8:
+            return value
+    return None
+
+
+def _probe_video_clock(path: str) -> tuple:
+    """(fps, origin) of the first video stream; (0.0, 0.0) when probing fails.
+
+    The trim/atrim filters cut on ffmpeg's own timeline, where 0 is the
+    EARLIEST stream of the file — usually the video stream, but an extract
+    whose audio starts first (seen live: audio 0.043 s, video 0.066 s) puts
+    the first video frame at `origin = video_start - format_start`. The
+    frames then sit at origin + k/fps, which is the grid the cuts must land
+    on (core/timeline.snap_to_frames)."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=avg_frame_rate,r_frame_rate,start_time",
+             "-show_entries", "format=start_time", "-of", "json", path],
+            capture_output=True, text=True, timeout=60)
+        data = json.loads(out.stdout or "{}")
+        stream = data["streams"][0]
+        fps = 0.0
+        for key in ("avg_frame_rate", "r_frame_rate"):
+            num, _, den = str(stream.get(key) or "").partition("/")
+            if float(den or 0):
+                rate = float(num) / float(den)
+                if rate > 0:
+                    fps = rate
+                    break
+        if not fps:
+            return 0.0, 0.0
+        origin = max(0.0, float(stream.get("start_time") or 0.0) - float(data.get("format", {}).get("start_time") or 0.0))
+        return fps, origin
+    except Exception:
+        return 0.0, 0.0
+
+
+def _finalize_opening(raw_path: str, timeline: List[Dict], words: List[Dict], clip_start: float,
+                      max_nudge_s: float = 1.5, min_luma: float = None) -> Optional[tuple]:
+    """Cold-open spans ready for the render -> (timeline, raw_spans, frame0) or None.
+
+    Frame-0 check (config.VPS_FRAME0_CHECK): the frame the clip opens on must
+    show a face and must not be black. Otherwise the cold-open start moves
+    forward to the next sentence onset (then any word onset) within
+    max_nudge_s; when no usable frame is that close, the cold open is dropped
+    and the clip stays contiguous (None).
+
+    Two clocks meet here. The timeline (and clip start/end, word timings,
+    captions) is on the EPISODE clock; the extracted raw clip starts at 0 =
+    clip_start. The returned timeline stays on the episode clock; the
+    returned spans are on the raw clip's clock with every cut snapped to its
+    frame grid, so each span's video and audio last exactly the same time
+    (core/timeline.snap_to_frames). The clip's own final end is left open so
+    the render keeps every frame the contiguous render keeps."""
+    from reframe.frame_check import MIN_LUMA, inspect_frame
+
+    if min_luma is None:
+        min_luma = MIN_LUMA
+    timeline = [dict(span) for span in timeline]
+    first = timeline[0]
+    original = first['src_start']
+    fps, origin = _probe_video_clock(raw_path)
+    if getattr(config, 'VPS_FRAME0_CHECK', True):
+        for _ in range(8):
+            t = first['src_start']
+            try:
+                info = inspect_frame(raw_path, max(0.0, t - clip_start),
+                                     frame_index=frame_index(t - clip_start, fps, origin))
+            except Exception as e:
+                logger.warning(f"frame-0 check failed ({e}); keeping the cold open")
+                break
+            if info['face'] and info['luma'] >= min_luma:
+                break
+            moved = (next_word_onset(words, t + 0.05, max_nudge_s, sentence_only=True)
+                     or next_word_onset(words, t + 0.05, max_nudge_s))
+            if moved is None or moved - original > max_nudge_s:
+                logger.info(f"Cold open dropped: the frame at {t:.2f}s has "
+                            f"face={info['face']}, luma={info['luma']:.0f}")
+                return None
+            logger.info(f"Frame-0 check: frame at {t:.2f}s has face={info['face']}, "
+                        f"luma={info['luma']:.0f}; cold open moved to {moved:.2f}s")
+            first['src_start'] = moved
+            if first['src_end'] - first['src_start'] < 1.0:
+                return None
+    raw_duration = _probe_duration(raw_path)
+    raw = []
+    for i, span in enumerate(timeline):
+        start, end = span['src_start'] - clip_start, span['src_end'] - clip_start
+        if i == len(timeline) - 1:
+            # The clip's own end: keep every frame and sample the contiguous
+            # render keeps (its last shot runs to the container's end).
+            end = max(end, raw_duration) + 0.5
+        raw.append({'src_start': max(0.0, start), 'src_end': end})
+    return timeline, (snap_to_frames(raw, fps, origin=origin) if fps > 0 else raw)
 
 
 # ============================================================
@@ -803,35 +1087,73 @@ def process_clip_with_dynamic_crop(
     raw_clip_path = extract_result['output_path']
     clip['file_16x9'] = raw_clip_path
 
+    # Opening (config.VPS_COLD_OPEN): the strongest line plays first, then
+    # the whole clip — core/timeline.py. start/end above still describe the
+    # body and the extracted raw clip; the spans only reorder frames.
+    # `timeline` is on the episode clock (captions, metadata); `raw_spans` is
+    # the same thing on the extracted clip's clock and frame grid (render).
+    words = _flat_words(transcript_data)
+    timeline = raw_spans = None
+    if getattr(config, 'VPS_COLD_OPEN', False):
+        try:
+            timeline = build_timeline(clip, words, cfg=getattr(config, 'COLD_OPEN_CONFIG', None))
+            if timeline:
+                # None = the frame-0 check found no usable opening frame: the
+                # clip simply stays contiguous.
+                finalized = _finalize_opening(raw_clip_path, timeline, words, clip['start'])
+                timeline, raw_spans = finalized if finalized else (None, None)
+        except Exception:
+            logger.warning(f"Clip {clip_id}: cold open failed; rendering the clip contiguous",
+                           exc_info=True)
+            timeline = raw_spans = None
+    if timeline:
+        clip['timeline'] = timeline
+        # cold open + the clip itself (the last raw span is left open past the
+        # clip's end so the render keeps every frame, hence this estimate)
+        clip['output_duration'] = round(output_duration(raw_spans[:-1]) + (clip['end'] - clip['start']), 3)
+        logger.info(f"Clip {clip_id}: cold open {timeline[0]['src_start']:.2f}-"
+                    f"{timeline[0]['src_end']:.2f}s, output {clip['output_duration']:.1f}s")
+
     # Step 2 (root step 5): generate ASS caption for this clip window — burned
     # into the 9:16 output by the hybrid reframer below.
+    sticker = _sticker_text(clip)
+    if sticker:
+        logger.info(f"Clip {clip_id}: topic sticker '{sticker}' on frame 0")
     caption_path = _generate_clip_caption(
         job_id, clip, transcript_data, job_dir,
-        reframe_mode="crop", language=language
+        reframe_mode="crop", language=language,
+        timeline=timeline_spans(timeline) if timeline else None,
+        sticker=sticker
     )
     clip['caption_file'] = caption_path if caption_path else None
 
     # Steps 3-6: hybrid reframe (per-shot face-aware crop / blurred fill + caption burn)
     clip = reframe_clip_hybrid(
         job_id, clip, video_path, job_dir,
-        caption_file=caption_path if caption_path and os.path.exists(caption_path) else None
+        caption_file=caption_path if caption_path and os.path.exists(caption_path) else None,
+        timeline=timeline_spans(raw_spans) if raw_spans else None,
+        fontsdir=config.FONTS_DIR if sticker else None
     )
     reframed_path = clip.get('file_9x16')
     if reframed_path:
         clip['files'] = {'9:16': reframed_path}
 
-    # Step 7: Generate hook cover (optimized: use reframed clip when available)
-    cover_path = hook_cover_generator.generate_cover(
-        video_path=video_path,
-        clip_metadata=clip,
-        output_dir=covers_dir,
-        job_id=job_id,
-        crop_x=None,
-        video_width=video_width,
-        reframed_clip_path=reframed_path,
-        source_channel=source_channel,
-        language=language
-    )
+    # Step 7: Hook cover — OFF by default (VPS_HOOK_COVER=0): the first
+    # second of the clip itself is the hook (cold open + topic sticker).
+    if getattr(config, 'HOOK_COVER_ENABLED', False):
+        cover_path = hook_cover_generator.generate_cover(
+            video_path=video_path,
+            clip_metadata=clip,
+            output_dir=covers_dir,
+            job_id=job_id,
+            crop_x=None,
+            video_width=video_width,
+            reframed_clip_path=reframed_path,
+            source_channel=source_channel,
+            language=language
+        )
+    else:
+        cover_path = None
     clip['cover_path'] = cover_path
 
     return clip
@@ -900,16 +1222,19 @@ def process_clip_with_scale_to_fit(
 
     clip['files'] = {'9:16': reframed_path}
 
-    # Generate hook cover (optimized: use reframed clip)
-    cover_path = hook_cover_generator.generate_cover(
-        video_path=video_path,
-        clip_metadata=clip,
-        output_dir=covers_dir,
-        job_id=job_id,
-        reframed_clip_path=reframed_path,
-        source_channel=source_channel,
-        language=language
-    )
+    # Hook cover — OFF by default (VPS_HOOK_COVER=0), same as the crop branch.
+    if getattr(config, 'HOOK_COVER_ENABLED', False):
+        cover_path = hook_cover_generator.generate_cover(
+            video_path=video_path,
+            clip_metadata=clip,
+            output_dir=covers_dir,
+            job_id=job_id,
+            reframed_clip_path=reframed_path,
+            source_channel=source_channel,
+            language=language
+        )
+    else:
+        cover_path = None
     clip['cover_path'] = cover_path
 
     return clip
@@ -1059,11 +1384,20 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
         # Get video properties
         video_duration, video_width, video_fps = get_video_properties(video_path)
 
+        # Episode content map (vps/content_map.py): where the real conversation
+        # is. Written next to transcript.json; detect_clips uses it as the
+        # clip gate and as the LLM's view of the episode.
+        cmap = build_content_map_for_job(transcript_data)
+        if cmap is not None:
+            save_json(os.path.join(job_dir, 'content_map.json'), content_map_summary(cmap))
+            job_manager.update_job_metadata(job_id, {'content_map': content_map_summary(cmap)})
+
         # Phase 2: ANALYZING (Clip Detection)
         job_manager.transition_job_state(job_id, 'ANALYZING')
         update_progress(job_id, 'ANALYZING', 0, started_at)
 
-        clips = detect_clips(job_id, job_dir, video_path, transcript_data, speaker_data, video_duration, language=whisper_language)
+        clips = detect_clips(job_id, job_dir, video_path, transcript_data, speaker_data,
+                             video_duration, language=whisper_language, cmap=cmap)
         update_progress(job_id, 'ANALYZING', 100, started_at)
 
         # Phase 3: CLIPPING (now handled in process_all_clips)
@@ -1136,6 +1470,15 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
 
         # Phase 5: Metadata Assembly
         final_clips = build_final_clip_metadata(clips, speaker_data)
+
+        # Ranking (config.VPS_TOPIC_SCORE): order and schedule by rank_score =
+        # viral + topic breadth (+ editor highlight) instead of viral alone.
+        # The LLM's own score is kept in llm_quality_score for comparability.
+        if getattr(config, 'VPS_TOPIC_SCORE', True):
+            for clip in final_clips:
+                if clip.get('rank_score') is not None:
+                    clip['llm_quality_score'] = clip['quality_score']
+                    clip['quality_score'] = round(clip['rank_score'] / 100.0, 4)
 
         # Per-clip YouTube metadata. With AI clip detection enabled the
         # detector already returns youtube metadata per clip; this leg only

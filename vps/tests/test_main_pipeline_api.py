@@ -329,10 +329,12 @@ def test_process_video_vps_happy_path(monkeypatch, tmp_path, vps_dirs, fixture_v
     real_reframe_clip = hr.reframe_clip
     caption_files_seen = []
 
-    def spy_reframe_clip(video_path, out_path, modes, out_w=1080, out_h=1920, caption_file=None):
+    def spy_reframe_clip(video_path, out_path, modes, out_w=1080, out_h=1920, caption_file=None,
+                         **extra):
+        # extra: timeline / fontsdir — only sent when a cold open / sticker is on
         caption_files_seen.append(caption_file)
         return real_reframe_clip(video_path, out_path, modes, out_w=out_w, out_h=out_h,
-                                 caption_file=caption_file)
+                                 caption_file=caption_file, **extra)
 
     monkeypatch.setattr(hr, 'reframe_clip', spy_reframe_clip)
 
@@ -510,6 +512,9 @@ def test_process_video_vps_ai_clip_detection(monkeypatch, tmp_path, vps_dirs, fi
     monkeypatch.setattr(job_flow, 'ai_clip_detector', FakeDetector())
     monkeypatch.setattr(config, 'AI_CLIP_DETECTION_ENABLED', True)
     monkeypatch.setattr(config, 'CLIP_SCORING_ENABLED', False)
+    # The TTS hook cover is OFF by default (VPS_HOOK_COVER=0); this test pins
+    # the contract of the cover leg, so switch it on explicitly.
+    monkeypatch.setattr(config, 'HOOK_COVER_ENABLED', True)
 
     # Stub the cover leg but RECORD clip_metadata (hook_type contract check)
     cover_seen = []
