@@ -525,11 +525,19 @@ def test_process_video_vps_ai_clip_detection(monkeypatch, tmp_path, vps_dirs, fi
 
     monkeypatch.setattr(job_flow.hook_cover_generator, 'generate_cover', fake_cover)
 
-    # metadata_gen must be SKIPPED entirely: all clips carry youtube.title
-    def no_meta(*a, **k):
-        raise AssertionError('metadata_gen must not run when detector provided titles')
+    # All clips carry youtube.title (detector) but empty tiktok: metadata_gen
+    # runs ONCE to fill the TikTok gaps only — and must not overwrite the
+    # detector's youtube metadata.
+    def fake_meta(transcript_data, clips, language=None):
+        meta_calls.append([c['clip_id'] for c in clips])
+        return {c['clip_id']: {
+            'title': 'SHOULD-NOT-OVERWRITE', 'caption': 'nope', 'hashtags': [],
+            'tiktok': {'title': f'Hook {c["clip_id"]}', 'caption': 'caption pendek',
+                       'hashtags': ['#fyp']},
+        } for c in clips}
 
-    monkeypatch.setattr(job_flow, 'generate_clip_metadata', no_meta)
+    meta_calls = []
+    monkeypatch.setattr(job_flow, 'generate_clip_metadata', fake_meta)
 
     job_id = create_job('url', 'https://example.com/watch?v=fixture2',
                         channel='Test', title='Fixture2')['job_id']
@@ -550,6 +558,9 @@ def test_process_video_vps_ai_clip_detection(monkeypatch, tmp_path, vps_dirs, fi
     assert types['kenapa kita selalu overthinking'] == 'question'
     assert types['berhenti mencari validasi dari orang lain'] == 'emotional'
 
+    # one batched metadata call covering both clips (tiktok was missing on both)
+    assert len(meta_calls) == 1 and sorted(meta_calls[0]) == [1, 2]
+
     final_clips = load_json(os.path.join(job_dir, 'final_clips.json'))
     assert len(final_clips) == 2
     # ranked by detector quality_score: clip 2 (0.90) first
@@ -557,6 +568,11 @@ def test_process_video_vps_ai_clip_detection(monkeypatch, tmp_path, vps_dirs, fi
     assert final_clips[0]['quality_score'] == 0.90
     # detector youtube metadata survives untouched (fill-gaps contract)
     assert final_clips[0]['youtube']['title'] == 'Berhenti Mencari Validasi'
+    # tiktok gap filled by metadata_gen
+    assert final_clips[0]['tiktok']['title'] == 'Hook 2'
+    captions_text = open(os.path.join(config.OUTPUT_DIR, 'id', job_id, 'captions.md'),
+                         encoding='utf-8').read()
+    assert '### TikTok' in captions_text and 'Hook 2' in captions_text
 
     output_dir = os.path.join(config.OUTPUT_DIR, 'id', job_id)
     outputs = sorted(f for f in os.listdir(output_dir) if f.endswith('.mp4'))

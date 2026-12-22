@@ -1480,24 +1480,30 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
                     clip['llm_quality_score'] = clip['quality_score']
                     clip['quality_score'] = round(clip['rank_score'] / 100.0, 4)
 
-        # Per-clip YouTube metadata. With AI clip detection enabled the
-        # detector already returns youtube metadata per clip; this leg only
-        # fills the gaps (clips with no youtube.title — non-AI branch, or a
-        # detector clip the LLM skipped). {} on missing key/failure keeps the
-        # clips' existing fields and the agent's "Clip NN" fallback applies.
-        # Never fails the job: generate_clip_metadata swallows its own errors.
+        # Per-clip YouTube + TikTok metadata. With AI clip detection enabled the
+        # detector already returns youtube metadata per clip (and never tiktok);
+        # this leg fills the gaps: clips with no youtube.title (non-AI branch or
+        # a detector clip the LLM skipped) and every clip with no tiktok caption.
+        # Detector youtube fields are never overwritten; {} on missing
+        # key/failure keeps the clips' existing fields and the agent's "Clip NN"
+        # fallback applies. Never fails the job: generate_clip_metadata swallows
+        # its own errors.
         clips_needing_meta = [c for c in final_clips
-                              if not (c.get('youtube') or {}).get('title')]
+                              if not (c.get('youtube') or {}).get('title')
+                              or not c.get('tiktok')]
         if clips_needing_meta:
             youtube_meta = generate_clip_metadata(
                 transcript_data, clips_needing_meta, language=whisper_language)
             if youtube_meta:
                 for clip in clips_needing_meta:
-                    meta = youtube_meta.get(clip.get('clip_id'))
-                    if meta and meta.get('title'):
+                    meta = dict(youtube_meta.get(clip.get('clip_id')) or {})
+                    tiktok_meta = meta.pop('tiktok', None)
+                    if meta.get('title') and not (clip.get('youtube') or {}).get('title'):
                         clip['youtube'] = meta
+                    if tiktok_meta and not clip.get('tiktok'):
+                        clip['tiktok'] = tiktok_meta
         else:
-            logger.info("All clips carry youtube metadata from AI detection; "
+            logger.info("All clips carry youtube + tiktok metadata; "
                         "skipping metadata generation call")
 
         # Sort clips by quality_score DESC and assign final_clip_id

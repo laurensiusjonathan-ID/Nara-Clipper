@@ -298,3 +298,37 @@ def test_parse_response_applies_the_title_limit():
     ]})
     result = _parse_response(raw)
     assert result[1]['title'] == 'x' * 45 and result[2]['title'] == 'Judul Oke'
+
+
+def test_parse_response_carries_tiktok_block():
+    """Flat tiktok_* keys -> parsed['tiktok'] with fitted title + normalized tags."""
+    raw = json.dumps({'clips': [
+        {'clip_id': 1, 'title': 'Judul', 'caption': 'c', 'hashtags': [],
+         'tiktok_title': 'Hook panjang yang melebihi batas karakter TikTok sekali',
+         'tiktok_caption': 'Teeser pendek.', 'tiktok_hashtags': ['fyp', '#podcast', '']},
+        {'clip_id': 2, 'title': 'Judul 2', 'caption': 'c', 'hashtags': []},
+    ]})
+    result = _parse_response(raw)
+    assert 'tiktok' not in result[2]                      # no tiktok fields -> no key
+    tt = result[1]['tiktok']
+    assert tt['title'].startswith('Hook panjang yang melebihi') and len(tt['title']) <= metadata_gen.TIKTOK_TITLE_MAX_CHARS
+    assert tt['caption'] == 'Teeser pendek.'
+    assert tt['hashtags'] == ['#fyp', '#podcast']         # '#' added, empties dropped
+
+
+def test_parse_response_tiktok_only_fields_still_parsed():
+    """tiktok fields present without youtube title -> tiktok dict, empty youtube title."""
+    raw = json.dumps({'clips': [{'clip_id': 3, 'tiktok_title': 'Hook', 'tiktok_caption': 'c'}]})
+    result = _parse_response(raw)
+    assert result[3]['title'] == ''
+    assert result[3]['tiktok'] == {'title': 'Hook', 'caption': 'c', 'hashtags': []}
+
+
+def test_prompt_contract_mentions_tiktok_fields():
+    for lang in ('id', 'en'):
+        system = _build_system_prompt(lang)
+        assert 'tiktok_title' in system and 'tiktok_caption' in system
+        assert '40' in system and '80' in system          # hook + caption limits
+        assert '#fyp' in system
+    user = _build_user_prompt(TRANSCRIPT, CLIPS)
+    assert '"tiktok_title"' in user and '"tiktok_hashtags"' in user
