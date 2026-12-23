@@ -26,8 +26,9 @@ def get_transcript(url: str, audio_path: str, job_dir: str,
     audio_path is used only when faster-whisper runs (fallback/force_whisper).
 
     Raises on hard failure: RuntimeError when VPS_TRANSCRIPT_MODE=force_subs and
-    no subtitle track exists; yt_dlp/network/model errors propagate from the
-    underlying legs (fetch_subtitles / transcribe_cpu) and are NOT caught here.
+    no subtitle track exists. In force_whisper/auto, yt_dlp errors from the
+    subtitle leg (e.g. an advertised auto-caption track that yields no data)
+    degrade to the Whisper fallback; transcribe_cpu errors still propagate.
     """
     # Read config knobs at call time so tests (and runtime env changes) can monkeypatch them.
     mode = config.VPS_TRANSCRIPT_MODE
@@ -40,7 +41,15 @@ def get_transcript(url: str, audio_path: str, job_dir: str,
         logger.info(f"Transcript mode force_whisper: transcribing {audio_path}")
         return _save(job_dir, transcribe_cpu(audio_path, lang))
 
-    transcript = fetch_subtitles(url, job_dir, language=lang, cookiefile=cookiefile)
+    try:
+        transcript = fetch_subtitles(url, job_dir, language=lang, cookiefile=cookiefile)
+    except Exception as e:
+        if mode == "force_subs":
+            raise
+        logger.warning(
+            f"Subtitle leg failed ({e}); degrading to faster-whisper fallback "
+            f"(VPS_TRANSCRIPT_MODE={mode})")
+        transcript = None
     if transcript is not None:
         logger.info(f"Transcript from YouTube subtitles ({lang}): {len(transcript.get('segments', []))} segments")
         return _save(job_dir, transcript)

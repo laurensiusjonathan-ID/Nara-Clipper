@@ -19,6 +19,22 @@ def test_auto_mode_falls_back_to_whisper(monkeypatch, tmp_path):
     monkeypatch.setattr(provider.config, "VPS_TRANSCRIPT_MODE", "auto")
     assert get_transcript("url", "/tmp/a.wav", str(tmp_path))["source"] == "faster_whisper"
 
+def test_auto_mode_falls_back_to_whisper_when_subtitle_leg_raises(monkeypatch, tmp_path):
+    """Advertised-but-empty auto-caption track: yt-dlp raises; auto must degrade to Whisper."""
+    monkeypatch.setattr(provider, "fetch_subtitles", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Unable to download video subtitles for 'id': Did not get any data blocks")))
+    monkeypatch.setattr(provider, "transcribe_cpu", lambda *a, **k: dict(W))
+    monkeypatch.setattr(provider.config, "VPS_TRANSCRIPT_MODE", "auto")
+    assert get_transcript("url", "/tmp/a.wav", str(tmp_path))["source"] == "faster_whisper"
+
+def test_force_subs_reraises_subtitle_leg_errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(provider, "fetch_subtitles", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Unable to download video subtitles")))
+    monkeypatch.setattr(provider.config, "VPS_TRANSCRIPT_MODE", "force_subs")
+    try:
+        get_transcript("url", "/tmp/a.wav", str(tmp_path))
+        assert False, "should have raised"
+    except RuntimeError as e:
+        assert "subtitles" in str(e).lower()
+
 def test_force_subs_raises_when_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(provider, "fetch_subtitles", lambda *a, **k: None)
     monkeypatch.setattr(provider.config, "VPS_TRANSCRIPT_MODE", "force_subs")
