@@ -384,7 +384,7 @@ has to forward the output of those cycles (and of every non-zero exit).
 | Step | What happens |
 |---|---|
 | Window | Only slots inside `days_ahead` are planned (default 2 = today + tomorrow). Nothing is scheduled further out, so a new episode never queues behind old content. |
-| Choice | `priority = score + freshness bonus` (the bonus decays to zero over `freshness_horizon_hours`). The best clip of the day gets the day's **last** slot (evening), at most `max_per_episode_per_day` clips per episode per day. `min_score` and `max_age_days` filter the pool. |
+| Choice | `priority = score + freshness bonus` (the bonus decays to zero over `freshness_horizon_hours`). The best clip of the day gets the day's **last** slot (evening), at most `max_per_episode_per_day` clips per episode per day. `min_score` and `max_age_days` filter the pool. Locked and published slots count towards that cap, and one episode does not take two slots in a row while another episode has a clip. |
 | Takeover | A slot further away than `min_lead_minutes` is re-planned every cycle (not with `lock_on_plan`, see below): when a fresh episode outranks what an older clip is holding, the old post is cancelled **first** and the new one created after it. |
 | Lock | Inside the lead window the slot is frozen and written to `upload_log.json` (it shows up under uploads in the dashboard). |
 | After the slot | The next cycle reads the outcome from Tebar. `published` closes the slot; `failed`/`partial` makes the cycle exit `1` — nothing is retried behind your back. |

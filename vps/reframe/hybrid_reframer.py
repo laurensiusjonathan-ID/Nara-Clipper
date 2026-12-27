@@ -12,7 +12,10 @@ source spans (core/timeline.py). The shot list is still the one detected on the
 raw clip and is intersected with each span, so every frame keeps exactly the
 crop / fill decision it had in the contiguous render; only the ORDER of the
 frames changes. Audio is then cut the same way (atrim + concat) because a
-passthrough is only valid for a contiguous clip.
+passthrough is only valid for a contiguous clip. Each span reads its OWN ffmpeg
+input ([k:v] / [k:a], the same file opened once per span): with one shared input
+the decoder has to run past the whole clip body to reach the cold open, and the
+body's raw frames pile up in memory in front of concat (2-4 GB, OOM-killed live).
 
 Known limitation: build_filter_complex assumes a 1080p LANDSCAPE source
 (src_h=1080) for its crop-width math — the pipeline gate (Task 3) guarantees
@@ -20,6 +23,8 @@ short side >= 1080 for the landscape path, which is the only caller today.
 Portrait sources would need their own crop geometry and are not handled here."""
 import os
 from statistics import median
+
+from core.utils import logger
 
 
 def _crop_width(src_h: int, out_w: int, out_h: int) -> int:
@@ -68,14 +73,15 @@ def _caption_filter(caption_file, fontsdir=None) -> str:
 
 
 def _timeline_pieces(modes: list, timeline) -> list:
-    """Shots x spans -> [(mode, start, end)] in output order. A piece shorter
-    than 20 ms carries no frame and is skipped."""
+    """Shots x spans -> [(mode, start, end, input index)] in output order: one
+    ffmpeg input per span. A piece shorter than 20 ms carries no frame and is
+    skipped."""
     pieces = []
-    for span_start, span_end in timeline:
+    for k, (span_start, span_end) in enumerate(timeline):
         for m in modes:
             start, end = max(float(span_start), m["start"]), min(float(span_end), m["end"])
             if end - start > 0.02:
-                pieces.append((m, start, end))
+                pieces.append((m, start, end, k))
     return pieces
 
 
@@ -99,23 +105,24 @@ def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920,
     timeline: optional [(src_start, src_end), ...] source spans in output
     order. Without it the graph is the contiguous per-shot one and audio stays
     a passthrough; with it the audio is cut to the same spans and leaves as
-    [aout] (see _audio_out_label)."""
+    [aout] (see _audio_out_label), and span k reads ffmpeg input k — the
+    command must open the source len(timeline) times (_build_ffmpeg_cmd)."""
     src_h = 1080
     crop_w = _crop_width(src_h, out_w, out_h)
     spans = [(float(s), float(e)) for s, e in (timeline or [])]
-    segments = _timeline_pieces(modes, spans) if spans else [(m, m["start"], m["end"]) for m in modes]
+    segments = _timeline_pieces(modes, spans) if spans else [(m, m["start"], m["end"], 0) for m in modes]
     parts = []
     labels = []
-    for i, (m, s, e) in enumerate(segments):
+    for i, (m, s, e, k) in enumerate(segments):
         if m["mode"] == "crop":
             parts.append(
-                f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS,"
+                f"[{k}:v]trim=start={s}:end={e},setpts=PTS-STARTPTS,"
                 f"crop={crop_w}:{src_h}:{m['crop_x']}:0,scale={out_w}:{out_h},setsar=1[c{i}]"
             )
             labels.append(f"[c{i}]")
         else:
             parts.append(
-                f"[0:v]trim=start={s}:end={e},setpts=PTS-STARTPTS,split[b{i}][f{i}]"
+                f"[{k}:v]trim=start={s}:end={e},setpts=PTS-STARTPTS,split[b{i}][f{i}]"
             )
             parts.append(
                 f"[b{i}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
@@ -136,17 +143,18 @@ def build_filter_complex(modes: list, out_w: int = 1080, out_h: int = 1920,
         # Audio must follow the video's cuts; each span starts at output time 0.
         # Appended after the video chain (it is its own chain, -> [aout]).
         for i, (s, e) in enumerate(spans):
-            graph += f";[0:a]atrim=start={s:.6f}:end={e:.6f},asetpts=PTS-STARTPTS[a{i}]"
+            graph += f";[{i}:a]atrim=start={s:.6f}:end={e:.6f},asetpts=PTS-STARTPTS[a{i}]"
         graph += ";" + "".join(f"[a{i}]" for i in range(len(spans))) + f"concat=n={len(spans)}:v=0:a=1[aout]"
     return graph, "[vout]"
 
 
 def _build_ffmpeg_cmd(video_path: str, out_path: str, graph: str, vout: str,
-                      audio: str = "0:a?") -> list:
+                      audio: str = "0:a?", inputs: int = 1) -> list:
     """Pure cmd builder (video out label + audio map) so the encoding/audio
-    plan is pinnable in tests without running ffmpeg."""
+    plan is pinnable in tests without running ffmpeg. inputs: how many times
+    the source is opened (one per timeline span)."""
     return [
-        "ffmpeg", "-y", "-i", video_path,
+        "ffmpeg", "-y", *(["-i", video_path] * inputs),
         "-filter_complex", graph,
         "-map", vout, "-map", audio,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
@@ -187,5 +195,15 @@ def reframe_clip(video_path: str, out_path: str, modes: list, out_w: int = 1080,
     graph, vout = build_filter_complex(modes, out_w, out_h, caption_file=caption_file,
                                        timeline=timeline, has_audio=has_audio, fontsdir=fontsdir)
     cmd = _build_ffmpeg_cmd(video_path, out_path, graph, vout,
-                            audio=_audio_out_label(timeline, has_audio))
-    return subprocess.run(cmd, capture_output=True).returncode == 0
+                            audio=_audio_out_label(timeline, has_audio),
+                            inputs=len(timeline) if timeline else 1)
+    result = subprocess.run(cmd, capture_output=True)
+    if result.returncode == 0:
+        return True
+    # rc -9 = killed from outside, on the VPS that is the container's OOM killer.
+    tail = (getattr(result, "stderr", None) or b"")[-600:].decode("utf-8", "replace")
+    logger.error(f"ffmpeg reframe failed (rc={result.returncode}) for {out_path}: {tail}")
+    # A half-written mp4 must not be picked up by the composer as a clip.
+    if os.path.exists(out_path):
+        os.remove(out_path)
+    return False

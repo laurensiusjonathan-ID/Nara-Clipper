@@ -438,7 +438,7 @@ FFMPEG_EXTRACT_CONFIG = {
 
 PARALLEL_CONFIG = {
     "max_concurrent": 3,
-    "timeout_per_clip_sec": 120,
+    "timeout_per_clip_sec": 600,  # a 90 s 1080p AV1 cut takes over 120 s on the 2-core VPS
 }
 
 VALIDATION_CONFIG = {

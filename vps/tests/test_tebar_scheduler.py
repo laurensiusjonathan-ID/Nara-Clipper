@@ -546,7 +546,7 @@ def test_plan_puts_the_best_clip_on_the_days_last_slot(tmp_path):
     assert {key: item.key for key, item in plan.items()} == {
         SLOT_KEYS[2]: "a",  # 20:00 gets the best clip
         SLOT_KEYS[1]: "b",
-        SLOT_KEYS[0]: "c",
+        SLOT_KEYS[0]: "d",  # c scores higher but is episode B again, right before b
     }
 
 
@@ -569,16 +569,44 @@ def test_plan_leaves_slots_empty_when_the_pool_is_small(tmp_path):
     assert [key for key in plan] == [SLOT_KEYS[2]]  # the one clip goes to prime time, not to 07:00
 
 
+FIVE_TIMES = [time(6, 0), time(9, 0), time(12, 0), time(15, 0), time(20, 0)]
+
+
 def test_cap_applies_when_enough_other_episodes_exist(tmp_path):
+    slots = upcoming_slots(NOW, WIB, FIVE_TIMES, 1, 30)
+    pool = [("b1", 95, "B"), ("b2", 94, "B"), ("b3", 93, "B"), ("a1", 90, "A"), ("a2", 89, "A"), ("c1", 70, "C")]
+    ranked = rank_clips([make_clip(key, score, 5, job, tmp_path) for key, score, job in pool], {}, NOW)
+
+    plan = plan_slots(slots, ranked, max_per_episode_per_day=2)
+
+    # 06:00 sits next to an A clip, so only the daily cap keeps b3 out of it
+    assert [plan[slot.key].key for slot in reversed(slots)] == ["b1", "a1", "b2", "a2", "c1"]
+
+
+def test_cap_counts_posts_that_are_already_booked(tmp_path):
+    # the live case (20 Dec): the morning slot was locked the day before, and
+    # the cap started from zero again for the rest of the day
+    slots = upcoming_slots(NOW, WIB, FIVE_TIMES, 1, 30)
+    pool = [("b1", 95, "B"), ("a1", 80, "A")]
+    ranked = rank_clips([make_clip(key, score, 5, job, tmp_path) for key, score, job in pool], {}, NOW)
+    booked = {slots[0].at: "V-B", slots[2].at: "V-B"}
+
+    plan = plan_slots([slots[4]], ranked, max_per_episode_per_day=2, booked=booked)
+    assert plan[slots[4].key].key == "a1"
+    assert plan_slots([slots[4]], ranked, max_per_episode_per_day=2)[slots[4].key].key == "b1"
+
+
+def test_one_episode_never_gets_two_slots_in_a_row_when_others_exist(tmp_path):
     slots = upcoming_slots(NOW, WIB, [time(7, 0), time(12, 30), time(20, 0)], 1, 30)
     ranked = rank_clips(
-        [make_clip(key, score, 5, job, tmp_path) for key, score, job in [("b1", 95, "B"), ("b2", 90, "B"), ("b3", 85, "B"), ("a1", 80, "A")]],
+        [make_clip(key, score, 5, job, tmp_path) for key, score, job in [("b1", 95, "B"), ("b2", 90, "B"), ("a1", 80, "A")]],
         {},
         NOW,
     )
-    # B holds 20:00 and 12:30; its third clip is capped out and 07:00 goes to A
+
     plan = plan_slots(slots, ranked, max_per_episode_per_day=2)
-    assert {key: item.key for key, item in plan.items()} == {SLOT_KEYS[2]: "b1", SLOT_KEYS[1]: "b2", SLOT_KEYS[0]: "a1"}
+
+    assert {key: item.key for key, item in plan.items()} == {SLOT_KEYS[2]: "b1", SLOT_KEYS[1]: "a1", SLOT_KEYS[0]: "b2"}
 
 
 def clip_fixture(**kwargs):
@@ -711,12 +739,13 @@ def test_fresh_episode_takes_over_open_slots_and_reuses_media(harness):
 
     summary, view = runner.run(NOW + timedelta(hours=1))
 
-    # B1 ≈ 102.8 and B2 ≈ 100.8 outrank every A clip (no bonus after 72 h)
-    assert titles_by_slot(view) == {SLOT_KEYS[0]: "A1", SLOT_KEYS[1]: "B2", SLOT_KEYS[2]: "B1"}
+    # B1 ≈ 102.8 and B2 ≈ 100.8 outrank every A clip (no bonus after 72 h);
+    # A1 goes between them so one episode never fills two slots in a row
+    assert titles_by_slot(view) == {SLOT_KEYS[0]: "B2", SLOT_KEYS[1]: "A1", SLOT_KEYS[2]: "B1"}
     assert (summary.replaced, summary.created, summary.failed) == (3, 0, 0)
     assert len(harness.client.cancels) == 3
     assert len(harness.client.live_posts()) == 3
-    # A1 moved from 20:00 to 07:00: its video was uploaded once, not again
+    # A1 moved from 20:00 to 12:30: its video was uploaded once, not again
     assert harness.client.uploads.count("clip_01_score95_60s.mp4") == 1
 
 

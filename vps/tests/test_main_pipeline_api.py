@@ -441,6 +441,88 @@ def test_process_video_vps_fails_on_low_res_file(monkeypatch, tmp_path, vps_dirs
     assert transcribe_called == []  # transcription never started
 
 
+def _run_with_render_results(monkeypatch, tmp_path, fixture_video, rendered_ids):
+    """process_video_vps with two selected clips of which only rendered_ids
+    come out of the render."""
+    selected = [
+        {'clip_id': i, 'start': float(i), 'end': i + 2.0, 'duration': 2.0, 'text': f'clip {i}',
+         'quality_score': 0.8, 'reason': 'r', 'youtube': {'title': f'T{i}'}, 'tiktok': {'caption': f'C{i}'}}
+        for i in (1, 2)
+    ]
+
+    def fake_render(clips, **kwargs):
+        for clip in clips:
+            if clip['clip_id'] in rendered_ids:
+                path = tmp_path / f"r{clip['clip_id']}.mp4"
+                path.write_bytes(b'x')
+                clip['files'] = {'9:16': str(path)}
+        return clips
+
+    def fake_compose(job_id, clip_id, main_clip_path, hook_cover_path, output_dir):
+        out = os.path.join(output_dir, f'final_{clip_id:02d}.mp4')
+        with open(out, 'wb') as f:
+            f.write(b'x')
+        return {'success': True, 'output_path': out}
+
+    monkeypatch.setattr(job_flow, 'get_transcript', lambda *a, **k: {'text': '', 'language': 'id', 'segments': []})
+    monkeypatch.setattr(job_flow, 'detect_clips', lambda *a, **k: [dict(c) for c in selected])
+    monkeypatch.setattr(job_flow, 'process_all_clips', fake_render)
+    monkeypatch.setattr(job_flow.clip_composer, 'compose_clip', fake_compose)
+    job_id = create_job('url', 'https://example.com/watch?v=render', channel='Test', title='Render')['job_id']
+    job_flow.process_video_vps(job_id, fixture_video, 'https://example.com/watch?v=render')
+    return job_id, get_job_metadata(job_id)
+
+
+def test_job_with_no_rendered_clip_is_failed(monkeypatch, tmp_path, vps_dirs, fixture_video):
+    _, metadata = _run_with_render_results(monkeypatch, tmp_path, fixture_video, rendered_ids=())
+    assert metadata['state'] == 'FAILED'
+    assert 'none of the 2 selected clip(s) could be rendered' in metadata['error']
+    assert (metadata['clips_selected'], metadata['clips_rendered']) == (2, 0)
+
+
+def test_job_reports_only_the_clips_that_exist(monkeypatch, tmp_path, vps_dirs, fixture_video):
+    job_id, metadata = _run_with_render_results(monkeypatch, tmp_path, fixture_video, rendered_ids=(2,))
+    assert metadata['state'] == 'COMPLETED'
+    assert 'Generated 1 of 2 clips' in metadata['message']
+    assert metadata['failed_clip_ids'] == [1]
+    summary = load_json(os.path.join(config.OUTPUT_DIR, 'id', job_id, 'summary.json'))
+    assert summary['total_clips'] == 1
+
+
+def test_only_one_job_is_processed_at_a_time(monkeypatch, vps_dirs):
+    import threading
+    import time
+
+    running, peak, done = [], [], []
+
+    def fake_process(job_id, video_path, video_url, gpu_lock_callback=None):
+        running.append(job_id)
+        peak.append(len(running))
+        time.sleep(0.05)
+        running.remove(job_id)
+        done.append(job_id)
+        if len(done) == 1:
+            raise RuntimeError('a crash must free the slot too')
+
+    monkeypatch.setattr(job_flow, '_process_video', fake_process)
+    ids = [create_job('url', f'https://example.com/watch?v=q{i}', channel='Test', title=f'Q{i}')['job_id']
+           for i in range(3)]
+
+    def run(job_id):
+        try:
+            job_flow.process_video_vps(job_id, 'x.mp4', 'u')
+        except RuntimeError:
+            pass
+
+    threads = [threading.Thread(target=run, args=(job_id,)) for job_id in ids]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert sorted(done) == sorted(ids)
+    assert max(peak) == 1
+
+
 def test_status_endpoint_failed_shape(monkeypatch, client, vps_dirs):
     """FAILED jobs expose root's recovery_suggestion on top of the base shape."""
     job_id = create_job('url', 'https://youtu.be/failedtest', channel='Test', title='Failed')['job_id']

@@ -118,7 +118,7 @@ class ClipExtractor:
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=self.parallel_config.get('timeout_per_clip_sec', 120)
+                timeout=self.parallel_config.get('timeout_per_clip_sec', 600)
             )
 
             if result.returncode != 0:

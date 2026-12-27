@@ -93,6 +93,14 @@ speaker focus are untouched: every frame keeps the crop decision it already had.
 
 ### Fixed
 
+- Lost clips on the 2-core / 4 GB VPS: 34 of 51 selected clips were never rendered
+  between 23 and 27 Dec. Cold-open renders open the source once per span (peak memory
+  2-4 GB -> under 1 GB, output unchanged), only one job is processed at a time
+  whichever route started it, and the extraction timeout is 600 s instead of 120 s.
+- A job reports the clips that exist ("Generated 1 of 4 clips"); a job that rendered
+  none is `FAILED` instead of `COMPLETED`.
+- Tebar scheduler: the per-episode daily cap counts locked and published slots, and an
+  episode no longer fills consecutive slots while others are available.
 - A silent Edge-TTS failure no longer ships the hook cover without its voice over
   (3 retries, and a 0-byte mp3 is treated as a failure). A cold open no longer
   gets cancelled by a 0.1 s overshoot from coarse subtitle word timings.

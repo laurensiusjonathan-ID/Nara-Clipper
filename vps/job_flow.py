@@ -29,6 +29,7 @@ import math
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -1320,7 +1321,28 @@ def _extract_audio(video_path: str, job_dir: str) -> str:
 # MAIN PIPELINE (root main.py:2868, VPS-adapted)
 # ============================================================
 
+# One job processes at a time, whichever route started it. The batch manager has
+# its own lock, but /api/download-video starts one thread per job: three episodes
+# submitted together starved each other into extraction timeouts and OOM kills.
+_JOB_SLOT = threading.Lock()
+
+
 def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_callback=None):
+    """Process one downloaded video, waiting for the running job to finish first."""
+    if not _JOB_SLOT.acquire(blocking=False):
+        logger.info(f"Job {job_id}: waiting for the running job to finish")
+        message = 'Waiting for the running job to finish...'
+        job_manager.update_job_metadata(job_id, {'message': message})
+        if job_id in jobs:
+            jobs[job_id]['message'] = message
+        _JOB_SLOT.acquire()
+    try:
+        _process_video(job_id, video_path, video_url, gpu_lock_callback=gpu_lock_callback)
+    finally:
+        _JOB_SLOT.release()
+
+
+def _process_video(job_id: str, video_path: str, video_url: str, gpu_lock_callback=None):
     """Main VPS video processing pipeline (adapted from root main.py:2868).
 
     Stages: post-download gate -> TRANSCRIBING (subtitle-first provider) ->
@@ -1466,6 +1488,22 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
                 else:
                     logger.warning(f"Composition failed for clip {clip_id}: {result.get('issues')}")
 
+        # Only clips with a finished video go on: summary, captions and the clip
+        # count describe files that exist. Nothing rendered = the job failed.
+        selected_count = len(clips)
+        failed_ids = [c.get('clip_id') for c in clips if not c.get('final_path')]
+        clips = [c for c in clips if c.get('final_path')]
+        if failed_ids:
+            logger.error(f"Job {job_id}: {len(failed_ids)} of {selected_count} clip(s) "
+                         f"failed to render: {failed_ids}")
+        job_manager.update_job_metadata(job_id, {
+            'clips_selected': selected_count,
+            'clips_rendered': len(clips),
+            'failed_clip_ids': failed_ids
+        })
+        if selected_count and not clips:
+            raise RuntimeError(f"none of the {selected_count} selected clip(s) could be rendered")
+
         update_progress(job_id, 'COMPOSING', 90, started_at, 'Finalizing clips...')
 
         # Phase 5: Metadata Assembly
@@ -1566,7 +1604,7 @@ def process_video_vps(job_id: str, video_path: str, video_url: str, gpu_lock_cal
             'processing_completed_at': processing_end.isoformat(),
             'processing_duration_seconds': processing_duration_seconds
         })
-        update_progress(job_id, 'COMPLETED', 100, started_at, f'Selesai! Generated {len(final_clips)} clips')
+        update_progress(job_id, 'COMPLETED', 100, started_at, f'Selesai! Generated {len(final_clips)} of {selected_count} clips')
         logger.info(f"Processing complete for job: {job_id} (duration: {processing_duration_seconds}s)")
 
         # Re-copy metadata.json to output folder with COMPLETED state

@@ -235,12 +235,12 @@ def test_timeline_graph_intersects_shots_with_spans_in_output_order():
     # every piece keeps its shot's own crop / fill block — the frame's look
     # is decided by the shot it belongs to, never by the span
     assert parts[0] == "[0:v]trim=start=15.0:end=17.5,setpts=PTS-STARTPTS,split[b0][f0]"
-    assert "[0:v]trim=start=0.0:end=10.0,setpts=PTS-STARTPTS,crop=608:1080:100:0" in parts[4]
-    assert "[0:v]trim=start=10.0:end=12.0,setpts=PTS-STARTPTS,split[b2][f2]" in parts[5]
+    assert "[1:v]trim=start=0.0:end=10.0,setpts=PTS-STARTPTS,crop=608:1080:100:0" in parts[4]
+    assert "[1:v]trim=start=10.0:end=12.0,setpts=PTS-STARTPTS,split[b2][f2]" in parts[5]
     assert "concat=n=3:v=1:a=0" in graph            # 3 pieces, video only
     # audio follows the same cuts: one atrim per span, then an audio concat
     assert "[0:a]atrim=start=15.000000:end=17.500000,asetpts=PTS-STARTPTS[a0]" in parts
-    assert "[0:a]atrim=start=0.000000:end=12.000000,asetpts=PTS-STARTPTS[a1]" in parts
+    assert "[1:a]atrim=start=0.000000:end=12.000000,asetpts=PTS-STARTPTS[a1]" in parts
     assert parts[-1] == "[a0][a1]concat=n=2:v=0:a=1[aout]"
     assert out_label == "[vout]"                     # return shape unchanged
     # video chain ends on [vout] BEFORE the audio chain starts
@@ -298,6 +298,8 @@ def test_reframe_clip_timeline_probes_audio_and_threads_the_spans(monkeypatch):
     assert "[aout]" in graph and "atrim=start=5.000000:end=7.000000" in graph
     maps = [seen["cmd"][i + 1] for i, c in enumerate(seen["cmd"]) if c == "-map"]
     assert maps == ["[vout]", "[aout]"]
+    # one input per span: a shared input buffers the whole body in memory
+    assert [seen["cmd"][i + 1] for i, c in enumerate(seen["cmd"]) if c == "-i"] == ["in.mp4", "in.mp4"]
 
 
 def test_reframe_clip_without_timeline_never_probes(monkeypatch):
@@ -343,3 +345,17 @@ def test_caption_filter_adds_fontsdir_only_for_an_existing_dir(tmp_path):
     fonts.mkdir()
     assert f":fontsdir='{fonts}'" in _caption_filter(str(ass), str(fonts))
 
+
+
+def test_failed_render_leaves_no_partial_file(monkeypatch, tmp_path):
+    import reframe.hybrid_reframer as hr
+
+    out = tmp_path / "clip_1_9x16.mp4"
+
+    def killed(cmd, **kwargs):
+        out.write_bytes(b"half an mp4")
+        return type("R", (), {"returncode": -9, "stderr": b"Killed"})()
+
+    monkeypatch.setattr("subprocess.run", killed)
+    assert hr.reframe_clip("in.mp4", str(out), TWO_SHOTS) is False
+    assert not out.exists()                          # the composer would pick it up as a clip

@@ -348,33 +348,62 @@ def rank_clips(
     return ranked
 
 
+def _episode_of(source_video_id: Any, job_id: Any) -> str:
+    """The episode a clip comes from; a re-processed episode has a new job id
+    but the same source video."""
+    return str(source_video_id or job_id or "")
+
+
 def plan_slots(
-    slots: List[Slot], ranked: List[RankedClip], max_per_episode_per_day: int
+    slots: List[Slot],
+    ranked: List[RankedClip],
+    max_per_episode_per_day: int,
+    booked: Optional[Dict[datetime, str]] = None,
 ) -> Dict[str, RankedClip]:
     """slot key -> the clip that should hold it.
 
     Slots are filled best-first, where best = today before tomorrow and the
-    day's last slot before its first (evening is prime time). A second pass
-    ignores the per-episode cap so a small pool still fills every slot.
+    day's last slot before its first (evening is prime time).
+
+    booked: slot time -> episode of posts that are already fixed (locked or
+    published). They count towards the per-episode cap and as neighbours.
+
+    Each slot takes the best clip whose episode is not in the slot right before
+    or after it, or simply the best clip when there is no such clip. A second
+    pass ignores the per-episode cap so a small pool still fills every slot.
     """
     by_weight = sorted(slots, key=lambda slot: (slot.at.date(), -(slot.at.hour * 60 + slot.at.minute)))
     assignment: Dict[str, RankedClip] = {}
     used = set()
-    per_episode: Counter = Counter()
+    occupied: Dict[datetime, str] = dict(booked or {})
+    per_episode: Counter = Counter((episode, at.date()) for at, episode in occupied.items())
+    order = sorted({slot.at for slot in slots} | set(occupied))
+    neighbours = {at: order[max(0, i - 1):i] + order[i + 1:i + 2] for i, at in enumerate(order)}
     for apply_cap in (True, False):
         for slot in by_weight:
             if slot.key in assignment:
                 continue
+            nearby = {occupied.get(at) for at in neighbours[slot.at]}
+            fallback: Optional[RankedClip] = None
+            chosen: Optional[RankedClip] = None
             for item in ranked:
                 if item.key in used:
                     continue
-                episode_day = (item.clip.job_id, slot.at.date())
-                if apply_cap and per_episode[episode_day] >= max_per_episode_per_day:
+                episode = _episode_of(item.clip.source_video_id, item.clip.job_id)
+                if apply_cap and per_episode[(episode, slot.at.date())] >= max_per_episode_per_day:
                     continue
-                assignment[slot.key] = item
-                used.add(item.key)
-                per_episode[episode_day] += 1
-                break
+                if episode not in nearby:
+                    chosen = item
+                    break
+                fallback = fallback or item
+            chosen = chosen or fallback
+            if chosen is None:
+                continue
+            episode = _episode_of(chosen.clip.source_video_id, chosen.clip.job_id)
+            assignment[slot.key] = chosen
+            used.add(chosen.key)
+            occupied[slot.at] = episode
+            per_episode[(episode, slot.at.date())] += 1
     return assignment
 
 
@@ -628,7 +657,8 @@ class ScheduleRunner:
             bonus_points=self.schedule.freshness_bonus_points,
             horizon_hours=self.schedule.freshness_horizon_hours,
         )
-        plan = plan_slots(open_slots, ranked, self.schedule.max_per_episode_per_day)
+        plan = plan_slots(open_slots, ranked, self.schedule.max_per_episode_per_day,
+                          booked=self.booked_episodes(open_slots))
         view = self.plan_view(open_slots, plan)
         if not dry_run:
             self.apply_plan(view, now, summary)
@@ -664,6 +694,23 @@ class ScheduleRunner:
                 continue  # lock_planned_slots() freezes it this cycle (a dry run shows the same plan)
             open_slots.append(slot)
         return open_slots
+
+    def booked_episodes(self, open_slots: List[Slot]) -> Dict[datetime, str]:
+        """Slot time -> episode for every slot whose post is out or fixed, i.e.
+        all slots with a live post except the ones being planned right now."""
+        planning = {slot.key for slot in open_slots}
+        booked: Dict[datetime, str] = {}
+        for key, record in self.slots.items():
+            if key in planning or not record.get("post_id"):
+                continue
+            if record.get("final") in ("canceled", "missed", "conflict", "failed"):
+                continue
+            meta = record.get("clip_meta") or {}
+            episode = _episode_of(meta.get("source_video_id"), meta.get("job_id"))
+            slot_at = parse_iso(record.get("slot_at"))
+            if episode and slot_at is not None:
+                booked[slot_at.astimezone(self.tz)] = episode
+        return booked
 
     def recent_slots(self, now: datetime, days: int = 2) -> List[Tuple[datetime, Dict[str, Any]]]:
         """Locked/closed slots of the last `days` days, newest first."""
