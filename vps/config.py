@@ -208,6 +208,7 @@ VPS_FRAME0_CHECK = _env_flag("VPS_FRAME0_CHECK", "1")         # frame 0 shows a 
 VPS_HEAD_TRIM = _env_flag("VPS_HEAD_TRIM", "1")               # start past "ee", "oke", "terima kasih"
 # Moment ranking (ordering + scheduling only; viral_score itself is unchanged)
 VPS_TOPIC_SCORE = _env_flag("VPS_TOPIC_SCORE", "1")           # order by viral + topic breadth + editor highlight
+VPS_MAX_CLIPS = int(os.getenv("VPS_MAX_CLIPS", "0"))            # render only the N best clips per episode (0 = all)
 CLIP_RANK_WEIGHTS = {"viral": 0.6, "topic": 0.4, "editor_highlight_bonus": 8.0}
 
 # Cold open: the LLM's strongest self-contained line (3-8 s) plays first.

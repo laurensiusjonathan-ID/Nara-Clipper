@@ -9,6 +9,9 @@ version; it covers everything since 1.0.0.
 
 ### Added
 
+- `VPS_MAX_CLIPS`: render only the N best clips of an episode. `skills/hermes-episode-picker`:
+  picks one source episode per posting day by views per day, without an agent.
+
 **VPS pipeline (`vps/`) — self-contained and torch-free, built for a 2-core / 4 GB VPS.**
 It deploys standalone with Docker Compose and imports nothing from the repository root.
 
@@ -93,6 +96,8 @@ speaker focus are untouched: every frame keeps the crop decision it already had.
 
 ### Fixed
 
+- An empty clip selection (usually one malformed LLM answer) is asked for once more
+  before the job fails.
 - Lost clips on the 2-core / 4 GB VPS: 34 of 51 selected clips were never rendered
   between 23 and 27 Dec. Cold-open renders open the source once per span (peak memory
   2-4 GB -> under 1 GB, output unchanged), only one job is processed at a time

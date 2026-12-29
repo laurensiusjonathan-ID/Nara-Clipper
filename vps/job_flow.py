@@ -622,6 +622,24 @@ def _apply_content_map(clips: List[Dict], cmap: Dict, words: List[Dict]) -> List
     return clips
 
 
+def _keep_best_clips(clips: List[Dict], limit: int) -> List[Dict]:
+    """The `limit` best clips, best first (rank score, else viral / quality
+    score); every clip when limit is 0. Runs before the render, so clips nobody
+    is going to post cost no CPU time."""
+    if limit <= 0 or len(clips) <= limit:
+        return clips
+
+    def score(clip):
+        for key, scale in (('rank_score', 1), ('viral_score', 1), ('quality_score', 100)):
+            if clip.get(key) is not None:
+                return float(clip[key]) * scale
+        return 0.0
+
+    best = sorted(clips, key=score, reverse=True)[:limit]
+    logger.info(f"Keeping the {limit} best of {len(clips)} clips (VPS_MAX_CLIPS)")
+    return best
+
+
 def _record_clip_gate(job_id: str, before: List[Dict], after: List[Dict]) -> None:
     """Gate outcome onto the job metadata (GET /api/jobs/<id> -> 'clip_gate'),
     so the daily skill can report dropped:* counts without opening the job
@@ -674,9 +692,17 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
 
     if config.AI_CLIP_DETECTION_ENABLED:
         try:
-            clips = ai_clip_detector.detect_clips(
-                transcript_data, video_duration, speaker_data, language=language,
-                **({'content_map': cmap} if cmap is not None else {}))
+            detect_args = {'content_map': cmap} if cmap is not None else {}
+            try:
+                clips = ai_clip_detector.detect_clips(
+                    transcript_data, video_duration, speaker_data, language=language, **detect_args)
+            except AIClipDetectionError as e:
+                # Usually one malformed JSON answer; the next one is a new draw.
+                if 'detected 0 clips' not in str(e):
+                    raise
+                logger.warning(f"Job {job_id}: {e}; asking the LLM once more")
+                clips = ai_clip_detector.detect_clips(
+                    transcript_data, video_duration, speaker_data, language=language, **detect_args)
             save_json(os.path.join(job_dir, 'clips_ai.json'), clips)
         except AIClipDetectionError as e:
             logger.error(f"AI clip detection failed for job {job_id}: {e}")
@@ -704,6 +730,7 @@ def detect_clips(job_id: str, job_dir: str, video_path: str, transcript_data: Di
         clips = _apply_content_map(clips, cmap, words)
         _record_clip_gate(job_id, selected, clips)
 
+    clips = _keep_best_clips(clips, int(getattr(config, 'VPS_MAX_CLIPS', 0) or 0))
     save_json(os.path.join(job_dir, 'clips.json'), clips)
     return clips
 

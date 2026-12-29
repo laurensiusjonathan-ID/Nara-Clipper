@@ -242,6 +242,58 @@ def test_job_flow_ai_branch_saves_clips_ai_json(monkeypatch, tmp_path):
     # speaker_data + language thread into the detector (root call shape)
     assert fake.args[2] == {'skipped': True} and fake.args[3] == 'id'
 
+
+def _detect_with(monkeypatch, tmp_path, answers):
+    """job_flow.detect_clips with a detector that returns / raises answers in turn."""
+    import job_flow
+
+    class FakeDetector:
+        calls = 0
+
+        def detect_clips(self, *a, **k):
+            answer = answers[self.calls]
+            self.calls += 1
+            if isinstance(answer, Exception):
+                raise answer
+            return [dict(c) for c in answer]
+
+    fake = FakeDetector()
+    monkeypatch.setattr(job_flow, 'ai_clip_detector', fake)
+    monkeypatch.setattr(config, 'AI_CLIP_DETECTION_ENABLED', True)
+    return fake, lambda: job_flow.detect_clips('job-x', str(tmp_path), 'video.mp4', {'segments': []},
+                                               None, video_duration=600)
+
+
+def _scored(*scores):
+    return [{"clip_id": i, "start": i * 100, "end": i * 100 + 60, "duration": 60, "viral_score": score}
+            for i, score in enumerate(scores, 1)]
+
+
+def test_only_the_best_clips_are_kept_before_the_render(monkeypatch, tmp_path):
+    _, detect = _detect_with(monkeypatch, tmp_path, [_scored(80, 95, 78, 90)] * 2)
+    monkeypatch.setattr(config, 'VPS_MAX_CLIPS', 2)
+    assert [c['clip_id'] for c in detect()] == [2, 4]
+    monkeypatch.setattr(config, 'VPS_MAX_CLIPS', 0)
+    assert [c['clip_id'] for c in detect()] == [1, 2, 3, 4]
+
+
+def test_rank_score_decides_when_present():
+    import job_flow
+    clips = _scored(95, 80)
+    clips[0]['rank_score'], clips[1]['rank_score'] = 70, 88
+    assert [c['clip_id'] for c in job_flow._keep_best_clips(clips, 1)] == [2]
+
+
+def test_zero_clips_asks_the_llm_once_more(monkeypatch, tmp_path):
+    empty = AIClipDetectionError("AI detected 0 clips")
+    fake, detect = _detect_with(monkeypatch, tmp_path, [empty, _scored(80)])
+    assert len(detect()) == 1 and fake.calls == 2
+    fake, detect = _detect_with(monkeypatch, tmp_path, [empty, empty])
+    with pytest.raises(AIClipDetectionError):
+        detect()
+    assert fake.calls == 2
+
+
 def test_job_flow_ai_error_fails_job_no_fallback(monkeypatch, tmp_path):
     """Root semantics: AIClipDetectionError propagates; the non-AI branch must
     NOT run as a silent fallback."""
